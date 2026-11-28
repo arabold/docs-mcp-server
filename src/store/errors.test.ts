@@ -1,5 +1,5 @@
 /**
- * Unit tests for the library conflict and naming errors.
+ * Unit tests for the library conflict, naming and native module errors.
  */
 
 import { describe, expect, it } from "vitest";
@@ -7,8 +7,10 @@ import {
   AmbiguousPageInStoreError,
   formatVersionLabel,
   InvalidLibraryNameError,
+  isNativeModuleError,
   LibraryAlreadyExistsError,
   LibraryNotFoundInStoreError,
+  NativeModuleUnavailableError,
   PageNotFoundInStoreError,
   VersionAlreadyExistsError,
   VersionNotFoundInStoreError,
@@ -77,5 +79,48 @@ describe("library identity errors", () => {
   it("escapes both the library and the version in a version label", () => {
     expect(formatVersionLabel(NAME, NAME)).toBe(`${ESCAPED}@${ESCAPED}`);
     expect(formatVersionLabel("React", "")).toBe("React@latest");
+  });
+});
+
+describe("unavailable native module", () => {
+  it("recognizes a better-sqlite3 binary that is missing or cannot load", () => {
+    const missing = Object.assign(
+      new Error(
+        "Cannot find module '/tmp/node_modules/better-sqlite3/build/Release/better_sqlite3.node'",
+      ),
+      { code: "MODULE_NOT_FOUND" },
+    );
+    const unloadable = Object.assign(
+      new Error(
+        "C:\\app\\node_modules\\better-sqlite3\\prebuilds\\win32-x64.node: The specified module could not be found.",
+      ),
+      { code: "ERR_DLOPEN_FAILED" },
+    );
+    const otherPackage = Object.assign(
+      new Error("Cannot find module 'missing-package'"),
+      {
+        code: "MODULE_NOT_FOUND",
+      },
+    );
+    expect(isNativeModuleError(missing)).toBe(true);
+    expect(isNativeModuleError(unloadable)).toBe(true);
+    expect(isNativeModuleError(otherPackage)).toBe(false);
+    expect(
+      isNativeModuleError(new Error("SQLITE_CANTOPEN: unable to open database file")),
+    ).toBe(false);
+    expect(isNativeModuleError("better-sqlite3/build/Release/better_sqlite3.node")).toBe(
+      false,
+    );
+  });
+
+  it("names the platform and how to build the binary from source", () => {
+    const { message } = new NativeModuleUnavailableError();
+    expect(message).toContain(`on ${process.platform}-${process.arch}`);
+    expect(message).toContain(
+      "https://github.com/WiseLibs/better-sqlite3/blob/master/docs/compilation.md",
+    );
+    // Node-API binaries need neither an install script nor a matching Node.js version
+    expect(message).not.toContain("allow-scripts");
+    expect(message).not.toContain("Node.js version");
   });
 });

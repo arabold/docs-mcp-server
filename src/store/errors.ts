@@ -74,6 +74,22 @@ export class LibraryNotFoundInStoreError extends StoreError {
 }
 
 /**
+ * Error thrown when a rename targets a library with an indexing job in flight.
+ * The rename is refused rather than letting the job keep writing under the old name.
+ */
+export class LibraryBusyError extends StoreError {
+  constructor(
+    public readonly library: string,
+    public readonly activeStatuses: string[],
+  ) {
+    super(
+      `Library ${escapeControlCharacters(library)} has an indexing job in flight (${activeStatuses.join(", ")}); retry the rename when it finishes. ` +
+        "If no server or scrape command is indexing it anymore, the job was interrupted: starting the server resumes or fails it.",
+    );
+  }
+}
+
+/**
  * Error thrown when a specific version of a library cannot be found in the store.
  * Includes the list of available versions for better context.
  */
@@ -200,6 +216,64 @@ export class DimensionError extends StoreError {
  * Error thrown when there's a problem with database connectivity or operations.
  */
 export class ConnectionError extends StoreError {}
+
+/**
+ * Error thrown when better-sqlite3's compiled binary cannot load. The package
+ * ships Node-API binaries for Windows, macOS and Linux (glibc and musl) on x64
+ * and arm64, which load under every supported Node.js version and under Bun.
+ * On another platform or architecture no binary exists, and on a damaged
+ * install the system cannot load it, so the package has to be reinstalled or
+ * built from source.
+ */
+export class NativeModuleUnavailableError extends StoreError {
+  constructor() {
+    super(
+      `The SQLite native module (better-sqlite3) could not load on ${process.platform}-${process.arch}, so the database cannot open. ` +
+        "better-sqlite3 ships prebuilt binaries for Windows, macOS and Linux on x64 and arm64. " +
+        "On one of those, reinstall the package. On another platform, build it from source with node-gyp: " +
+        "https://github.com/WiseLibs/better-sqlite3/blob/master/docs/compilation.md",
+    );
+  }
+}
+
+/**
+ * Error thrown when the runtime provides an older Node-API version than
+ * better-sqlite3's binaries need. Node.js 22.0 to 22.13 provide Node-API 9,
+ * and loading the binary there crashes the process instead of throwing.
+ */
+export class NodeApiUnsupportedError extends StoreError {
+  constructor(
+    /** The Node-API version the runtime provides. */
+    public readonly available: string,
+    /** The Node-API version better-sqlite3's binaries need. */
+    public readonly required: number,
+  ) {
+    super(
+      `The SQLite native module (better-sqlite3) needs Node-API ${required}, but this runtime provides Node-API ${escapeControlCharacters(available)}, so the database cannot open. ` +
+        "Update Node.js to 22.14 or later.",
+    );
+  }
+}
+
+/**
+ * Tells whether an error means better-sqlite3's compiled binary failed to
+ * load: no binary exists for the platform, or the system could not load it.
+ * Node.js and Bun both report the path of the binary, which is either a
+ * compiled `build/Release/better_sqlite3.node` or a prebuilt
+ * `prebuilds/<platform>-<arch>.node` inside the package.
+ *
+ * @param error - The error thrown while opening the database
+ * @returns True when the error is about the binary
+ */
+export function isNativeModuleError(error: unknown): boolean {
+  if (!(error instanceof Error) || !("code" in error)) {
+    return false;
+  }
+  return (
+    (error.code === "MODULE_NOT_FOUND" || error.code === "ERR_DLOPEN_FAILED") &&
+    /better-sqlite3[\\/](?:build|prebuilds)[\\/][^'"\s]*\.node/.test(error.message)
+  );
+}
 
 /**
  * Error thrown when the embedding provider fails to embed a page's chunks.

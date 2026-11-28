@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import type { Embeddings } from "@langchain/core/embeddings";
-import Database, { type Database as DatabaseType } from "better-sqlite3";
+import type Database from "better-sqlite3";
+import type { Database as DatabaseType } from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import type { ScrapeResult, ScraperOptions } from "../scraper/types";
 import { withoutRunOnlyOptions } from "../scraper/types";
@@ -24,10 +25,12 @@ import {
   EmbeddingModelChangedError,
   InvalidLibraryNameError,
   LibraryAlreadyExistsError,
+  LibraryBusyError,
   quoteName,
   StoreError,
   VersionAlreadyExistsError,
 } from "./errors";
+import { openDatabase } from "./openDatabase";
 import type {
   ActivityHistory,
   CompactResult,
@@ -59,7 +62,7 @@ import {
   normalizeVersionLabel,
   normalizeVersionName,
   type VersionScraperOptions,
-  type VersionStatus,
+  VersionStatus,
 } from "./types";
 
 /**
@@ -70,6 +73,14 @@ import {
  * cut-off could still fall back to storage order.
  */
 const FTS_TIE_WINDOW_FACTOR = 2;
+
+/**
+ * The shortest beginning of a text worth halving again when the provider keeps
+ * rejecting it as too large. A provider that still refuses this little has a
+ * limit far below any chunk size, which is a configuration fault to report
+ * rather than retry.
+ */
+const MIN_TRUNCATED_EMBEDDING_CHARS = 256;
 
 /**
  * Orders search results that score the same: by page URL, then by position on
@@ -269,9 +280,12 @@ export class DocumentStore {
     getParentChunk: Database.Statement<[string, string, string, string, bigint]>;
     insertLibrary: Database.Statement<[string, string]>;
     getLibraryIdByName: Database.Statement<[string]>;
+    renameLibrary: Database.Statement<[string, string, number]>;
+    getActiveVersionStatusesByLibraryId: Database.Statement<[number]>;
     getLibraryById: Database.Statement<[number]>;
     // New version-related statements
     insertVersion: Database.Statement<[number, string | null]>;
+    markVersionQueued: Database.Statement<[number]>;
     resolveVersionId: Database.Statement<[number, string | null]>;
     getVersionById: Database.Statement<[number]>;
     queryVersionsByLibraryId: Database.Statement<[number]>;
@@ -362,7 +376,7 @@ export class DocumentStore {
     this.embeddingInitTimeoutMs = this.config.embeddings.initTimeoutMs;
 
     // Only establish database connection in constructor
-    this.db = new Database(dbPath);
+    this.db = openDatabase(dbPath);
 
     // Store embedding config for later initialization
     this.embeddingConfig = this.resolveEmbeddingConfig(appConfig.app.embeddingModel);
@@ -428,10 +442,19 @@ export class DocumentStore {
       getLibraryIdByName: this.db.prepare<[string]>(
         "SELECT id, display_name FROM libraries WHERE name = ?",
       ),
+      renameLibrary: this.db.prepare<[string, string, number]>(
+        "UPDATE libraries SET name = ?, display_name = ? WHERE id = ?",
+      ),
+      getActiveVersionStatusesByLibraryId: this.db.prepare<[number]>(
+        "SELECT DISTINCT status FROM versions WHERE library_id = ? AND status IN ('queued', 'running', 'updating')",
+      ),
       getLibraryById: this.db.prepare<[number]>("SELECT * FROM libraries WHERE id = ?"),
       // New version-related statements
       insertVersion: this.db.prepare<[number, string]>(
         "INSERT INTO versions (library_id, name, status) VALUES (?, ?, 'not_indexed') ON CONFLICT(library_id, name) DO NOTHING",
+      ),
+      markVersionQueued: this.db.prepare<[number]>(
+        "UPDATE versions SET status = 'queued' WHERE id = ?",
       ),
       resolveVersionId: this.db.prepare<[number, string]>(
         "SELECT id FROM versions WHERE library_id = ? AND name = ?",
@@ -505,12 +528,14 @@ export class DocumentStore {
           -- the *first*-index time and never moves on refresh. Fall back to the
           -- oldest page for versions that predate status tracking.
           COALESCE(v.updated_at, MIN(p.created_at)) as indexedAt,
-          COUNT(d.id) as documentCount,
-          COUNT(DISTINCT p.url) as uniqueUrlCount
+          -- Counts kept per page by migration 020's triggers, so the listing
+          -- never reads the documents table. UNIQUE(version_id, url) makes
+          -- each page of a version a distinct URL.
+          COALESCE(SUM(p.chunk_count), 0) as documentCount,
+          COUNT(p.id) as uniqueUrlCount
         FROM versions v
         JOIN libraries l ON v.library_id = l.id
         LEFT JOIN pages p ON p.version_id = v.id
-        LEFT JOIN documents d ON d.page_id = p.id
         GROUP BY v.id
         ORDER BY l.name, version`,
       ),
@@ -1465,6 +1490,7 @@ export class DocumentStore {
     library: string,
     version: string,
     policy: ExistingTargetPolicy,
+    options?: { markQueued?: boolean },
   ): Promise<ResolvedVersion> {
     // Last point every write passes through: apply the single version label
     // contract here so an entry point that forgets to normalize cannot create a
@@ -1490,6 +1516,20 @@ export class DocumentStore {
         throw new StoreError(
           `Failed to resolve version_id for library: ${quoteName(library)}, version: ${quoteName(version)}`,
         );
+      }
+      if (options?.markQueued) {
+        // Reserve the version for the job being enqueued, inside the claim
+        // transaction: a concurrent renameLibrary sees an active status and
+        // refuses, instead of letting the resumed job recreate the old library.
+        const current = this.statements.getVersionById.get(versionIdRow.id) as {
+          status: string;
+        };
+        this.statements.markVersionQueued.run(versionIdRow.id);
+        return {
+          versionId: versionIdRow.id,
+          library: libraryRow.displayName,
+          previousStatus: current.status as VersionStatus,
+        };
       }
       return { versionId: versionIdRow.id, library: libraryRow.displayName };
     });
@@ -1576,6 +1616,26 @@ export class DocumentStore {
       this.statements.updateVersionStatus.run(status, errorMessage ?? null, versionId);
     } catch (error) {
       throw new StoreError(`Failed to update version status: ${error}`);
+    }
+  }
+
+  /**
+   * Puts a version's status back, but only while it is still `queued`.
+   * Used to undo the reservation a claim made when the enqueue fails before a
+   * job is registered, without overwriting a status a job wrote in the meantime.
+   */
+  async restoreVersionStatusIfQueued(
+    versionId: number,
+    status: VersionStatus,
+  ): Promise<void> {
+    try {
+      this.db
+        .prepare(
+          "UPDATE versions SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?",
+        )
+        .run(status, versionId, VersionStatus.QUEUED);
+    } catch (error) {
+      throw new StoreError(`Failed to restore version status: ${error}`);
     }
   }
 
@@ -1705,6 +1765,65 @@ export class DocumentStore {
     } catch (error) {
       throw new StoreError(`Failed to get library by name: ${error}`);
     }
+  }
+
+  /**
+   * Renames a library in place: one transaction updates the lookup key and the
+   * display name, leaving versions, pages, chunks and embeddings untouched.
+   *
+   * Runs as one IMMEDIATE transaction with no `await` inside, mirroring
+   * {@link claimVersion}: the database decides a race, and a rename cannot
+   * interleave with a concurrent claim or another rename.
+   *
+   * @param library Current library name, in any casing or padding.
+   * @param newName New name as entered; the trimmed form becomes the display name.
+   * @returns The previous and new display names, or `null` when the library does not exist.
+   * @throws {InvalidLibraryNameError} The new name fails validation.
+   * @throws {LibraryAlreadyExistsError} A different library already uses the new name.
+   * @throws {LibraryBusyError} The library has an indexing job in flight.
+   */
+  async renameLibrary(
+    library: string,
+    newName: string,
+  ): Promise<{ oldName: string; newName: string } | null> {
+    const displayName = normalizeLibraryDisplayName(newName);
+    const problem = describeLibraryNameProblem(displayName);
+    if (problem) {
+      throw new InvalidLibraryNameError(displayName, problem);
+    }
+    const oldKey = normalizeLibraryName(library);
+    const newKey = normalizeLibraryName(newName);
+
+    const rename = this.db.transaction(
+      (): { oldName: string; newName: string } | null => {
+        const row = this.statements.getLibraryIdByName.get(oldKey) as
+          | { id: number; display_name: string }
+          | undefined;
+        if (!row) {
+          return null;
+        }
+        const active = this.statements.getActiveVersionStatusesByLibraryId.all(
+          row.id,
+        ) as Array<{ status: string }>;
+        if (active.length > 0) {
+          throw new LibraryBusyError(
+            row.display_name,
+            active.map((a) => a.status),
+          );
+        }
+        if (newKey !== oldKey) {
+          const conflict = this.statements.getLibraryIdByName.get(newKey) as
+            | { id: number; display_name: string }
+            | undefined;
+          if (conflict) {
+            throw new LibraryAlreadyExistsError(conflict.display_name);
+          }
+        }
+        this.statements.renameLibrary.run(newKey, displayName, row.id);
+        return { oldName: row.display_name, newName: displayName };
+      },
+    );
+    return rename.immediate();
   }
 
   /**
@@ -1919,28 +2038,29 @@ export class DocumentStore {
    * Creates embeddings for an array of texts with automatic retry logic for size-related errors.
    * If a batch fails due to size limits:
    * - Batches with multiple texts are split in half and retried recursively
-   * - Single texts that are too large are truncated and retried once
+   * - A single text that is too large is cut to its first half, again and
+   *   again, until the provider accepts it. The stored chunk keeps its full
+   *   text; only its vector is computed from the beginning.
    *
    * @param texts Array of texts to embed
    * @param isRetry Internal flag to prevent duplicate warning logs
-   * @param hasTruncatedSingleText Whether a single text has already been truncated once
    * @returns Array of embedding vectors
    */
   private async embedDocumentsWithRetry(
     texts: string[],
     isRetry = false,
-    hasTruncatedSingleText = false,
   ): Promise<number[][]> {
     if (texts.length === 0) {
       return [];
     }
 
+    const embeddings = this.embeddings;
+    if (embeddings === null) {
+      throw new StoreError("Embeddings are not initialized");
+    }
+
     try {
       // Try to embed the batch normally
-      const embeddings = this.embeddings;
-      if (embeddings === null) {
-        throw new StoreError("Embeddings are not initialized");
-      }
       return await embeddings.embedDocuments(texts);
     } catch (error) {
       // Check if this is a size-related error
@@ -1959,46 +2079,57 @@ export class DocumentStore {
           }
 
           const [firstEmbeddings, secondEmbeddings] = await Promise.all([
-            this.embedDocumentsWithRetry(firstHalf, true, false),
-            this.embedDocumentsWithRetry(secondHalf, true, false),
+            this.embedDocumentsWithRetry(firstHalf, true),
+            this.embedDocumentsWithRetry(secondHalf, true),
           ]);
 
           return [...firstEmbeddings, ...secondEmbeddings];
-        } else {
-          // Single text that's too large - split in half and retry
-          if (hasTruncatedSingleText) {
-            throw error;
-          }
-
-          const text = texts[0];
-          const midpoint = Math.floor(text.length / 2);
-          const firstHalf = text.substring(0, midpoint);
-
-          // Only log once for the original text
-          if (!isRetry) {
-            logger.warn(
-              `⚠️  Single text exceeded embedding size limit (${text.length} chars).`,
-            );
-          }
-
-          try {
-            // Recursively retry with first half only (mark as retry to prevent duplicate logs)
-            // This preserves the beginning of the text which typically contains the most important context
-            const embedding = await this.embedDocumentsWithRetry([firstHalf], true, true);
-            return embedding;
-          } catch (retryError) {
-            // If even split text fails, log error and throw
-            logger.error(
-              `❌ Failed to embed even after splitting. Original length: ${text.length}`,
-            );
-            throw retryError;
-          }
         }
+        return await this.embedBeginningOf(embeddings, texts[0]);
       }
 
       // Not a size error, re-throw
       throw error;
     }
+  }
+
+  /**
+   * Embeds the beginning of a single text the provider rejected as too large.
+   *
+   * The text is halved until the provider accepts it, since one halving is not
+   * enough when a text is several times over the limit. The first halving
+   * always runs; later ones stop below `MIN_TRUNCATED_EMBEDDING_CHARS`. The
+   * beginning holds the title, URL and path header and typically the most
+   * important context.
+   *
+   * @param embeddings The embedding model that rejected the text.
+   * @param text The rejected text.
+   * @returns The embedding of the longest beginning the provider accepted.
+   */
+  private async embedBeginningOf(
+    embeddings: Embeddings,
+    text: string,
+  ): Promise<number[][]> {
+    logger.warn(
+      `⚠️  Single text exceeded embedding size limit (${text.length} chars), embedding its beginning only.`,
+    );
+
+    let beginning = text.substring(0, Math.floor(text.length / 2));
+    let lastError: unknown;
+    do {
+      try {
+        return await embeddings.embedDocuments([beginning]);
+      } catch (error) {
+        lastError = error;
+        if (!this.isInputSizeError(error)) break;
+      }
+      beginning = beginning.substring(0, Math.floor(beginning.length / 2));
+    } while (beginning.length >= MIN_TRUNCATED_EMBEDDING_CHARS);
+
+    logger.error(
+      `❌ Failed to embed even after truncating. Original length: ${text.length}`,
+    );
+    throw lastError;
   }
 
   /**

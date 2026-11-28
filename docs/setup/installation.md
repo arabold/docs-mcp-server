@@ -9,7 +9,7 @@ The server runs with Node.js or Docker. Either way it runs as one of two things:
 
 ### Option 1: Node.js (npx)
 
-Requires Node.js 22 or later.
+Requires Node.js 22.14 or later.
 
 ```bash
 npx @arabold/docs-mcp-server@latest
@@ -30,6 +30,14 @@ To get a `docs-mcp-server` command instead of calling npx each time, install the
 npm install -g @arabold/docs-mcp-server
 docs-mcp-server
 ```
+
+#### The SQLite binary
+
+The database runs on [better-sqlite3](https://github.com/WiseLibs/better-sqlite3), which ships prebuilt Node-API binaries for Windows, macOS and Linux (glibc and musl) on x64 and arm64. They load under every Node.js version from 22.14 up and under Bun, so the package runs no install script, downloads nothing, and keeps working after you switch Node.js versions.
+
+On another platform or architecture no binary loads, and the server stops with "The SQLite native module (better-sqlite3) could not load". Build the binary from source as described in better-sqlite3's [compilation guide](https://github.com/WiseLibs/better-sqlite3/blob/master/docs/compilation.md), which needs Python and a C++ toolchain. On a supported platform the same message means the installed package is damaged: clear the npx cache with `npm cache npx rm --force`, or run the `npm install -g` command above again.
+
+Older versions of the server, which used a binary built for one Node.js version, stop with "Could not locate the bindings file" or "NODE_MODULE_VERSION". Updating the server fixes both.
 
 ### Option 2: Docker
 
