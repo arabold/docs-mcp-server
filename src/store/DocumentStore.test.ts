@@ -1298,11 +1298,12 @@ describe("DocumentStore - Common Functionality", () => {
           newName: "Next",
         });
 
-        // The claimed job's worker stores its pages under the name it claimed,
-        // through the same store write the pipeline funnels into.
-        await store.addDocuments(
-          claimed.library,
-          "19.0.0",
+        // The claimed job's worker stores its pages under the version it
+        // claimed, addressed by ID: that is the write the pipeline funnels
+        // into. (The name-addressed addDocuments keeps its resolve-or-create
+        // contract for callers that have no claim.)
+        await store.addDocumentsByVersionId(
+          claimed.versionId,
           0,
           createScrapeResult("Doc", "https://example.com/19", "content"),
         );
@@ -1313,6 +1314,59 @@ describe("DocumentStore - Common Functionality", () => {
         expect(await listedLibraries()).toEqual(["Next"]);
         expect(await store.checkDocumentExists("Next", "19.0.0")).toBe(true);
         expect(await store.getPagesByVersionId(claimed.versionId)).toHaveLength(1);
+      });
+
+      it("lands a claimed job's empty page in the renamed library instead of recreating the old name", async () => {
+        const claimed = await store.claimVersion("React", "19.0.0", "replace", {
+          markQueued: true,
+        });
+        await store.updateVersionStatus(claimed.versionId, VersionStatus.CANCELLED);
+        await store.renameLibrary("React", "Next");
+
+        // The claimed job's worker records an empty page under the version
+        // it claimed, addressed by ID.
+        await store.addEmptyPageByVersionId(claimed.versionId, 0, {
+          url: "https://example.com/19",
+          title: "Doc",
+          sourceContentType: "text/html",
+          contentType: "text/html",
+          etag: null,
+          lastModified: null,
+        });
+
+        expect(await store.findVersion("React", "19.0.0")).toBeNull();
+        expect(await listedLibraries()).toEqual(["Next"]);
+        expect(await store.getPagesByVersionId(claimed.versionId)).toHaveLength(1);
+      });
+
+      it("clears a claimed version's stored pages after a rename instead of missing them", async () => {
+        // An earlier scrape of the version left a page behind.
+        await store.addDocuments(
+          "React",
+          "19.0.0",
+          0,
+          createScrapeResult("Doc", "https://example.com/19", "content"),
+        );
+
+        const claimed = await store.claimVersion("React", "19.0.0", "replace", {
+          markQueued: true,
+        });
+        await store.updateVersionStatus(claimed.versionId, VersionStatus.CANCELLED);
+        await store.renameLibrary("React", "Next");
+
+        // The replacement job clears the version it claimed before scraping,
+        // addressed by ID.
+        const deleted = await store.deletePagesByVersionId(claimed.versionId);
+
+        expect(deleted).toBe(1);
+        expect(await store.getPagesByVersionId(claimed.versionId)).toHaveLength(0);
+        expect(await store.findVersion("React", "19.0.0")).toBeNull();
+        expect(await listedLibraries()).toEqual(["Next"]);
+        // The version itself survives the clear, under its new library.
+        expect(await store.findVersion("Next", "19.0.0")).toEqual({
+          versionId: claimed.versionId,
+          library: "Next",
+        });
       });
     });
 
