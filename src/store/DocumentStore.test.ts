@@ -1279,6 +1279,43 @@ describe("DocumentStore - Common Functionality", () => {
       });
     });
 
+    describe("post-claim writes across a rename", () => {
+      it("lands a claimed job's write in the renamed library instead of recreating the old name", async () => {
+        // The enqueue claim, as the pipeline makes it: the version is reserved
+        // as queued in the claim transaction, and the job carries the claimed
+        // name from here on.
+        const claimed = await store.claimVersion("React", "19.0.0", "replace", {
+          markQueued: true,
+        });
+        expect(claimed.library).toBe("React");
+
+        // Replacing the version's previous job writes its final status through
+        // the store, and `cancelled` is not an active status, so a rename can
+        // observe that state and proceed while the replacement is registering.
+        await store.updateVersionStatus(claimed.versionId, VersionStatus.CANCELLED);
+        await expect(store.renameLibrary("React", "Next")).resolves.toEqual({
+          oldName: "React",
+          newName: "Next",
+        });
+
+        // The claimed job's worker stores its pages under the name it claimed,
+        // through the same store write the pipeline funnels into.
+        await store.addDocuments(
+          claimed.library,
+          "19.0.0",
+          0,
+          createScrapeResult("Doc", "https://example.com/19", "content"),
+        );
+
+        // The write belongs to the renamed library: no library reappears under
+        // the old name, and the page is stored under the claimed version.
+        expect(await store.findVersion("React", "19.0.0")).toBeNull();
+        expect(await listedLibraries()).toEqual(["Next"]);
+        expect(await store.checkDocumentExists("Next", "19.0.0")).toBe(true);
+        expect(await store.getPagesByVersionId(claimed.versionId)).toHaveLength(1);
+      });
+    });
+
     describe("findVersion", () => {
       it("returns null for an unknown library or version and creates nothing", async () => {
         await store.resolveVersionId("React", "18.0.0");
