@@ -24,6 +24,18 @@ export enum PipelineJobStatus {
 export type InterruptedJobs = "recover" | "fail" | "leave";
 
 /**
+ * Public form of {@link ScraperProgressEvent} exposed through API boundaries.
+ * The processed page content (`result`) never leaves the process: it can weigh
+ * hundreds of kilobytes per job and no consumer of the public shape reads it,
+ * so `result` is always `null` here. The internal event keeps the value, which
+ * is what PipelineWorker stores pages from.
+ */
+export type PublicScraperProgressEvent = Omit<ScraperProgressEvent, "result"> & {
+  /** Always `null`: the processed page content stays on the internal event. */
+  result: null;
+};
+
+/**
  * Public interface for pipeline jobs exposed through API boundaries.
  * Contains only serializable fields suitable for JSON transport.
  */
@@ -36,8 +48,8 @@ export interface PipelineJob {
   version: string | null;
   /** Current pipeline status of the job. */
   status: PipelineJobStatus;
-  /** Detailed progress information. */
-  progress: ScraperProgressEvent | null;
+  /** Detailed progress information, in the public shape (no page content). */
+  progress: PublicScraperProgressEvent | null;
   /** Error information if the job failed. */
   error: { message: string } | null;
   /** Timestamp when the job was created. */
@@ -77,9 +89,14 @@ export interface PipelineJob {
  * always have complete runtime configuration available.
  */
 export interface InternalPipelineJob
-  extends Omit<PipelineJob, "version" | "error" | "scraperOptions" | "versionId"> {
+  extends Omit<
+    PipelineJob,
+    "version" | "error" | "scraperOptions" | "versionId" | "progress"
+  > {
   /** The library version associated with the job (internal uses string). */
   version: string;
+  /** Detailed progress information, with the page content the worker stores. */
+  progress: ScraperProgressEvent | null;
   /** Database version ID, claimed when the job is enqueued. */
   versionId: number;
   /** Error object if the job failed. */

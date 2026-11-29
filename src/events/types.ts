@@ -3,8 +3,7 @@
  * This serves as the single source of truth for all events in the application.
  */
 
-import type { PipelineJob } from "../pipeline/types";
-import type { ScraperProgressEvent } from "../scraper/types";
+import type { PipelineJob, PublicScraperProgressEvent } from "../pipeline/types";
 
 /**
  * Event type enum used by the EventBusService.
@@ -24,7 +23,7 @@ export interface EventPayloads {
   [EventType.JOB_STATUS_CHANGE]: PipelineJob;
   [EventType.JOB_PROGRESS]: {
     job: PipelineJob;
-    progress: ScraperProgressEvent;
+    progress: PublicScraperProgressEvent;
   };
   [EventType.LIBRARY_CHANGE]: undefined;
   [EventType.JOB_LIST_CHANGE]: undefined;

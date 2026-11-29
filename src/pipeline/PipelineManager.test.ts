@@ -13,6 +13,7 @@ import { ScraperService } from "../scraper";
 import {
   PageOutcome,
   ScrapeMode,
+  type ScrapeResult,
   type ScraperOptions,
   type ScraperProgressEvent,
 } from "../scraper/types";
@@ -27,7 +28,12 @@ import { type AppConfig, loadConfig } from "../utils/config";
 import { logger } from "../utils/logger";
 import { PipelineStateError } from "./errors";
 import { interruptedAfterMs, PipelineManager } from "./PipelineManager";
-import { type InterruptedJobs, type PipelineJob, PipelineJobStatus } from "./types";
+import {
+  type InterruptedJobs,
+  type PipelineJob,
+  PipelineJobStatus,
+  type PublicScraperProgressEvent,
+} from "./types";
 
 const SOURCE_URL = "https://example.com/docs";
 
@@ -118,6 +124,22 @@ function storedPage(path = "/guide"): ScraperProgressEvent {
     },
   };
 }
+
+/** Resolves to `true` only when `A` and `B` are exactly the same type. */
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+/** Fails typecheck unless the assertion it wraps resolved to `true`. */
+type Expect<T extends true> = T;
+
+// The public progress shape never carries the processed page content, while
+// the internal event keeps it: PipelineWorker stores pages from `result`.
+type _PublicProgressResultIsNull = Expect<
+  Equal<PublicScraperProgressEvent["result"], null>
+>;
+type _InternalProgressResultKeepsContent = Expect<
+  Equal<ScraperProgressEvent["result"], ScrapeResult | null>
+>;
 
 describe("PipelineManager", () => {
   let appConfig: AppConfig;
@@ -737,7 +759,7 @@ describe("PipelineManager", () => {
     }
 
     it("keeps the latest progress on the job, in the store and on the event bus", async () => {
-      const progressEvents: ScraperProgressEvent[] = [];
+      const progressEvents: PublicScraperProgressEvent[] = [];
       eventBus.on(EventType.JOB_PROGRESS, ({ progress }) => {
         progressEvents.push(progress);
       });
@@ -761,7 +783,7 @@ describe("PipelineManager", () => {
     });
 
     it("leaves the processed page content out of the public job", async () => {
-      const publicProgress: Array<ScraperProgressEvent | null> = [];
+      const publicProgress: Array<PublicScraperProgressEvent | null> = [];
       eventBus.on(EventType.JOB_PROGRESS, ({ job, progress }) => {
         publicProgress.push(job.progress, progress);
       });
@@ -809,6 +831,16 @@ describe("PipelineManager", () => {
       const versionId = await store.ensureVersion({ library, version: "1.0" });
       return (await store.getPagesByVersionId(versionId)).map((page) => page.url).sort();
     }
+
+    it("stores the page a stored progress event carries", async () => {
+      scrapeReporting(storedPage());
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.waitForJobCompletion(jobId);
+
+      expect(await statusOf(jobId)).toBe(PipelineJobStatus.COMPLETED);
+      expect(await storedUrls("libA")).toEqual([`${SOURCE_URL}/guide`]);
+    });
 
     it.each([
       ["storing content", "addScrapeResult", storedPage("/first")],
@@ -884,7 +916,7 @@ describe("PipelineManager", () => {
     });
 
     it("stops a cancelled job at its next page without storing or reporting it", async () => {
-      const progressEvents: ScraperProgressEvent[] = [];
+      const progressEvents: PublicScraperProgressEvent[] = [];
       eventBus.on(EventType.JOB_PROGRESS, ({ progress }) => {
         progressEvents.push(progress);
       });
