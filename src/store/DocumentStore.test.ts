@@ -25,6 +25,7 @@ import {
   InvalidLibraryNameError,
   LibraryAlreadyExistsError,
   LibraryBusyError,
+  StoreError,
 } from "./errors";
 import { VersionStatus } from "./types";
 
@@ -1367,6 +1368,36 @@ describe("DocumentStore - Common Functionality", () => {
           versionId: claimed.versionId,
           library: "Next",
         });
+      });
+    });
+
+    describe("id-addressed writes to an unknown version", () => {
+      // No version in the fresh store carries this ID.
+      const unknownVersionId = 999_999;
+
+      it("fails to record an empty page for a version that does not exist", async () => {
+        const error = (await store
+          .addEmptyPageByVersionId(unknownVersionId, 0, {
+            url: "https://example.com/missing",
+            title: "Doc",
+            sourceContentType: "text/html",
+            contentType: "text/html",
+            etag: null,
+            lastModified: null,
+          })
+          .catch((e) => e)) as StoreError;
+
+        // The insert hits the pages table's version foreign key, and the
+        // store surfaces it as its own error instead of recreating the
+        // version the way the name-addressed write would.
+        expect(error).toBeInstanceOf(StoreError);
+        expect(error.message).toContain("Failed to record empty page");
+        expect(error.message).toContain("FOREIGN KEY constraint failed");
+        expect(await listedLibraries()).toEqual([]);
+      });
+
+      it("deleting pages for a version that does not exist removes nothing", async () => {
+        await expect(store.deletePagesByVersionId(unknownVersionId)).resolves.toBe(0);
       });
     });
 
