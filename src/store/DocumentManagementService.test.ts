@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EventBusService } from "../events";
+import { EventBusService, EventType } from "../events";
 import type { AppConfig } from "../utils/config";
 import { loadConfig } from "../utils/config";
 import { DocumentManagementService } from "./DocumentManagementService";
@@ -10,7 +10,7 @@ import {
   PageNotFoundInStoreError,
   VersionNotFoundInStoreError,
 } from "./errors";
-import { VersionStatus } from "./types";
+import { type ResolvedVersion, VersionStatus } from "./types";
 
 /**
  * Integration tests for the document management service, run against a real
@@ -87,6 +87,69 @@ describe("DocumentManagementService", () => {
       const service = new DocumentManagementService(new EventBusService(), appConfig);
 
       await expect(service.shutdown()).resolves.toBeUndefined();
+    });
+  });
+
+  describe("restoreVersionStatusIfQueued", () => {
+    let eventBus: EventBusService;
+    let service: DocumentManagementService;
+    let libraryChanges: number;
+
+    beforeEach(async () => {
+      eventBus = new EventBusService();
+      service = new DocumentManagementService(eventBus, appConfig);
+      await service.initialize();
+      libraryChanges = 0;
+      eventBus.on(EventType.LIBRARY_CHANGE, () => {
+        libraryChanges += 1;
+      });
+    });
+
+    afterEach(async () => {
+      await service.shutdown();
+    });
+
+    /** Narrows a markQueued claim to the fields a restore needs. */
+    const claimOf = (claim: ResolvedVersion) => {
+      if (!claim.claimId || !claim.previousStatus) {
+        throw new Error("a markQueued claim carries a claim id and a previous status");
+      }
+      return {
+        versionId: claim.versionId,
+        claimId: claim.claimId,
+        previousStatus: claim.previousStatus,
+      };
+    };
+
+    it("restores for the holding claim, reports the change, and announces it", async () => {
+      const claim = claimOf(
+        await service.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+      );
+
+      const changed = await service.restoreVersionStatusIfQueued(
+        claim.versionId,
+        claim.previousStatus,
+        claim.claimId,
+      );
+
+      expect(changed).toBe(true);
+      expect(libraryChanges).toBe(1);
+    });
+
+    it("reports a stale claim's restore as no change and announces nothing", async () => {
+      const first = claimOf(
+        await service.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+      );
+      await service.claimVersion("react", "19.0.0", "replace", { markQueued: true });
+
+      const changed = await service.restoreVersionStatusIfQueued(
+        first.versionId,
+        first.previousStatus,
+        first.claimId,
+      );
+
+      expect(changed).toBe(false);
+      expect(libraryChanges).toBe(0);
     });
   });
 

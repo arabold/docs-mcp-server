@@ -26,7 +26,7 @@ import {
   LibraryAlreadyExistsError,
   LibraryBusyError,
 } from "./errors";
-import { VersionStatus } from "./types";
+import { type ResolvedVersion, VersionStatus } from "./types";
 
 const mockEmbeddingDimension = vi.hoisted(() => ({ value: 1536 }));
 const mockEmbeddingCalls = vi.hoisted(() => ({ query: 0, documents: 0 }));
@@ -1276,6 +1276,102 @@ describe("DocumentStore - Common Functionality", () => {
           markQueued: true,
         });
         expect(reclaimed.previousStatus).toBe(VersionStatus.COMPLETED);
+      });
+    });
+
+    describe("restoreVersionStatusIfQueued", () => {
+      /** Narrows a markQueued claim to the fields a restore needs. */
+      const claimOf = (claim: ResolvedVersion) => {
+        if (!claim.claimId || !claim.previousStatus) {
+          throw new Error("a markQueued claim carries a claim id and a previous status");
+        }
+        return {
+          versionId: claim.versionId,
+          claimId: claim.claimId,
+          previousStatus: claim.previousStatus,
+        };
+      };
+
+      it("restores the previous status for the claim holding the reservation and reports the change", async () => {
+        const claim = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        expect(claim.previousStatus).toBe(VersionStatus.NOT_INDEXED);
+
+        const changed = await store.restoreVersionStatusIfQueued(
+          claim.versionId,
+          claim.previousStatus,
+          claim.claimId,
+        );
+
+        expect(changed).toBe(true);
+        expect((await store.getVersionById(claim.versionId))?.status).toBe(
+          VersionStatus.NOT_INDEXED,
+        );
+      });
+
+      it("keeps a newer claim's reservation when a stale claim restores", async () => {
+        const first = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        const second = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        expect(second.previousStatus).toBe(VersionStatus.QUEUED);
+        expect(second.claimId).not.toBe(first.claimId);
+
+        // The first claim's enqueue fails, so it puts its previous status
+        // back. The version now belongs to the second claim: its queued
+        // reservation must survive the stale restore.
+        const changed = await store.restoreVersionStatusIfQueued(
+          first.versionId,
+          first.previousStatus,
+          first.claimId,
+        );
+
+        expect(changed).toBe(false);
+        expect((await store.getVersionById(first.versionId))?.status).toBe(
+          VersionStatus.QUEUED,
+        );
+      });
+
+      it("reports no change once a job has taken the version over", async () => {
+        const claim = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        await store.updateVersionStatus(claim.versionId, VersionStatus.RUNNING);
+
+        const changed = await store.restoreVersionStatusIfQueued(
+          claim.versionId,
+          claim.previousStatus,
+          claim.claimId,
+        );
+
+        expect(changed).toBe(false);
+        expect((await store.getVersionById(claim.versionId))?.status).toBe(
+          VersionStatus.RUNNING,
+        );
+      });
+
+      it("clears the claim when a job writes the version status", async () => {
+        const claim = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        // A registered job writes the version status (queued, at
+        // registration) and owns the version from then on: the enqueue's
+        // claim no longer entitles anyone to restore over it.
+        await store.updateVersionStatus(claim.versionId, VersionStatus.QUEUED);
+
+        const changed = await store.restoreVersionStatusIfQueued(
+          claim.versionId,
+          claim.previousStatus,
+          claim.claimId,
+        );
+
+        expect(changed).toBe(false);
+        expect((await store.getVersionById(claim.versionId))?.status).toBe(
+          VersionStatus.QUEUED,
+        );
       });
     });
 

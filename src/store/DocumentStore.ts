@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { Embeddings } from "@langchain/core/embeddings";
 import type Database from "better-sqlite3";
@@ -285,7 +286,7 @@ export class DocumentStore {
     getLibraryById: Database.Statement<[number]>;
     // New version-related statements
     insertVersion: Database.Statement<[number, string | null]>;
-    markVersionQueued: Database.Statement<[number]>;
+    markVersionQueued: Database.Statement<[string, number]>;
     resolveVersionId: Database.Statement<[number, string | null]>;
     getVersionById: Database.Statement<[number]>;
     queryVersionsByLibraryId: Database.Statement<[number]>;
@@ -453,8 +454,8 @@ export class DocumentStore {
       insertVersion: this.db.prepare<[number, string]>(
         "INSERT INTO versions (library_id, name, status) VALUES (?, ?, 'not_indexed') ON CONFLICT(library_id, name) DO NOTHING",
       ),
-      markVersionQueued: this.db.prepare<[number]>(
-        "UPDATE versions SET status = 'queued' WHERE id = ?",
+      markVersionQueued: this.db.prepare<[string, number]>(
+        "UPDATE versions SET status = 'queued', claim_id = ? WHERE id = ?",
       ),
       resolveVersionId: this.db.prepare<[number, string]>(
         "SELECT id FROM versions WHERE library_id = ? AND name = ?",
@@ -604,7 +605,7 @@ export class DocumentStore {
       `),
       // Status tracking statements
       updateVersionStatus: this.db.prepare<[string, string | null, number]>(
-        "UPDATE versions SET status = ?, error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE versions SET status = ?, error_message = ?, claim_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       ),
       updateVersionProgress: this.db.prepare<[number, number, number | null, number]>(
         "UPDATE versions SET progress_pages = ?, progress_max_pages = ?, progress_pages_indexed = COALESCE(?, progress_pages_indexed), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -1481,7 +1482,9 @@ export class DocumentStore {
    * @param library Library name as submitted; its display name is kept when the library is new.
    * @param version Version label; normalized like every other write.
    * @param policy What to do when the library or version already exists.
-   * @returns The version id and the library's stored display name.
+   * @returns The version id and the library's stored display name. With
+   *   `markQueued`, also the previous status and the claim id that reserved
+   *   the version.
    * @throws {LibraryAlreadyExistsError} Policy `reject-library` and the library exists.
    * @throws {VersionAlreadyExistsError} Policy `reject-version` and the version exists.
    * @throws {InvalidLibraryNameError} The library is new and its name fails validation.
@@ -1521,14 +1524,19 @@ export class DocumentStore {
         // Reserve the version for the job being enqueued, inside the claim
         // transaction: a concurrent renameLibrary sees an active status and
         // refuses, instead of letting the resumed job recreate the old library.
+        // The claim mints a fresh id, stored on the version row, so a failed
+        // enqueue can later prove the reservation is still its own before
+        // putting the previous status back.
         const current = this.statements.getVersionById.get(versionIdRow.id) as {
           status: string;
         };
-        this.statements.markVersionQueued.run(versionIdRow.id);
+        const claimId = randomUUID();
+        this.statements.markVersionQueued.run(claimId, versionIdRow.id);
         return {
           versionId: versionIdRow.id,
           library: libraryRow.displayName,
           previousStatus: current.status as VersionStatus,
+          claimId,
         };
       }
       return { versionId: versionIdRow.id, library: libraryRow.displayName };
@@ -1603,6 +1611,8 @@ export class DocumentStore {
 
   /**
    * Updates the status of a version record in the database.
+   * The write also clears the version's claim id: the job writing the status
+   * owns the version from here on, so no enqueue restore may apply afterwards.
    * @param versionId The version ID to update
    * @param status The new status to set
    * @param errorMessage Optional error message for failed statuses
@@ -1620,20 +1630,29 @@ export class DocumentStore {
   }
 
   /**
-   * Puts a version's status back, but only while it is still `queued`.
+   * Puts a version's status back, but only while it is still `queued` under
+   * the claim that reserved it.
    * Used to undo the reservation a claim made when the enqueue fails before a
-   * job is registered, without overwriting a status a job wrote in the meantime.
+   * job is registered, without overwriting a status a job wrote in the
+   * meantime or a reservation a later claim has taken over.
+   *
+   * @param versionId The version ID to restore
+   * @param status The status the version had before the claim reserved it
+   * @param claimId The id of the claim that reserved the version
+   * @returns Whether the restore changed the version's row
    */
   async restoreVersionStatusIfQueued(
     versionId: number,
     status: VersionStatus,
-  ): Promise<void> {
+    claimId: string,
+  ): Promise<boolean> {
     try {
-      this.db
+      const result = this.db
         .prepare(
-          "UPDATE versions SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?",
+          "UPDATE versions SET status = ?, claim_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ? AND claim_id = ?",
         )
-        .run(status, versionId, VersionStatus.QUEUED);
+        .run(status, versionId, VersionStatus.QUEUED, claimId);
+      return result.changes > 0;
     } catch (error) {
       throw new StoreError(`Failed to restore version status: ${error}`);
     }

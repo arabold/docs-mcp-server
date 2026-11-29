@@ -209,15 +209,29 @@ export class DocumentManagementService {
   }
 
   /**
-   * Puts a version's status back, but only while it is still `queued`, and tells
-   * views the library list changed.
+   * Puts a version's status back, but only while it is still `queued` under
+   * the claim that reserved it, and tells views the library list changed when
+   * the restore actually changed the version.
+   *
+   * @param versionId The version ID to restore
+   * @param status The status the version had before the claim reserved it
+   * @param claimId The id of the claim that reserved the version
+   * @returns Whether the restore changed the version's row
    */
   async restoreVersionStatusIfQueued(
     versionId: number,
     status: VersionStatus,
-  ): Promise<void> {
-    await this.store.restoreVersionStatusIfQueued(versionId, status);
-    this.eventBus.emit(EventType.LIBRARY_CHANGE, undefined);
+    claimId: string,
+  ): Promise<boolean> {
+    const restored = await this.store.restoreVersionStatusIfQueued(
+      versionId,
+      status,
+      claimId,
+    );
+    if (restored) {
+      this.eventBus.emit(EventType.LIBRARY_CHANGE, undefined);
+    }
+    return restored;
   }
 
   /**
