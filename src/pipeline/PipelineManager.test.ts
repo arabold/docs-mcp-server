@@ -336,6 +336,30 @@ describe("PipelineManager", () => {
 
       expect(await statusOf(jobId)).toBe(PipelineJobStatus.QUEUED);
     });
+
+    it("logs a failed restore and still surfaces the enqueue error", async () => {
+      // A first job holds the version; a replacing enqueue claims it again.
+      await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+
+      const errorLog = vi.spyOn(logger, "error").mockImplementation(() => {});
+      vi.spyOn(store, "restoreVersionStatusIfQueued").mockRejectedValue(
+        new Error("restore exploded"),
+      );
+      // Stopping the previous job fails, so the replacing enqueue fails
+      // before its job is registered and the catch tries to restore.
+      vi.spyOn(manager, "cancelJob").mockRejectedValueOnce(new Error("cancel exploded"));
+
+      await expect(
+        manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"), {
+          onExisting: "replace",
+        }),
+      ).rejects.toThrow("cancel exploded");
+
+      // The restore failure is logged, naming the version, and the original
+      // enqueue error (asserted above) is the one that propagates.
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("libA"));
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("restore exploded"));
+    });
   });
 
   describe("removeVersion", () => {
