@@ -764,6 +764,73 @@ describe("Database Migrations", () => {
     });
   });
 
+  describe("021 version claim ids", () => {
+    const MIGRATION_021 = "021-add-claim-id-to-versions.sql";
+
+    /** Applies every migration, then returns the store to its state before 021. */
+    async function migrateUpTo020() {
+      await applyMigrations(db);
+      db.exec(`
+        ALTER TABLE versions DROP COLUMN claim_id;
+        DELETE FROM _schema_migrations WHERE id = '021-add-claim-id-to-versions.sql';
+      `);
+    }
+
+    /** Seeds one library with one version in the pre-021 shape and returns the version id. */
+    function seedVersion(): number {
+      db.prepare(
+        "INSERT INTO libraries (name, display_name) VALUES ('lib', 'lib')",
+      ).run();
+      return Number(
+        db
+          .prepare(
+            "INSERT INTO versions (library_id, name) SELECT id, '1.0.0' FROM libraries",
+          )
+          .run().lastInsertRowid,
+      );
+    }
+
+    function claimIdColumn() {
+      return (
+        db.prepare("PRAGMA table_info(versions)").all() as Array<{
+          name: string;
+          notnull: number;
+        }>
+      ).find((column) => column.name === "claim_id");
+    }
+
+    it("adds a nullable claim id and keeps existing version rows", async () => {
+      await migrateUpTo020();
+      const versionId = seedVersion();
+
+      await expect(applyMigrations(db)).resolves.toBeUndefined();
+
+      expect(claimIdColumn()).toMatchObject({ name: "claim_id", notnull: 0 });
+      const row = db
+        .prepare("SELECT id, name, claim_id FROM versions WHERE id = ?")
+        .get(versionId) as { id: number; name: string; claim_id: string | null };
+      expect(row).toEqual({ id: versionId, name: "1.0.0", claim_id: null });
+    });
+
+    it("records the migration and stores claim ids on upgraded rows", async () => {
+      await migrateUpTo020();
+      const versionId = seedVersion();
+
+      await applyMigrations(db);
+
+      expect(
+        db.prepare("SELECT id FROM _schema_migrations WHERE id = ?").get(MIGRATION_021),
+      ).toEqual({ id: MIGRATION_021 });
+      db.prepare("UPDATE versions SET claim_id = ? WHERE id = ?").run(
+        "claim-1",
+        versionId,
+      );
+      expect(
+        db.prepare("SELECT claim_id FROM versions WHERE id = ?").pluck().get(versionId),
+      ).toBe("claim-1");
+    });
+  });
+
   it("should cap the WAL file size kept after checkpoints", async () => {
     await expect(applyMigrations(db)).resolves.toBeUndefined();
 
