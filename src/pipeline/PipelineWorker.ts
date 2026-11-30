@@ -52,10 +52,13 @@ export class PipelineWorker {
     logger.debug(`[${jobId}] Worker starting job for ${library}@${version}`);
 
     try {
-      // Clear existing documents for this library/version before scraping
+      // Clear existing documents for this library/version before scraping.
+      // The clear addresses the claimed version by ID: the library can have
+      // been renamed since the claim, and resolving by name would silently
+      // clear nothing.
       // Skip this step for refresh operations or if clean is explicitly false
       if (!scraperOptions.isRefresh && scraperOptions.clean !== false) {
-        await this.store.removeAllDocuments(library, version);
+        await this.store.removeAllDocumentsByVersionId(job.versionId);
         logger.info(
           `💾 Cleared store for ${library}@${version || "latest"} before scraping.`,
         );
@@ -86,13 +89,13 @@ export class PipelineWorker {
           // becomes a compile error here rather than a silent no-op.
           switch (progress.outcome) {
             case PageOutcome.Empty:
-              await this.recordEmptyPage(job, callbacks, library, version, progress);
+              await this.recordEmptyPage(job, callbacks, progress);
               break;
             case PageOutcome.Absent:
               await this.removeDeletedPage(job, callbacks, progress);
               break;
             case PageOutcome.Stored:
-              await this.storeResult(job, callbacks, library, version, progress);
+              await this.storeResult(job, callbacks, progress);
               break;
             // Nothing to persist: unchanged content stays, a skipped resource was
             // never downloaded, and a failure has already been reported. Listed
@@ -137,8 +140,6 @@ export class PipelineWorker {
   private async recordEmptyPage(
     job: InternalPipelineJob,
     callbacks: WorkerCallbacks,
-    library: string,
-    version: string,
     progress: ScraperProgressEvent,
   ): Promise<void> {
     const { emptyPage } = progress;
@@ -162,9 +163,8 @@ export class PipelineWorker {
       // The store retires it as part of the same transaction that decides
       // whether this write lands: deleting it up front would erase a stronger
       // representation before anything could compare the two.
-      await this.store.addEmptyPage(
-        library,
-        version,
+      await this.store.addEmptyPageByVersionId(
+        job.versionId,
         progress.depth,
         {
           url: emptyPage.url,
@@ -226,8 +226,6 @@ export class PipelineWorker {
   private async storeResult(
     job: InternalPipelineJob,
     callbacks: WorkerCallbacks,
-    library: string,
-    version: string,
     progress: ScraperProgressEvent,
   ): Promise<void> {
     if (!progress.result) return;
@@ -237,9 +235,8 @@ export class PipelineWorker {
       // here. Deleting it first would hide it from the precedence check, so a
       // refresh that re-fetches both representations of one page would keep
       // whichever finished last instead of the better one.
-      await this.store.addScrapeResult(
-        library,
-        version,
+      await this.store.addScrapeResultByVersionId(
+        job.versionId,
         progress.depth,
         progress.result,
         progress.pageId,

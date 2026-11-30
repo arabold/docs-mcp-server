@@ -263,8 +263,10 @@ export class DocumentStore {
     getPageId: Database.Statement<[number, string]>;
     deleteDocuments: Database.Statement<[string, string]>;
     deleteDocumentsByPageId: Database.Statement<[number]>;
+    deleteDocumentsByVersionId: Database.Statement<[number]>;
     deletePage: Database.Statement<[number]>;
     deletePages: Database.Statement<[string, string]>;
+    deletePagesByVersionId: Database.Statement<[number]>;
     queryVersions: Database.Statement<[string]>;
     checkExists: Database.Statement<[string, string]>;
     queryLibraryVersions: Database.Statement<[]>;
@@ -483,6 +485,12 @@ export class DocumentStore {
            JOIN libraries l ON v.library_id = l.id
            WHERE l.name = ? AND COALESCE(v.name, '') = COALESCE(?, '')
          )`,
+      ),
+      deleteDocumentsByVersionId: this.db.prepare<[number]>(
+        "DELETE FROM documents WHERE page_id IN (SELECT id FROM pages WHERE version_id = ?)",
+      ),
+      deletePagesByVersionId: this.db.prepare<[number]>(
+        "DELETE FROM pages WHERE version_id = ?",
       ),
       getDocumentBySort: this.db.prepare<[string, string]>(
         `SELECT d.id
@@ -2192,58 +2200,120 @@ export class DocumentStore {
   ): Promise<void> {
     try {
       const versionId = await this.resolveVersionId(library, version);
-      this.db.transaction(() => {
-        const current = this.statements.getPageId.get(versionId, page.url) as
-          | PageIdRow
-          | undefined;
-
-        // An empty representation is still a representation, and it competes on
-        // the same terms: an HTML twin that extracted nothing must not erase the
-        // Markdown this crawl already stored under the same identity.
-        if (
-          losesToStoredRepresentation(
-            current,
-            page.sourceContentType,
-            page.isAdditionalRepresentation,
-          )
-        ) {
-          logger.debug(
-            `Keeping stored ${current?.source_content_type} representation of ${page.url}; ignoring empty ${page.sourceContentType} version`,
-          );
-          this.retirePreviousPage(previousPageId, current);
-          return;
-        }
-
-        this.retirePreviousPage(previousPageId, current);
-
-        this.statements.insertPage.run(
-          versionId,
-          page.url,
-          page.title || "",
-          page.etag,
-          page.lastModified,
-          page.sourceContentType,
-          page.contentType,
-          depth,
-          page.contentUrl ?? null,
-        );
-
-        // Clear any chunks the page had before it became empty. Without this the
-        // old content keeps matching searches while the row carries the new
-        // validator, so the next refresh answers 304 and it never self-corrects.
-        //
-        // `current` is reused when it exists: `insertPage` upserts, so the row
-        // keeps its id. Only a page that did not exist before needs looking up.
-        const stored =
-          current ??
-          (this.statements.getPageId.get(versionId, page.url) as PageIdRow | undefined);
-        if (stored) {
-          this.statements.deleteDocumentsByPageId.run(stored.id);
-        }
-      })();
+      this.addEmptyPageToVersion(versionId, depth, page, previousPageId);
     } catch (error) {
       throw new StoreError(`Failed to record empty page: ${error}`);
     }
+  }
+
+  /**
+   * Records a page that exists but holds no content under a version the
+   * caller has already resolved.
+   *
+   * Addressing by version id keeps a claimed job's write on the version it
+   * claimed: resolving by name instead would recreate the library under its
+   * old name when a rename landed after the claim.
+   *
+   * @param versionId ID of the version the page belongs to.
+   * @param depth Crawl depth the page was found at.
+   * @param page Page identity and optional validators.
+   * @param previousPageId Page a refresh read this page from, retired when the
+   *   write lands under a different row.
+   */
+  async addEmptyPageByVersionId(
+    versionId: number,
+    depth: number,
+    page: {
+      url: string;
+      contentUrl?: string;
+      title: string;
+      sourceContentType: string | null;
+      contentType: string | null;
+      etag: string | null;
+      lastModified: string | null;
+      isAdditionalRepresentation?: boolean;
+    },
+    previousPageId?: number,
+  ): Promise<void> {
+    try {
+      this.addEmptyPageToVersion(versionId, depth, page, previousPageId);
+    } catch (error) {
+      throw new StoreError(`Failed to record empty page: ${error}`);
+    }
+  }
+
+  /**
+   * Writes the empty-page record for a resolved version, in one transaction.
+   *
+   * @param versionId ID of the version the page belongs to.
+   * @param depth Crawl depth the page was found at.
+   * @param page Page identity and optional validators.
+   * @param previousPageId Page a refresh read this page from, if any.
+   */
+  private addEmptyPageToVersion(
+    versionId: number,
+    depth: number,
+    page: {
+      url: string;
+      contentUrl?: string;
+      title: string;
+      sourceContentType: string | null;
+      contentType: string | null;
+      etag: string | null;
+      lastModified: string | null;
+      isAdditionalRepresentation?: boolean;
+    },
+    previousPageId?: number,
+  ): void {
+    this.db.transaction(() => {
+      const current = this.statements.getPageId.get(versionId, page.url) as
+        | PageIdRow
+        | undefined;
+
+      // An empty representation is still a representation, and it competes on
+      // the same terms: an HTML twin that extracted nothing must not erase the
+      // Markdown this crawl already stored under the same identity.
+      if (
+        losesToStoredRepresentation(
+          current,
+          page.sourceContentType,
+          page.isAdditionalRepresentation,
+        )
+      ) {
+        logger.debug(
+          `Keeping stored ${current?.source_content_type} representation of ${page.url}; ignoring empty ${page.sourceContentType} version`,
+        );
+        this.retirePreviousPage(previousPageId, current);
+        return;
+      }
+
+      this.retirePreviousPage(previousPageId, current);
+
+      this.statements.insertPage.run(
+        versionId,
+        page.url,
+        page.title || "",
+        page.etag,
+        page.lastModified,
+        page.sourceContentType,
+        page.contentType,
+        depth,
+        page.contentUrl ?? null,
+      );
+
+      // Clear any chunks the page had before it became empty. Without this the
+      // old content keeps matching searches while the row carries the new
+      // validator, so the next refresh answers 304 and it never self-corrects.
+      //
+      // `current` is reused when it exists: `insertPage` upserts, so the row
+      // keeps its id. Only a page that did not exist before needs looking up.
+      const stored =
+        current ??
+        (this.statements.getPageId.get(versionId, page.url) as PageIdRow | undefined);
+      if (stored) {
+        this.statements.deleteDocumentsByPageId.run(stored.id);
+      }
+    })();
   }
 
   /**
@@ -2259,231 +2329,283 @@ export class DocumentStore {
     previousPageId?: number,
   ): Promise<void> {
     try {
-      const { title, url, chunks } = result;
-      if (chunks.length === 0) {
+      if (result.chunks.length === 0) {
         return;
       }
 
       // Resolve library and version IDs (creates them if they don't exist)
       const versionId = await this.resolveVersionId(library, version);
-      const existingPage = this.statements.getPageId.get(versionId, url) as
-        | PageIdRow
-        | undefined;
-
-      // Checked here as an optimisation only — a write that is going to be
-      // dropped should not first pay for a billed embedding round-trip. The
-      // authoritative check is repeated inside the write transaction below,
-      // because this snapshot is taken before the embedding await and a
-      // concurrent write for the same identity can land in between.
-      //
-      // Taken only when this write has no previous row to retire. Retiring has
-      // to happen inside that transaction, so returning early with one pending
-      // would strand it: the losing write is the only thing that knows the old
-      // spelling folded into this identity, and the row would stay searchable
-      // and lose again on every later refresh.
-      if (
-        previousPageId === undefined &&
-        losesToStoredRepresentation(
-          existingPage,
-          result.sourceContentType,
-          result.isAdditionalRepresentation,
-        )
-      ) {
-        logger.debug(
-          `Keeping stored ${existingPage?.source_content_type} representation of ${url}; ignoring ${result.sourceContentType} version`,
-        );
-        return;
-      }
-
-      // Generate embeddings in batch only if vector search is enabled
-      let paddedEmbeddings: number[][] = [];
-
-      if (this.isVectorSearchEnabled) {
-        const texts = chunks.map((chunk) => {
-          const header = `<title>${title}</title>\n<url>${url}</url>\n<path>${(chunk.section.path || []).join(" / ")}</path>\n`;
-          return `${header}${chunk.content}`;
-        });
-
-        // Validate chunk body sizes before creating embeddings.
-        // Note: We compare the chunk body (without the metadata header) against maxChunkSize,
-        // because the splitter's size budget applies to the content body only. The metadata
-        // header (title, URL, path) is expected overhead added after splitting.
-        for (let i = 0; i < chunks.length; i++) {
-          const bodySize = chunks[i].content.length;
-          if (bodySize > this.splitterMaxChunkSize) {
-            logger.warn(
-              `⚠️  Chunk ${i + 1}/${chunks.length} body exceeds max size: ${bodySize} > ${this.splitterMaxChunkSize} chars (URL: ${url})`,
-            );
-          }
-        }
-
-        // Batch embedding creation to avoid token limit errors
-        const maxBatchChars = this.embeddingBatchChars;
-        const rawEmbeddings: number[][] = [];
-
-        let currentBatch: string[] = [];
-        let currentBatchSize = 0;
-        let batchCount = 0;
-
-        const processEmbeddingBatch = async (isFinalBatch = false) => {
-          batchCount++;
-          const batchTexts = currentBatch;
-          const batchChars = currentBatchSize;
-          logger.debug(
-            `Processing ${isFinalBatch ? "final " : ""}embedding batch ${batchCount}: ${batchTexts.length} texts, ${batchChars} chars`,
-          );
-
-          try {
-            const batchEmbeddings = await this.embedDocumentsWithRetry(batchTexts);
-            rawEmbeddings.push(...batchEmbeddings);
-          } catch (error) {
-            throw this.createEmbeddingConnectionError(error, {
-              url,
-              batchIndex: batchCount,
-              batchTextCount: batchTexts.length,
-              batchChars,
-              totalChunks: chunks.length,
-            });
-          }
-
-          currentBatch = [];
-          currentBatchSize = 0;
-        };
-
-        for (const text of texts) {
-          const textSize = text.length;
-
-          // If adding this text would exceed the limit, process the current batch first
-          if (currentBatchSize + textSize > maxBatchChars && currentBatch.length > 0) {
-            await processEmbeddingBatch();
-          }
-
-          // Add text to current batch
-          currentBatch.push(text);
-          currentBatchSize += textSize;
-
-          // Also respect the count-based limit for APIs that have per-request item limits
-          if (currentBatch.length >= this.embeddingBatchSize) {
-            await processEmbeddingBatch();
-          }
-        }
-
-        // Process any remaining texts in the final batch
-        if (currentBatch.length > 0) {
-          await processEmbeddingBatch(true);
-        }
-        paddedEmbeddings = rawEmbeddings.map((vector) => this.padVector(vector));
-      }
-
-      // Insert documents in a transaction
-      const transaction = this.db.transaction((): boolean => {
-        // Re-read inside the transaction. The snapshot above predates the
-        // embedding await, so when both representations of one identity are
-        // processed concurrently each can observe no row, and both would insert
-        // — leaving two chunk sets under one page. Reading and writing in the
-        // same synchronous transaction closes that window.
-        const current = this.statements.getPageId.get(versionId, url) as
-          | PageIdRow
-          | undefined;
-
-        if (
-          losesToStoredRepresentation(
-            current,
-            result.sourceContentType,
-            result.isAdditionalRepresentation,
-          )
-        ) {
-          logger.debug(
-            `Keeping stored ${current?.source_content_type} representation of ${url}; ignoring ${result.sourceContentType} version`,
-          );
-          // The row this write came from is still retired below: this crawl has
-          // decided that URL folds into `url`, so leaving it would keep a second
-          // copy of the page under its old spelling.
-          this.retirePreviousPage(previousPageId, current);
-          return false;
-        }
-
-        this.retirePreviousPage(previousPageId, current);
-
-        if (current) {
-          const deleted = this.statements.deleteDocumentsByPageId.run(current.id);
-          if (deleted.changes > 0) {
-            logger.debug(`Deleted ${deleted.changes} existing documents for URL: ${url}`);
-          }
-        }
-
-        // Extract content type from metadata if available
-        const sourceContentType = result.sourceContentType || result.contentType || null;
-        const contentType = result.contentType || result.sourceContentType || null;
-
-        // Extract etag from document metadata if available
-        const etag = result.etag || null;
-
-        // Extract lastModified from document metadata if available
-        const lastModified = result.lastModified || null;
-
-        // Insert or update page record
-        this.statements.insertPage.run(
-          versionId,
-          url,
-          title || "",
-          etag,
-          lastModified,
-          sourceContentType,
-          contentType,
-          depth,
-          // NULL means "retrieved from its own URL"; the strategy reports this
-          // only when the two genuinely differ.
-          result.contentUrl ?? null,
-        );
-
-        // Query for the page ID since we can't use RETURNING
-        const insertedPage = this.statements.getPageId.get(versionId, url) as
-          | PageIdRow
-          | undefined;
-        if (!insertedPage) {
-          throw new StoreError(`Failed to get page ID for URL: ${url}`);
-        }
-        const pageId = insertedPage.id;
-
-        // Then insert document chunks linked to their pages
-        let docIndex = 0;
-        for (let i = 0; i < chunks.length; i++) {
-          const chunk = chunks[i];
-
-          // Insert document chunk
-          const result = this.statements.insertDocument.run(
-            pageId,
-            chunk.content,
-            JSON.stringify({
-              types: chunk.types,
-              level: chunk.section.level,
-              path: chunk.section.path,
-            } satisfies DbChunkMetadata),
-            i, // sort_order within this page
-          );
-          const rowId = result.lastInsertRowid;
-
-          // Insert into vector table only if vector search is enabled
-          if (this.isVectorSearchEnabled && paddedEmbeddings.length > 0) {
-            this.statements.insertEmbedding.run(
-              Buffer.from(new Float32Array(paddedEmbeddings[docIndex]).buffer),
-              BigInt(rowId),
-            );
-          }
-
-          docIndex++;
-        }
-        return true;
-      });
-
-      transaction();
+      await this.addDocumentsToVersion(versionId, depth, result, previousPageId);
     } catch (error) {
       if (error instanceof StoreError) {
         throw error;
       }
       throw new ConnectionError("Failed to add documents to store", error);
     }
+  }
+
+  /**
+   * Stores documents under a version the caller has already resolved,
+   * generating embeddings for vector similarity search.
+   *
+   * Addressing by version id keeps a claimed job's write on the version it
+   * claimed: resolving by name instead would recreate the library under its
+   * old name when a rename landed after the claim.
+   *
+   * @param versionId ID of the version the documents belong to.
+   * @param depth Crawl depth the page was found at.
+   * @param result The scrape result to store.
+   * @param previousPageId Page a refresh read this content from, retired when
+   *   the write lands under a different row.
+   */
+  async addDocumentsByVersionId(
+    versionId: number,
+    depth: number,
+    result: ScrapeResult,
+    previousPageId?: number,
+  ): Promise<void> {
+    try {
+      await this.addDocumentsToVersion(versionId, depth, result, previousPageId);
+    } catch (error) {
+      if (error instanceof StoreError) {
+        throw error;
+      }
+      throw new ConnectionError("Failed to add documents to store", error);
+    }
+  }
+
+  /**
+   * Writes one page of documents under a resolved version: retires the row a
+   * refresh read the page from, replaces the page's chunks, and stores new
+   * embeddings when vector search is enabled.
+   *
+   * @param versionId ID of the version the documents belong to.
+   * @param depth Crawl depth the page was found at.
+   * @param result The scrape result to store.
+   * @param previousPageId Page a refresh read this content from, if any.
+   */
+  private async addDocumentsToVersion(
+    versionId: number,
+    depth: number,
+    result: ScrapeResult,
+    previousPageId?: number,
+  ): Promise<void> {
+    const { title, url, chunks } = result;
+    if (chunks.length === 0) {
+      return;
+    }
+    const existingPage = this.statements.getPageId.get(versionId, url) as
+      | PageIdRow
+      | undefined;
+
+    // Checked here as an optimisation only — a write that is going to be
+    // dropped should not first pay for a billed embedding round-trip. The
+    // authoritative check is repeated inside the write transaction below,
+    // because this snapshot is taken before the embedding await and a
+    // concurrent write for the same identity can land in between.
+    //
+    // Taken only when this write has no previous row to retire. Retiring has
+    // to happen inside that transaction, so returning early with one pending
+    // would strand it: the losing write is the only thing that knows the old
+    // spelling folded into this identity, and the row would stay searchable
+    // and lose again on every later refresh.
+    if (
+      previousPageId === undefined &&
+      losesToStoredRepresentation(
+        existingPage,
+        result.sourceContentType,
+        result.isAdditionalRepresentation,
+      )
+    ) {
+      logger.debug(
+        `Keeping stored ${existingPage?.source_content_type} representation of ${url}; ignoring ${result.sourceContentType} version`,
+      );
+      return;
+    }
+
+    // Generate embeddings in batch only if vector search is enabled
+    let paddedEmbeddings: number[][] = [];
+
+    if (this.isVectorSearchEnabled) {
+      const texts = chunks.map((chunk) => {
+        const header = `<title>${title}</title>\n<url>${url}</url>\n<path>${(chunk.section.path || []).join(" / ")}</path>\n`;
+        return `${header}${chunk.content}`;
+      });
+
+      // Validate chunk body sizes before creating embeddings.
+      // Note: We compare the chunk body (without the metadata header) against maxChunkSize,
+      // because the splitter's size budget applies to the content body only. The metadata
+      // header (title, URL, path) is expected overhead added after splitting.
+      for (let i = 0; i < chunks.length; i++) {
+        const bodySize = chunks[i].content.length;
+        if (bodySize > this.splitterMaxChunkSize) {
+          logger.warn(
+            `⚠️  Chunk ${i + 1}/${chunks.length} body exceeds max size: ${bodySize} > ${this.splitterMaxChunkSize} chars (URL: ${url})`,
+          );
+        }
+      }
+
+      // Batch embedding creation to avoid token limit errors
+      const maxBatchChars = this.embeddingBatchChars;
+      const rawEmbeddings: number[][] = [];
+
+      let currentBatch: string[] = [];
+      let currentBatchSize = 0;
+      let batchCount = 0;
+
+      const processEmbeddingBatch = async (isFinalBatch = false) => {
+        batchCount++;
+        const batchTexts = currentBatch;
+        const batchChars = currentBatchSize;
+        logger.debug(
+          `Processing ${isFinalBatch ? "final " : ""}embedding batch ${batchCount}: ${batchTexts.length} texts, ${batchChars} chars`,
+        );
+
+        try {
+          const batchEmbeddings = await this.embedDocumentsWithRetry(batchTexts);
+          rawEmbeddings.push(...batchEmbeddings);
+        } catch (error) {
+          throw this.createEmbeddingConnectionError(error, {
+            url,
+            batchIndex: batchCount,
+            batchTextCount: batchTexts.length,
+            batchChars,
+            totalChunks: chunks.length,
+          });
+        }
+
+        currentBatch = [];
+        currentBatchSize = 0;
+      };
+
+      for (const text of texts) {
+        const textSize = text.length;
+
+        // If adding this text would exceed the limit, process the current batch first
+        if (currentBatchSize + textSize > maxBatchChars && currentBatch.length > 0) {
+          await processEmbeddingBatch();
+        }
+
+        // Add text to current batch
+        currentBatch.push(text);
+        currentBatchSize += textSize;
+
+        // Also respect the count-based limit for APIs that have per-request item limits
+        if (currentBatch.length >= this.embeddingBatchSize) {
+          await processEmbeddingBatch();
+        }
+      }
+
+      // Process any remaining texts in the final batch
+      if (currentBatch.length > 0) {
+        await processEmbeddingBatch(true);
+      }
+      paddedEmbeddings = rawEmbeddings.map((vector) => this.padVector(vector));
+    }
+
+    // Insert documents in a transaction
+    const transaction = this.db.transaction((): boolean => {
+      // Re-read inside the transaction. The snapshot above predates the
+      // embedding await, so when both representations of one identity are
+      // processed concurrently each can observe no row, and both would insert
+      // — leaving two chunk sets under one page. Reading and writing in the
+      // same synchronous transaction closes that window.
+      const current = this.statements.getPageId.get(versionId, url) as
+        | PageIdRow
+        | undefined;
+
+      if (
+        losesToStoredRepresentation(
+          current,
+          result.sourceContentType,
+          result.isAdditionalRepresentation,
+        )
+      ) {
+        logger.debug(
+          `Keeping stored ${current?.source_content_type} representation of ${url}; ignoring ${result.sourceContentType} version`,
+        );
+        // The row this write came from is still retired below: this crawl has
+        // decided that URL folds into `url`, so leaving it would keep a second
+        // copy of the page under its old spelling.
+        this.retirePreviousPage(previousPageId, current);
+        return false;
+      }
+
+      this.retirePreviousPage(previousPageId, current);
+
+      if (current) {
+        const deleted = this.statements.deleteDocumentsByPageId.run(current.id);
+        if (deleted.changes > 0) {
+          logger.debug(`Deleted ${deleted.changes} existing documents for URL: ${url}`);
+        }
+      }
+
+      // Extract content type from metadata if available
+      const sourceContentType = result.sourceContentType || result.contentType || null;
+      const contentType = result.contentType || result.sourceContentType || null;
+
+      // Extract etag from document metadata if available
+      const etag = result.etag || null;
+
+      // Extract lastModified from document metadata if available
+      const lastModified = result.lastModified || null;
+
+      // Insert or update page record
+      this.statements.insertPage.run(
+        versionId,
+        url,
+        title || "",
+        etag,
+        lastModified,
+        sourceContentType,
+        contentType,
+        depth,
+        // NULL means "retrieved from its own URL"; the strategy reports this
+        // only when the two genuinely differ.
+        result.contentUrl ?? null,
+      );
+
+      // Query for the page ID since we can't use RETURNING
+      const insertedPage = this.statements.getPageId.get(versionId, url) as
+        | PageIdRow
+        | undefined;
+      if (!insertedPage) {
+        throw new StoreError(`Failed to get page ID for URL: ${url}`);
+      }
+      const pageId = insertedPage.id;
+
+      // Then insert document chunks linked to their pages
+      let docIndex = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
+
+        // Insert document chunk
+        const result = this.statements.insertDocument.run(
+          pageId,
+          chunk.content,
+          JSON.stringify({
+            types: chunk.types,
+            level: chunk.section.level,
+            path: chunk.section.path,
+          } satisfies DbChunkMetadata),
+          i, // sort_order within this page
+        );
+        const rowId = result.lastInsertRowid;
+
+        // Insert into vector table only if vector search is enabled
+        if (this.isVectorSearchEnabled && paddedEmbeddings.length > 0) {
+          this.statements.insertEmbedding.run(
+            Buffer.from(new Float32Array(paddedEmbeddings[docIndex]).buffer),
+            BigInt(rowId),
+          );
+        }
+
+        docIndex++;
+      }
+      return true;
+    });
+
+    transaction();
   }
 
   /**
@@ -2510,6 +2632,36 @@ export class DocumentStore {
   private deleteVersionContent(libraryKey: string, version: string): number {
     const { changes } = this.statements.deleteDocuments.run(libraryKey, version);
     this.statements.deletePages.run(libraryKey, version);
+    return changes;
+  }
+
+  /**
+   * Removes documents and pages belonging to a version the caller has
+   * already resolved.
+   *
+   * Addressing by version id keeps a claimed job's clear on the version it
+   * claimed: resolving by name instead would silently delete nothing when a
+   * rename landed after the claim.
+   *
+   * @param versionId ID of the version whose content is removed.
+   * @returns Number of documents deleted.
+   */
+  async deletePagesByVersionId(versionId: number): Promise<number> {
+    try {
+      return this.deleteVersionContentById(versionId);
+    } catch (error) {
+      throw new ConnectionError("Failed to delete documents", error);
+    }
+  }
+
+  /**
+   * Deletes a version's documents by ID, then its pages (documents reference
+   * pages). Synchronous so it can run inside a caller's transaction.
+   * @returns The number of documents deleted.
+   */
+  private deleteVersionContentById(versionId: number): number {
+    const { changes } = this.statements.deleteDocumentsByVersionId.run(versionId);
+    this.statements.deletePagesByVersionId.run(versionId);
     return changes;
   }
 

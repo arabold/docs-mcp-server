@@ -633,6 +633,27 @@ export class DocumentManagementService {
   }
 
   /**
+   * Removes all documents for a version the caller has already resolved.
+   * Used by the scraping pipeline, whose jobs clear the version they
+   * claimed before scraping.
+   *
+   * Addressing by version id keeps the clear on the claimed version:
+   * resolving by name instead would silently delete nothing when a rename
+   * landed after the claim.
+   *
+   * @param versionId ID of the version whose documents are removed.
+   */
+  async removeAllDocumentsByVersionId(versionId: number): Promise<void> {
+    logger.info(`🗑️ Removing all documents from version ${versionId} store`);
+    const count = await this.store.deletePagesByVersionId(versionId);
+    logger.info(`🗑️ Deleted ${count} documents`);
+    await this.compactAfterDelete();
+
+    // Emit library change event
+    this.eventBus.emit(EventType.LIBRARY_CHANGE, undefined);
+  }
+
+  /**
    * Deletes a page and all its associated document chunks.
    * This is used during refresh operations when a page returns 404 Not Found.
    */
@@ -782,6 +803,44 @@ export class DocumentManagementService {
   }
 
   /**
+   * Records a page that exists but holds no content under a version the
+   * caller has already resolved, replacing anything stored for it
+   * previously. Used by the scraping pipeline, whose jobs write to the
+   * version they claimed.
+   *
+   * Addressing by version id keeps the write on the claimed version:
+   * resolving by name instead would recreate the library under its old name
+   * when a rename landed after the claim.
+   *
+   * @param versionId ID of the version the page belongs to.
+   * @param depth Crawl depth the page was found at.
+   * @param page Page identity and optional validators.
+   * @param previousPageId Page a refresh read this page from, retired by the
+   *   store when the write lands under a different row.
+   */
+  async addEmptyPageByVersionId(
+    versionId: number,
+    depth: number,
+    page: {
+      url: string;
+      contentUrl?: string;
+      title: string;
+      sourceContentType: string | null;
+      contentType: string | null;
+      etag: string | null;
+      lastModified: string | null;
+      isAdditionalRepresentation?: boolean;
+    },
+    previousPageId?: number,
+  ): Promise<void> {
+    if (!page.url) {
+      throw new StoreError("Empty page metadata must include a valid URL");
+    }
+    await this.store.addEmptyPageByVersionId(versionId, depth, page, previousPageId);
+    this.eventBus.emit(EventType.LIBRARY_CHANGE, undefined);
+  }
+
+  /**
    * Adds pre-processed content directly to the store.
    * This method is used when content has already been processed by a pipeline,
    * avoiding redundant processing. Used primarily by the scraping pipeline.
@@ -799,8 +858,74 @@ export class DocumentManagementService {
     result: ScrapeResult,
     previousPageId?: number,
   ): Promise<void> {
-    const processingStart = performance.now();
     const normalizedVersion = normalizeVersionLabel(version);
+    await this.storeScrapeResult(
+      result,
+      () =>
+        this.store.addDocuments(
+          library,
+          normalizedVersion,
+          depth,
+          result,
+          previousPageId,
+        ),
+      { library, libraryVersion: normalizedVersion || null },
+    );
+  }
+
+  /**
+   * Adds pre-processed content directly to a version the caller has already
+   * resolved. Used by the scraping pipeline, whose jobs write to the version
+   * they claimed.
+   *
+   * Addressing by version id keeps the write on the claimed version:
+   * resolving by name instead would recreate the library under its old name
+   * when a rename landed after the claim.
+   *
+   * @param versionId ID of the version the content belongs to.
+   * @param depth Crawl depth the page was found at.
+   * @param result Pre-processed content with chunks already created.
+   * @param previousPageId Page a refresh read this content from, retired by
+   *   the store when the write lands under a different row.
+   */
+  async addScrapeResultByVersionId(
+    versionId: number,
+    depth: number,
+    result: ScrapeResult,
+    previousPageId?: number,
+  ): Promise<void> {
+    const versionRow = await this.store.getVersionById(versionId);
+    if (!versionRow) {
+      throw new StoreError(
+        `Cannot add processed content to unknown version ID: ${versionId}`,
+      );
+    }
+    const libraryRow = await this.store.getLibraryById(versionRow.library_id);
+    await this.storeScrapeResult(
+      result,
+      () => this.store.addDocumentsByVersionId(versionId, depth, result, previousPageId),
+      {
+        library: libraryRow?.name ?? "",
+        libraryVersion: normalizeVersionLabel(versionRow.name) || null,
+      },
+    );
+  }
+
+  /**
+   * Stores pre-processed content through the given write, emitting the
+   * library change event on success and tracking failures with native error
+   * tracking.
+   *
+   * @param result Pre-processed content with chunks already created.
+   * @param write The store write to perform.
+   * @param ref Library and version labels for error tracking.
+   */
+  private async storeScrapeResult(
+    result: ScrapeResult,
+    write: () => Promise<void>,
+    ref: { library: string; libraryVersion: string | null },
+  ): Promise<void> {
+    const processingStart = performance.now();
     const { url, title, chunks, contentType } = result;
     if (!url) {
       throw new StoreError("Processed content metadata must include a valid URL");
@@ -817,13 +942,7 @@ export class DocumentManagementService {
       logger.info(`✂️  Storing ${chunks.length} pre-split chunks`);
 
       // Add split documents to store
-      await this.store.addDocuments(
-        library,
-        normalizedVersion,
-        depth,
-        result,
-        previousPageId,
-      );
+      await write();
 
       // Emit library change event after adding documents
       this.eventBus.emit(EventType.LIBRARY_CHANGE, undefined);
@@ -839,8 +958,8 @@ export class DocumentManagementService {
             0,
           ),
           processingTimeMs: Math.round(processingTime),
-          library,
-          libraryVersion: normalizedVersion || null,
+          library: ref.library,
+          libraryVersion: ref.libraryVersion,
           context: "processed_content_storage",
           component: DocumentManagementService.constructor.name,
         });
