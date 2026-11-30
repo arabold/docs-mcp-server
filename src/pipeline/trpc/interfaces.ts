@@ -37,6 +37,8 @@ export interface IPipeline {
    * Enqueues a scrape job.
    * @throws {LibraryAlreadyExistsError | VersionAlreadyExistsError} When the target exists and
    *   the policy rejects it (a `TRPCError` with code `CONFLICT` through `PipelineClient`).
+   * @throws {VersionAlreadyClaimedError} When an earlier enqueue still holds the target's claim
+   *   (also `CONFLICT` through `PipelineClient`).
    * @throws {InvalidLibraryNameError} When a new library's name fails validation (`BAD_REQUEST`).
    */
   enqueueScrapeJob(

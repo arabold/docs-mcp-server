@@ -143,6 +143,31 @@ export class VersionAlreadyExistsError extends StoreError {
 }
 
 /**
+ * Error thrown when a scrape claim targets a version another claim has
+ * already reserved whose enqueue has not registered its job yet. The claim
+ * is refused rather than taking the reservation over: the earlier claim's
+ * failure path restores the previous status by its claim id, which a
+ * takeover would silently replace.
+ */
+export class VersionAlreadyClaimedError extends StoreError {
+  constructor(
+    /** The library's stored display name. */
+    public readonly library: string,
+    /** The normalized version label; empty for unversioned documentation. */
+    public readonly version: string,
+  ) {
+    const target = version
+      ? `Version ${quoteName(version)} of library ${quoteName(library)}`
+      : `Unversioned documentation for library ${quoteName(library)}`;
+    super(
+      `${target} is already reserved by an enqueue that has not registered its job yet. ` +
+        "Retry once that enqueue has started or failed. " +
+        "If no server or scrape command is enqueueing it anymore, the claim was interrupted: starting the server resumes or fails the job it belonged to.",
+    );
+  }
+}
+
+/**
  * Error thrown when a new library's name breaks a naming rule.
  */
 export class InvalidLibraryNameError extends StoreError {

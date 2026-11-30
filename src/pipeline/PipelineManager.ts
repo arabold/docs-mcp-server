@@ -412,6 +412,7 @@ export class PipelineManager implements IPipeline {
    * {@link stopJobsFor}), so none of them writes into it after the new job starts.
    *
    * @throws {LibraryAlreadyExistsError | VersionAlreadyExistsError} When the policy rejects the target.
+   * @throws {VersionAlreadyClaimedError} When an earlier enqueue still holds the target's claim.
    * @throws {InvalidLibraryNameError} When a new library's name fails validation.
    */
   async enqueueScrapeJob(

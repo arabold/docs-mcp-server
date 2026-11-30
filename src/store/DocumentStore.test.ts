@@ -25,6 +25,7 @@ import {
   InvalidLibraryNameError,
   LibraryAlreadyExistsError,
   LibraryBusyError,
+  VersionAlreadyClaimedError,
 } from "./errors";
 import { type ResolvedVersion, VersionStatus } from "./types";
 
@@ -1279,6 +1280,88 @@ describe("DocumentStore - Common Functionality", () => {
       });
     });
 
+    describe("claimVersion", () => {
+      /** Narrows a markQueued claim to the fields a restore needs. */
+      const claimOf = (claim: ResolvedVersion) => {
+        if (!claim.claimId || !claim.previousStatus) {
+          throw new Error("a markQueued claim carries a claim id and a previous status");
+        }
+        return {
+          versionId: claim.versionId,
+          claimId: claim.claimId,
+          previousStatus: claim.previousStatus,
+        };
+      };
+
+      /** Creates the version as completed, the state a stored library is in. */
+      const completedVersion = async () => {
+        const versionId = await store.resolveVersionId("React", "19.0.0");
+        await store.updateVersionStatus(versionId, VersionStatus.COMPLETED);
+        return versionId;
+      };
+
+      it("rejects a claim that overlaps a still-pending claim and leaves the first claim's restore working", async () => {
+        const versionId = await completedVersion();
+        const first = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        expect(first.previousStatus).toBe(VersionStatus.COMPLETED);
+
+        // The first claim is still pending: no job has registered behind it
+        // and its enqueue has not failed, so a second claim must not take
+        // the reservation over.
+        await expect(
+          store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        ).rejects.toThrow(VersionAlreadyClaimedError);
+
+        // The refused claim changed nothing: the first claim still holds
+        // the reservation, and its restore still puts the status back.
+        const changed = await store.restoreVersionStatusIfQueued(
+          first.versionId,
+          first.previousStatus,
+          first.claimId,
+        );
+        expect(changed).toBe(true);
+        expect((await store.getVersionById(versionId))?.status).toBe(
+          VersionStatus.COMPLETED,
+        );
+      });
+
+      it("allows a fresh claim once the pending claim has been restored", async () => {
+        await completedVersion();
+        const first = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        await store.restoreVersionStatusIfQueued(
+          first.versionId,
+          first.previousStatus,
+          first.claimId,
+        );
+
+        const second = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        expect(second.previousStatus).toBe(VersionStatus.COMPLETED);
+        expect(second.claimId).not.toBe(first.claimId);
+      });
+
+      it("allows a claim over a registered job's queued version", async () => {
+        await completedVersion();
+        const first = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        // Registering the job writes the version status, which clears the
+        // claim: the version stays queued, now owned by the job, and a
+        // replacing enqueue must still be able to claim it.
+        await store.updateVersionStatus(first.versionId, VersionStatus.QUEUED);
+
+        const second = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        expect(second.previousStatus).toBe(VersionStatus.QUEUED);
+      });
+    });
+
     describe("restoreVersionStatusIfQueued", () => {
       /** Narrows a markQueued claim to the fields a restore needs. */
       const claimOf = (claim: ResolvedVersion) => {
@@ -1310,28 +1393,36 @@ describe("DocumentStore - Common Functionality", () => {
         );
       });
 
-      it("keeps a newer claim's reservation when a stale claim restores", async () => {
-        const first = claimOf(
+      it("leaves the reservation untouched when a restore carries a different claim id", async () => {
+        const claim = claimOf(
           await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
         );
-        const second = claimOf(
-          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
-        );
-        expect(second.previousStatus).toBe(VersionStatus.QUEUED);
-        expect(second.claimId).not.toBe(first.claimId);
 
-        // The first claim's enqueue fails, so it puts its previous status
-        // back. The version now belongs to the second claim: its queued
-        // reservation must survive the stale restore.
+        // A restore only applies for the claim holding the reservation:
+        // one carrying another claim's id changes nothing. (A second claim
+        // can no longer take the reservation over — claimVersion refuses
+        // while this claim is pending — so a mismatched id is the stale
+        // restore that remains reachable.)
         const changed = await store.restoreVersionStatusIfQueued(
-          first.versionId,
-          first.previousStatus,
-          first.claimId,
+          claim.versionId,
+          claim.previousStatus,
+          "a-different-claim-id",
         );
 
         expect(changed).toBe(false);
-        expect((await store.getVersionById(first.versionId))?.status).toBe(
+        expect((await store.getVersionById(claim.versionId))?.status).toBe(
           VersionStatus.QUEUED,
+        );
+
+        // The holding claim's own restore still applies afterwards.
+        const restored = await store.restoreVersionStatusIfQueued(
+          claim.versionId,
+          claim.previousStatus,
+          claim.claimId,
+        );
+        expect(restored).toBe(true);
+        expect((await store.getVersionById(claim.versionId))?.status).toBe(
+          VersionStatus.NOT_INDEXED,
         );
       });
 

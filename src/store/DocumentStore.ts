@@ -29,6 +29,7 @@ import {
   LibraryBusyError,
   quoteName,
   StoreError,
+  VersionAlreadyClaimedError,
   VersionAlreadyExistsError,
 } from "./errors";
 import { openDatabase } from "./openDatabase";
@@ -1487,6 +1488,8 @@ export class DocumentStore {
    *   the version.
    * @throws {LibraryAlreadyExistsError} Policy `reject-library` and the library exists.
    * @throws {VersionAlreadyExistsError} Policy `reject-version` and the version exists.
+   * @throws {VersionAlreadyClaimedError} `markQueued` and an earlier claim still holds
+   *   the version's reservation.
    * @throws {InvalidLibraryNameError} The library is new and its name fails validation.
    */
   async claimVersion(
@@ -1529,7 +1532,19 @@ export class DocumentStore {
         // putting the previous status back.
         const current = this.statements.getVersionById.get(versionIdRow.id) as {
           status: string;
+          claim_id: string | null;
         };
+        // A row still carrying a claim id is reserved by an enqueue that
+        // has not registered its job yet: registering writes the version
+        // status, which clears the claim, and a failed enqueue restores,
+        // which clears it too. Taking the reservation over would replace
+        // the claim id the earlier failure path restores by, so refuse and
+        // let the caller retry once that enqueue has settled. A queued row
+        // without a claim id belongs to a registered job and stays
+        // claimable, so a replacing enqueue can proceed.
+        if (current.status === VersionStatus.QUEUED && current.claim_id !== null) {
+          throw new VersionAlreadyClaimedError(libraryRow.displayName, label);
+        }
         const claimId = randomUUID();
         this.statements.markVersionQueued.run(claimId, versionIdRow.id);
         return {

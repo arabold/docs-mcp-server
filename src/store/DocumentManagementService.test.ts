@@ -136,16 +136,18 @@ describe("DocumentManagementService", () => {
       expect(libraryChanges).toBe(1);
     });
 
-    it("reports a stale claim's restore as no change and announces nothing", async () => {
-      const first = claimOf(
+    it("reports a restore carrying a different claim id as no change and announces nothing", async () => {
+      const claim = claimOf(
         await service.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
       );
-      await service.claimVersion("react", "19.0.0", "replace", { markQueued: true });
 
+      // Only the holding claim's restore applies; a mismatched claim id is
+      // the stale restore that remains reachable now that claimVersion
+      // refuses a second claim while this one is pending.
       const changed = await service.restoreVersionStatusIfQueued(
-        first.versionId,
-        first.previousStatus,
-        first.claimId,
+        claim.versionId,
+        claim.previousStatus,
+        "a-different-claim-id",
       );
 
       expect(changed).toBe(false);

@@ -14,6 +14,7 @@ import {
   InvalidLibraryNameError,
   LibraryAlreadyExistsError,
   LibraryNotFoundInStoreError,
+  VersionAlreadyClaimedError,
   VersionAlreadyExistsError,
   VersionNotFoundInStoreError,
 } from "../../store/errors";
@@ -62,7 +63,8 @@ const enqueueScrapeInput = z.object({
 function enqueueErrorCode(error: unknown): RelayedEnqueueErrorCode | null {
   if (
     error instanceof LibraryAlreadyExistsError ||
-    error instanceof VersionAlreadyExistsError
+    error instanceof VersionAlreadyExistsError ||
+    error instanceof VersionAlreadyClaimedError
   ) {
     return "CONFLICT";
   }
