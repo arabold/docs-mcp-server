@@ -14,7 +14,7 @@ import { ScraperRegistry, ScraperService } from "../scraper";
 import type { ScraperOptions, ScraperProgressEvent } from "../scraper/types";
 import { ScrapeMode } from "../scraper/types";
 import type { DocumentManagementService } from "../store";
-import { formatVersionLabel } from "../store/errors";
+import { formatVersionLabel, VersionAlreadyClaimedError } from "../store/errors";
 import {
   type DbVersionWithLibrary,
   libraryNamesMatch,
@@ -273,6 +273,10 @@ export class PipelineManager implements IPipeline {
   /**
    * Recovers interrupted jobs. Uses enqueueRefreshJob() to properly continue
    * them, leveraging existing pages and ETags when available.
+   *
+   * A version another process claims between this process's recovery claim
+   * and its enqueue is not a recovery failure: ownership moved to that
+   * process's job, so the version is left exactly as it stands.
    */
   private async recoverPendingJobs(versions: DbVersionWithLibrary[]): Promise<void> {
     if (versions.length === 0) return;
@@ -288,6 +292,17 @@ export class PipelineManager implements IPipeline {
         await this.enqueueRefreshJob(version.library_name, version.name);
         logger.info(`🔄 Recovering job: ${versionLabel}`);
       } catch (error) {
+        if (error instanceof VersionAlreadyClaimedError) {
+          // Another process claimed the version for its own job after this
+          // process claimed it for recovery. Writing FAILED here would
+          // clobber that live job's version and clear its claim, and its
+          // heartbeats only match queued/running rows, so the damage would
+          // never repair itself.
+          logger.info(
+            `🔄 Leaving ${versionLabel} to the process that claimed it during recovery`,
+          );
+          continue;
+        }
         // If recovery fails (e.g., no stored options), mark as failed
         const errorMessage = `Recovery failed: ${error instanceof Error ? error.message : String(error)}`;
         await this.store.updateVersionStatus(

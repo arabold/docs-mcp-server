@@ -1223,6 +1223,38 @@ describe("PipelineManager", () => {
       expect(await manager.getJobs()).toEqual([]);
     });
 
+    it("leaves a version another process claimed during recovery to that process", async () => {
+      const contestedId = await seedVersion("lib-a", "1.0", VersionStatus.QUEUED);
+      await seedVersion("lib-b", "2.0", VersionStatus.QUEUED);
+      anHourLater();
+      // In the gap between this process's recovery claim and its refresh
+      // enqueue, another process claims lib-a for its own job, so recovery's
+      // claim finds the reservation already held.
+      const claim = store.claimVersion.bind(store);
+      let otherClaimId: string | undefined;
+      vi.spyOn(store, "claimVersion").mockImplementation(async (...args) => {
+        if (args[0] === "lib-a" && otherClaimId === undefined) {
+          otherClaimId = (await claim(...args)).claimId;
+        }
+        return claim(...args);
+      });
+      manager = createManager({ interruptedJobs: "recover" });
+      holdScrapes();
+
+      await manager.start();
+
+      // The other process's reservation is untouched: still queued, still
+      // holding its claim, and no recovery failure recorded against it.
+      expect(await store.getVersionById(contestedId)).toMatchObject({
+        status: VersionStatus.QUEUED,
+        claim_id: otherClaimId,
+        error_message: null,
+      });
+      // Recovery carried on with the next version instead of stopping.
+      const jobs = await manager.getJobs();
+      expect(jobs.map((job) => [job.library, job.version])).toEqual([["lib-b", "2.0"]]);
+    });
+
     it("marks them failed without enqueueing when set to fail them", async () => {
       const { runningId, queuedId } = await seedInterrupted();
       manager = createManager({ interruptedJobs: "fail" });
