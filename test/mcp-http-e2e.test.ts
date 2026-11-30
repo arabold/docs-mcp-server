@@ -19,6 +19,7 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { VersionStatus } from "../src/store/types";
 import {
   getFreePort,
   launchChromium,
@@ -38,8 +39,8 @@ const SEEDED_PHRASE = "The flux capacitor needs exactly 1.21 gigawatts.";
 async function seedStore(storePath: string, configPath: string): Promise<void> {
   await withStore(
     storePath,
-    (store) =>
-      store.addScrapeResult(SEEDED_LIBRARY, "1.0.0", 1, {
+    async (store) => {
+      await store.addScrapeResult(SEEDED_LIBRARY, "1.0.0", 1, {
         url: "https://example.com/docs/flux",
         title: "Flux",
         sourceContentType: "text/markdown",
@@ -51,7 +52,10 @@ async function seedStore(storePath: string, configPath: string): Promise<void> {
           { types: ["text"], content: "# Flux", section: { level: 1, path: ["Flux"] } },
           { types: ["text"], content: SEEDED_PHRASE, section: { level: 1, path: ["Flux"] } },
         ],
-      }),
+      });
+      const id = await store.ensureVersion({ library: SEEDED_LIBRARY, version: "1.0.0" });
+      await store.updateVersionStatus(id, VersionStatus.COMPLETED);
+    },
     { configPath },
   );
 }

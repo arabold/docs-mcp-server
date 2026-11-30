@@ -265,7 +265,7 @@ export class DocumentStore {
     deleteDocumentsByPageId: Database.Statement<[number]>;
     deletePage: Database.Statement<[number]>;
     deletePages: Database.Statement<[string, string]>;
-    queryVersions: Database.Statement<[string]>;
+    queryVersions: Database.Statement<[string, number]>;
     checkExists: Database.Statement<[string, string]>;
     queryLibraryVersions: Database.Statement<[]>;
     getChildChunks: Database.Statement<
@@ -494,11 +494,15 @@ export class DocumentStore {
          AND COALESCE(v.name, '') = COALESCE(?, '')
          LIMIT 1`,
       ),
-      queryVersions: this.db.prepare<[string]>(
+      queryVersions: this.db.prepare<[string, number]>(
         `SELECT DISTINCT v.name
          FROM versions v
          JOIN libraries l ON v.library_id = l.id
          WHERE l.name = ?
+           AND (? = 0 OR (v.status = 'completed' AND EXISTS (
+             SELECT 1 FROM pages p JOIN documents d ON d.page_id = p.id
+             WHERE p.version_id = v.id
+           )))
          ORDER BY v.name`,
       ),
       checkExists: this.db.prepare<[string, string]>(
@@ -1586,12 +1590,13 @@ export class DocumentStore {
   }
 
   /**
-   * Retrieves all unique versions for a specific library
+   * Retrieves all unique versions for a library, optionally only completed ones with documents.
    */
-  async queryUniqueVersions(library: string): Promise<string[]> {
+  async queryUniqueVersions(library: string, readyOnly = false): Promise<string[]> {
     try {
       const rows = this.statements.queryVersions.all(
         normalizeLibraryName(library),
+        Number(readyOnly),
       ) as Array<{
         name: string | null;
       }>;
