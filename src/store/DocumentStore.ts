@@ -619,7 +619,7 @@ export class DocumentStore {
          WHERE id IN (SELECT value FROM json_each(?)) AND status IN ('queued', 'running')`,
       ),
       claimInterruptedVersion: this.db.prepare<[number, string | null]>(
-        `UPDATE versions SET updated_at = CURRENT_TIMESTAMP
+        `UPDATE versions SET updated_at = CURRENT_TIMESTAMP, claim_id = NULL
          WHERE id = ? AND status IN ('queued', 'running') AND updated_at IS ?`,
       ),
       // Scraper options statements
@@ -1731,6 +1731,12 @@ export class DocumentStore {
    * now. Of several processes acting on the same read only one succeeds, and
    * the others treat the version as recently written. The read must be older
    * than a second, the resolution of `updated_at`, for the claim to change it.
+   * A successful claim also releases any claim id the interrupted run left on
+   * the version: that claim's enqueue died before registering its job, and
+   * leaving the id in place would make the recovery enqueue trip the
+   * overlapping-claim refusal in {@link claimVersion}. The compare-and-swap
+   * itself is what authorizes the release — a live claim's row is written
+   * recently, so it never matches the stale `updated_at` this claim requires.
    * @param versionId The version to claim
    * @param updatedAt The `updated_at` the caller read
    * @returns Whether the claim succeeded

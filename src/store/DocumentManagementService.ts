@@ -198,7 +198,9 @@ export class DocumentManagementService {
 
   /**
    * Claims a version an earlier run left QUEUED or RUNNING, if nothing has
-   * written it since `updatedAt` was read; see {@link DocumentStore.claimInterruptedVersion}.
+   * written it since `updatedAt` was read; a successful claim also releases
+   * any claim id the interrupted run left on the version. See
+   * {@link DocumentStore.claimInterruptedVersion}.
    * @returns Whether the claim succeeded
    */
   async claimInterruptedVersion(

@@ -664,6 +664,16 @@ describe("DocumentStore - With Embeddings", () => {
       db.prepare("UPDATE versions SET updated_at = ?").run(backdated);
     }
 
+    /** Reads a version's claim id straight off its row; DbVersion does not carry it. */
+    function claimIdOf(versionId: number): string | null {
+      // @ts-expect-error Accessing private property for testing
+      const db: DatabaseType = store.db;
+      const row = db
+        .prepare("SELECT claim_id FROM versions WHERE id = ?")
+        .get(versionId) as { claim_id: string | null };
+      return row.claim_id;
+    }
+
     it("marks only queued and running versions alive", async () => {
       const queued = await seedStatus(VersionStatus.QUEUED);
       const running = await seedStatus(VersionStatus.RUNNING);
@@ -690,6 +700,32 @@ describe("DocumentStore - With Embeddings", () => {
       });
       // Another process read the same version, but this one claimed it first
       expect(await store.claimInterruptedVersion(running, backdated)).toBe(false);
+    });
+
+    it("releases a pending claim when claiming an interrupted version", async () => {
+      const versionId = await seedStatus(VersionStatus.COMPLETED);
+      const claim = await store.claimVersion("statuslib", "completed", "replace", {
+        markQueued: true,
+      });
+      if (!claim.claimId) {
+        throw new Error("a markQueued claim carries a claim id");
+      }
+      // The claiming process dies before registering its job: the version
+      // stays queued under its claim while its updated_at goes stale.
+      backdateVersions();
+      expect(claimIdOf(versionId)).toBe(claim.claimId);
+
+      expect(await store.claimInterruptedVersion(versionId, backdated)).toBe(true);
+
+      // The interrupted claim releases the dead claim, so the refresh
+      // enqueue that recovery runs can reserve the version for its own job
+      // instead of being refused by the overlap guard.
+      expect(claimIdOf(versionId)).toBeNull();
+      const recovered = await store.claimVersion("statuslib", "completed", "replace", {
+        markQueued: true,
+      });
+      expect(recovered.claimId).toBeDefined();
+      expect(recovered.claimId).not.toBe(claim.claimId);
     });
   });
 
