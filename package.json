@@ -160,7 +160,7 @@
     "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.14"
   },
   "allowScripts": {
     "better-sqlite3": false,
