@@ -14,7 +14,7 @@ import { ScraperRegistry, ScraperService } from "../scraper";
 import type { ScraperOptions, ScraperProgressEvent } from "../scraper/types";
 import { ScrapeMode } from "../scraper/types";
 import type { DocumentManagementService } from "../store";
-import { formatVersionLabel } from "../store/errors";
+import { formatVersionLabel, VersionAlreadyClaimedError } from "../store/errors";
 import {
   type DbVersionWithLibrary,
   libraryNamesMatch,
@@ -273,6 +273,10 @@ export class PipelineManager implements IPipeline {
   /**
    * Recovers interrupted jobs. Uses enqueueRefreshJob() to properly continue
    * them, leveraging existing pages and ETags when available.
+   *
+   * A version another process claims between this process's recovery claim
+   * and its enqueue is not a recovery failure: ownership moved to that
+   * process's job, so the version is left exactly as it stands.
    */
   private async recoverPendingJobs(versions: DbVersionWithLibrary[]): Promise<void> {
     if (versions.length === 0) return;
@@ -288,6 +292,17 @@ export class PipelineManager implements IPipeline {
         await this.enqueueRefreshJob(version.library_name, version.name);
         logger.info(`🔄 Recovering job: ${versionLabel}`);
       } catch (error) {
+        if (error instanceof VersionAlreadyClaimedError) {
+          // Another process claimed the version for its own job after this
+          // process claimed it for recovery. Writing FAILED here would
+          // clobber that live job's version and clear its claim, and its
+          // heartbeats only match queued/running rows, so the damage would
+          // never repair itself.
+          logger.info(
+            `🔄 Leaving ${versionLabel} to the process that claimed it during recovery`,
+          );
+          continue;
+        }
         // If recovery fails (e.g., no stored options), mark as failed
         const errorMessage = `Recovery failed: ${error instanceof Error ? error.message : String(error)}`;
         await this.store.updateVersionStatus(
@@ -412,6 +427,7 @@ export class PipelineManager implements IPipeline {
    * {@link stopJobsFor}), so none of them writes into it after the new job starts.
    *
    * @throws {LibraryAlreadyExistsError | VersionAlreadyExistsError} When the policy rejects the target.
+   * @throws {VersionAlreadyClaimedError} When an earlier enqueue still holds the target's claim.
    * @throws {InvalidLibraryNameError} When a new library's name fails validation.
    */
   async enqueueScrapeJob(
@@ -498,6 +514,19 @@ export class PipelineManager implements IPipeline {
         scraperOptions: normalizedOptions,
       };
 
+      // Registration takes the reservation over from the claim, so release
+      // the claim id as its own write, before the job enters the map. The
+      // job's first status update below is best-effort: if it failed
+      // transiently and the claim id stayed, the version would look
+      // reserved by an enqueue that never registered, and the claim guard
+      // would refuse every replacing enqueue until the job happened to
+      // write its status again. A failed release fails the enqueue
+      // instead: the claim still holds the reservation then, so the catch
+      // below restores the previous status.
+      if (claimed.claimId) {
+        await this.store.clearVersionClaim(claimed.versionId, claimed.claimId);
+      }
+
       this.jobMap.set(jobId, job);
       this.jobQueue.push(jobId);
       registered = true;
@@ -518,12 +547,22 @@ export class PipelineManager implements IPipeline {
       // The claim reserved the version as queued; without a registered job
       // behind it the reservation must not stick, or the library stays busy
       // forever. A registered job owns the status from here on. The status is put
-      // back only while it is still queued: a job that stopJobsFor cancelled has
-      // already written its own final status, which must stay.
-      if (!registered && claimed.previousStatus) {
+      // back only while it is still queued under this claim: a job that
+      // stopJobsFor cancelled has already written its own final status, which
+      // must stay. A restore that itself fails is logged, never swallowed: the
+      // version then stays queued until interrupted-job recovery at startup.
+      if (!registered && claimed.previousStatus && claimed.claimId) {
         await this.store
-          .restoreVersionStatusIfQueued(claimed.versionId, claimed.previousStatus)
-          .catch(() => {});
+          .restoreVersionStatusIfQueued(
+            claimed.versionId,
+            claimed.previousStatus,
+            claimed.claimId,
+          )
+          .catch((restoreError) => {
+            logger.error(
+              `❌ Failed to restore the version status for ${formatVersionLabel(claimed.library, normalizedVersion)} (version ${claimed.versionId}) after the enqueue failed: ${restoreError}`,
+            );
+          });
       }
       throw error;
     }

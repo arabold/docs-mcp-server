@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EventBusService } from "../events";
+import { EventBusService, EventType } from "../events";
 import type { AppConfig } from "../utils/config";
 import { loadConfig } from "../utils/config";
 import { DocumentManagementService } from "./DocumentManagementService";
@@ -10,7 +10,7 @@ import {
   PageNotFoundInStoreError,
   VersionNotFoundInStoreError,
 } from "./errors";
-import { VersionStatus } from "./types";
+import { type ResolvedVersion, VersionStatus } from "./types";
 
 /**
  * Integration tests for the document management service, run against a real
@@ -87,6 +87,119 @@ describe("DocumentManagementService", () => {
       const service = new DocumentManagementService(new EventBusService(), appConfig);
 
       await expect(service.shutdown()).resolves.toBeUndefined();
+    });
+  });
+
+  describe("restoreVersionStatusIfQueued", () => {
+    let eventBus: EventBusService;
+    let service: DocumentManagementService;
+    let libraryChanges: number;
+
+    beforeEach(async () => {
+      eventBus = new EventBusService();
+      service = new DocumentManagementService(eventBus, appConfig);
+      await service.initialize();
+      libraryChanges = 0;
+      eventBus.on(EventType.LIBRARY_CHANGE, () => {
+        libraryChanges += 1;
+      });
+    });
+
+    afterEach(async () => {
+      await service.shutdown();
+    });
+
+    /** Narrows a markQueued claim to the fields a restore needs. */
+    const claimOf = (claim: ResolvedVersion) => {
+      if (!claim.claimId || !claim.previousStatus) {
+        throw new Error("a markQueued claim carries a claim id and a previous status");
+      }
+      return {
+        versionId: claim.versionId,
+        claimId: claim.claimId,
+        previousStatus: claim.previousStatus,
+      };
+    };
+
+    it("restores for the holding claim, reports the change, and announces it", async () => {
+      const claim = claimOf(
+        await service.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+      );
+
+      const changed = await service.restoreVersionStatusIfQueued(
+        claim.versionId,
+        claim.previousStatus,
+        claim.claimId,
+      );
+
+      expect(changed).toBe(true);
+      expect(libraryChanges).toBe(1);
+    });
+
+    it("reports a restore carrying a different claim id as no change and announces nothing", async () => {
+      const claim = claimOf(
+        await service.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+      );
+
+      // Only the holding claim's restore applies; a mismatched claim id is
+      // the stale restore that remains reachable now that claimVersion
+      // refuses a second claim while this one is pending.
+      const changed = await service.restoreVersionStatusIfQueued(
+        claim.versionId,
+        claim.previousStatus,
+        "a-different-claim-id",
+      );
+
+      expect(changed).toBe(false);
+      expect(libraryChanges).toBe(0);
+    });
+  });
+
+  describe("clearVersionClaim", () => {
+    /** Narrows a markQueued claim to the fields a release needs. */
+    const claimOf = (claim: ResolvedVersion) => {
+      if (!claim.claimId || !claim.previousStatus) {
+        throw new Error("a markQueued claim carries a claim id and a previous status");
+      }
+      return {
+        versionId: claim.versionId,
+        claimId: claim.claimId,
+        previousStatus: claim.previousStatus,
+      };
+    };
+
+    it("releases the holding claim and reports the change", async () => {
+      const claim = claimOf(
+        await docService.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        }),
+      );
+
+      const changed = await docService.clearVersionClaim(claim.versionId, claim.claimId);
+
+      expect(changed).toBe(true);
+      // The reservation is gone: a fresh claim takes the version over.
+      const next = claimOf(
+        await docService.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        }),
+      );
+      expect(next.claimId).not.toBe(claim.claimId);
+    });
+
+    it("reports no change for a different claim id", async () => {
+      const claim = claimOf(
+        await docService.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        }),
+      );
+
+      const changed = await docService.clearVersionClaim(
+        claim.versionId,
+        "a-different-claim-id",
+      );
+
+      expect(changed).toBe(false);
     });
   });
 

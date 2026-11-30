@@ -173,6 +173,14 @@ export interface ResolvedVersion {
    * the status back instead of leaving the version busy forever.
    */
   previousStatus?: VersionStatus;
+  /**
+   * The id of the claim that reserved the version as `queued`, stored on the
+   * version row. Set only when the claim used `markQueued`, alongside
+   * `previousStatus`. A failed enqueue passes it to
+   * `restoreVersionStatusIfQueued`, which restores the status only while the
+   * version still carries this claim id.
+   */
+  claimId?: string;
 }
 
 /**

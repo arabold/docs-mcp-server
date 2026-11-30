@@ -336,6 +336,57 @@ describe("PipelineManager", () => {
 
       expect(await statusOf(jobId)).toBe(PipelineJobStatus.QUEUED);
     });
+
+    it("releases the claim at registration, so a failed queued status write does not block a replace", async () => {
+      // The registration status write is best-effort and fails once,
+      // transiently; the job is queued anyway (see the test above).
+      vi.spyOn(store, "updateVersionStatus").mockRejectedValueOnce(new Error("DB error"));
+
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      expect(await statusOf(jobId)).toBe(PipelineJobStatus.QUEUED);
+
+      // The row still shows the claim's queued status, because the write
+      // that would have recorded it failed. Registration itself released
+      // the claim, so the version is owned by the registered job and a
+      // replacing enqueue can claim it instead of being refused by the
+      // overlap guard.
+      const versionId = await store.ensureVersion({ library: "libA", version: "1.0" });
+      expect((await store.getVersionById(versionId))?.status).toBe(VersionStatus.QUEUED);
+
+      const replacementId = await manager.enqueueScrapeJob(
+        "libA",
+        "1.0",
+        scrapeOptions("libA"),
+        { onExisting: "replace" },
+      );
+
+      expect(await statusOf(replacementId)).toBe(PipelineJobStatus.QUEUED);
+      expect(await statusOf(jobId)).toBe(PipelineJobStatus.CANCELLED);
+    });
+
+    it("logs a failed restore and still surfaces the enqueue error", async () => {
+      // A first job holds the version; a replacing enqueue claims it again.
+      await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+
+      const errorLog = vi.spyOn(logger, "error").mockImplementation(() => {});
+      vi.spyOn(store, "restoreVersionStatusIfQueued").mockRejectedValue(
+        new Error("restore exploded"),
+      );
+      // Stopping the previous job fails, so the replacing enqueue fails
+      // before its job is registered and the catch tries to restore.
+      vi.spyOn(manager, "cancelJob").mockRejectedValueOnce(new Error("cancel exploded"));
+
+      await expect(
+        manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"), {
+          onExisting: "replace",
+        }),
+      ).rejects.toThrow("cancel exploded");
+
+      // The restore failure is logged, naming the version, and the original
+      // enqueue error (asserted above) is the one that propagates.
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("libA"));
+      expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("restore exploded"));
+    });
   });
 
   describe("removeVersion", () => {
@@ -1170,6 +1221,38 @@ describe("PipelineManager", () => {
         error_message: expect.stringContaining("Recovery failed"),
       });
       expect(await manager.getJobs()).toEqual([]);
+    });
+
+    it("leaves a version another process claimed during recovery to that process", async () => {
+      const contestedId = await seedVersion("lib-a", "1.0", VersionStatus.QUEUED);
+      await seedVersion("lib-b", "2.0", VersionStatus.QUEUED);
+      anHourLater();
+      // In the gap between this process's recovery claim and its refresh
+      // enqueue, another process claims lib-a for its own job, so recovery's
+      // claim finds the reservation already held.
+      const claim = store.claimVersion.bind(store);
+      let otherClaimId: string | undefined;
+      vi.spyOn(store, "claimVersion").mockImplementation(async (...args) => {
+        if (args[0] === "lib-a" && otherClaimId === undefined) {
+          otherClaimId = (await claim(...args)).claimId;
+        }
+        return claim(...args);
+      });
+      manager = createManager({ interruptedJobs: "recover" });
+      holdScrapes();
+
+      await manager.start();
+
+      // The other process's reservation is untouched: still queued, still
+      // holding its claim, and no recovery failure recorded against it.
+      expect(await store.getVersionById(contestedId)).toMatchObject({
+        status: VersionStatus.QUEUED,
+        claim_id: otherClaimId,
+        error_message: null,
+      });
+      // Recovery carried on with the next version instead of stopping.
+      const jobs = await manager.getJobs();
+      expect(jobs.map((job) => [job.library, job.version])).toEqual([["lib-b", "2.0"]]);
     });
 
     it("marks them failed without enqueueing when set to fail them", async () => {
