@@ -155,6 +155,54 @@ describe("DocumentManagementService", () => {
     });
   });
 
+  describe("clearVersionClaim", () => {
+    /** Narrows a markQueued claim to the fields a release needs. */
+    const claimOf = (claim: ResolvedVersion) => {
+      if (!claim.claimId || !claim.previousStatus) {
+        throw new Error("a markQueued claim carries a claim id and a previous status");
+      }
+      return {
+        versionId: claim.versionId,
+        claimId: claim.claimId,
+        previousStatus: claim.previousStatus,
+      };
+    };
+
+    it("releases the holding claim and reports the change", async () => {
+      const claim = claimOf(
+        await docService.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        }),
+      );
+
+      const changed = await docService.clearVersionClaim(claim.versionId, claim.claimId);
+
+      expect(changed).toBe(true);
+      // The reservation is gone: a fresh claim takes the version over.
+      const next = claimOf(
+        await docService.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        }),
+      );
+      expect(next.claimId).not.toBe(claim.claimId);
+    });
+
+    it("reports no change for a different claim id", async () => {
+      const claim = claimOf(
+        await docService.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        }),
+      );
+
+      const changed = await docService.clearVersionClaim(
+        claim.versionId,
+        "a-different-claim-id",
+      );
+
+      expect(changed).toBe(false);
+    });
+  });
+
   describe("exists", () => {
     it("treats a missing version as the unversioned documentation", async () => {
       await addPage("test-lib", "", "https://x.dev/page");

@@ -499,6 +499,19 @@ export class PipelineManager implements IPipeline {
         scraperOptions: normalizedOptions,
       };
 
+      // Registration takes the reservation over from the claim, so release
+      // the claim id as its own write, before the job enters the map. The
+      // job's first status update below is best-effort: if it failed
+      // transiently and the claim id stayed, the version would look
+      // reserved by an enqueue that never registered, and the claim guard
+      // would refuse every replacing enqueue until the job happened to
+      // write its status again. A failed release fails the enqueue
+      // instead: the claim still holds the reservation then, so the catch
+      // below restores the previous status.
+      if (claimed.claimId) {
+        await this.store.clearVersionClaim(claimed.versionId, claimed.claimId);
+      }
+
       this.jobMap.set(jobId, job);
       this.jobQueue.push(jobId);
       registered = true;

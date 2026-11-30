@@ -297,6 +297,7 @@ export class DocumentStore {
     getVersionsByStatus: Database.Statement<string[]>;
     markVersionsAlive: Database.Statement<[string]>;
     claimInterruptedVersion: Database.Statement<[number, string | null]>;
+    clearVersionClaim: Database.Statement<[number, string]>;
     // Scraper options statements
     updateVersionScraperOptions: Database.Statement<[string, string, number]>;
     getVersionWithOptions: Database.Statement<[number]>;
@@ -621,6 +622,9 @@ export class DocumentStore {
       claimInterruptedVersion: this.db.prepare<[number, string | null]>(
         `UPDATE versions SET updated_at = CURRENT_TIMESTAMP, claim_id = NULL
          WHERE id = ? AND status IN ('queued', 'running') AND updated_at IS ?`,
+      ),
+      clearVersionClaim: this.db.prepare<[number, string]>(
+        "UPDATE versions SET claim_id = NULL WHERE id = ? AND claim_id = ?",
       ),
       // Scraper options statements
       updateVersionScraperOptions: this.db.prepare<[string, string, number]>(
@@ -1535,8 +1539,8 @@ export class DocumentStore {
           claim_id: string | null;
         };
         // A row still carrying a claim id is reserved by an enqueue that
-        // has not registered its job yet: registering writes the version
-        // status, which clears the claim, and a failed enqueue restores,
+        // has not registered its job yet: registering releases the claim
+        // (see {@link clearVersionClaim}), and a failed enqueue restores,
         // which clears it too. Taking the reservation over would replace
         // the claim id the earlier failure path restores by, so refuse and
         // let the caller retry once that enqueue has settled. A queued row
@@ -1670,6 +1674,31 @@ export class DocumentStore {
       return result.changes > 0;
     } catch (error) {
       throw new StoreError(`Failed to restore version status: ${error}`);
+    }
+  }
+
+  /**
+   * Releases a version's claim without touching its status, but only while
+   * the version still carries the given claim id.
+   * Called when the enqueue that reserved the version registers its job:
+   * the job owns the version from then on, so the reservation must not
+   * outlive the registration. The release is its own write, separate from
+   * the job's first status update, because that update is best-effort: if
+   * it fails transiently, a claim id left behind makes the version look
+   * reserved by an enqueue that never registered, and the claim guard in
+   * {@link claimVersion} refuses every replacing claim until the job
+   * happens to write its status again.
+   *
+   * @param versionId The version ID whose claim is released
+   * @param claimId The id of the claim that reserved the version
+   * @returns Whether the release changed the version's row
+   */
+  async clearVersionClaim(versionId: number, claimId: string): Promise<boolean> {
+    try {
+      const result = this.statements.clearVersionClaim.run(versionId, claimId);
+      return result.changes > 0;
+    } catch (error) {
+      throw new StoreError(`Failed to clear version claim: ${error}`);
     }
   }
 

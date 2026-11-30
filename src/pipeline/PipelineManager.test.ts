@@ -337,6 +337,33 @@ describe("PipelineManager", () => {
       expect(await statusOf(jobId)).toBe(PipelineJobStatus.QUEUED);
     });
 
+    it("releases the claim at registration, so a failed queued status write does not block a replace", async () => {
+      // The registration status write is best-effort and fails once,
+      // transiently; the job is queued anyway (see the test above).
+      vi.spyOn(store, "updateVersionStatus").mockRejectedValueOnce(new Error("DB error"));
+
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      expect(await statusOf(jobId)).toBe(PipelineJobStatus.QUEUED);
+
+      // The row still shows the claim's queued status, because the write
+      // that would have recorded it failed. Registration itself released
+      // the claim, so the version is owned by the registered job and a
+      // replacing enqueue can claim it instead of being refused by the
+      // overlap guard.
+      const versionId = await store.ensureVersion({ library: "libA", version: "1.0" });
+      expect((await store.getVersionById(versionId))?.status).toBe(VersionStatus.QUEUED);
+
+      const replacementId = await manager.enqueueScrapeJob(
+        "libA",
+        "1.0",
+        scrapeOptions("libA"),
+        { onExisting: "replace" },
+      );
+
+      expect(await statusOf(replacementId)).toBe(PipelineJobStatus.QUEUED);
+      expect(await statusOf(jobId)).toBe(PipelineJobStatus.CANCELLED);
+    });
+
     it("logs a failed restore and still surfaces the enqueue error", async () => {
       // A first job holds the version; a replacing enqueue claims it again.
       await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));

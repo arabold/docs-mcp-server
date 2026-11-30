@@ -1502,6 +1502,64 @@ describe("DocumentStore - Common Functionality", () => {
       });
     });
 
+    describe("clearVersionClaim", () => {
+      /** Narrows a markQueued claim to the fields a release needs. */
+      const claimOf = (claim: ResolvedVersion) => {
+        if (!claim.claimId || !claim.previousStatus) {
+          throw new Error("a markQueued claim carries a claim id and a previous status");
+        }
+        return {
+          versionId: claim.versionId,
+          claimId: claim.claimId,
+          previousStatus: claim.previousStatus,
+        };
+      };
+
+      it("releases the reservation for the claim holding it and reports the change", async () => {
+        const claim = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+
+        const changed = await store.clearVersionClaim(claim.versionId, claim.claimId);
+
+        expect(changed).toBe(true);
+        // The status is untouched: the version stays queued, now owned by
+        // the job whose registration released the claim, so a replacing
+        // claim can take the reservation over.
+        expect((await store.getVersionById(claim.versionId))?.status).toBe(
+          VersionStatus.QUEUED,
+        );
+        const next = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+        expect(next.claimId).not.toBe(claim.claimId);
+      });
+
+      it("leaves the reservation untouched for a different claim id and reports no change", async () => {
+        const claim = claimOf(
+          await store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        );
+
+        const changed = await store.clearVersionClaim(
+          claim.versionId,
+          "a-different-claim-id",
+        );
+
+        expect(changed).toBe(false);
+        // Still reserved by the holding claim: another claim is refused,
+        // and the holding claim's own restore still applies afterwards.
+        await expect(
+          store.claimVersion("react", "19.0.0", "replace", { markQueued: true }),
+        ).rejects.toThrow(VersionAlreadyClaimedError);
+        const restored = await store.restoreVersionStatusIfQueued(
+          claim.versionId,
+          claim.previousStatus,
+          claim.claimId,
+        );
+        expect(restored).toBe(true);
+      });
+    });
+
     describe("findVersion", () => {
       it("returns null for an unknown library or version and creates nothing", async () => {
         await store.resolveVersionId("React", "18.0.0");

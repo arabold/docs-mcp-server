@@ -237,6 +237,20 @@ export class DocumentManagementService {
   }
 
   /**
+   * Releases a version's claim once the enqueue that held it has registered
+   * its job, without touching the version's status. The claim id appears in
+   * no view, so no library change is announced. See
+   * {@link DocumentStore.clearVersionClaim}.
+   *
+   * @param versionId The version ID whose claim is released
+   * @param claimId The id of the claim that reserved the version
+   * @returns Whether the release changed the version's row
+   */
+  async clearVersionClaim(versionId: number, claimId: string): Promise<boolean> {
+    return this.store.clearVersionClaim(versionId, claimId);
+  }
+
+  /**
    * Updates the status of a version, and tells views the library list changed.
    */
   async updateVersionStatus(
