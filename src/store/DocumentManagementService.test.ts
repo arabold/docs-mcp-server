@@ -149,8 +149,8 @@ describe("DocumentManagementService", () => {
         "stable",
       ]);
 
-      // The library listing puts unversioned first, and it, the version listing
-      // and the resolver agree on the newest version.
+      // The library listing puts unversioned first. Unlike default resolution,
+      // both listings include all labels, even those without documentation.
       const [summary] = await docService.listLibraries();
       expect(summary.versions.map((v) => v.ref.version)).toEqual([
         "",
@@ -160,14 +160,52 @@ describe("DocumentManagementService", () => {
         "next",
         "stable",
       ]);
-      expect(await docService.findBestVersion("orderlib")).toEqual({
-        bestMatch: "2.0.0-beta",
-        hasUnversioned: false,
-      });
+      await expect(docService.findBestVersion("orderlib")).rejects.toThrow(
+        VersionNotFoundInStoreError,
+      );
     });
   });
 
   describe("findBestVersion", () => {
+    it("keeps the completed version until a newer index with documents completes", async () => {
+      const library = "versions";
+      const makeVersion = async (
+        version: string,
+        status: VersionStatus,
+        withPage: boolean,
+      ) => {
+        if (withPage) await addPage(library, version, `https://x.dev/${version}`);
+        const id = await docService.ensureVersion({ library, version });
+        await docService.updateVersionStatus(id, status);
+        return id;
+      };
+
+      await makeVersion("1.0.0", VersionStatus.COMPLETED, true);
+      const running = await makeVersion("2.0.0", VersionStatus.RUNNING, true);
+      await makeVersion("3.0.0", VersionStatus.COMPLETED, false);
+      await makeVersion("4.0.0", VersionStatus.FAILED, true);
+      await makeVersion("5.0.0", VersionStatus.QUEUED, false);
+
+      for (const request of [undefined, "", "latest"]) {
+        expect(await docService.findBestVersion(library, request)).toEqual({
+          bestMatch: "1.0.0",
+          hasUnversioned: false,
+        });
+      }
+      expect(await docService.findBestVersion(library, "2.0.0")).toMatchObject({
+        bestMatch: "2.0.0",
+      });
+      await makeVersion("latest", VersionStatus.QUEUED, false);
+      expect(await docService.findBestVersion(library, "latest")).toMatchObject({
+        bestMatch: "latest",
+      });
+
+      await docService.updateVersionStatus(running, VersionStatus.COMPLETED);
+      expect(await docService.findBestVersion(library)).toMatchObject({
+        bestMatch: "2.0.0",
+      });
+    });
+
     /**
      * A resolution case: the labels a library stores, whether it also holds
      * unversioned documentation, and the requests that must all resolve to
@@ -185,7 +223,11 @@ describe("DocumentManagementService", () => {
     async function expectResolutions(cases: ResolutionCase[]): Promise<void> {
       for (const [index, testCase] of cases.entries()) {
         const library = `resolve-${index}`;
-        await addVersions(library, testCase.versions);
+        for (const version of testCase.versions) {
+          await addPage(library, version, `https://x.dev/${library}/${version}`);
+          const id = await docService.ensureVersion({ library, version });
+          await docService.updateVersionStatus(id, VersionStatus.COMPLETED);
+        }
         if (testCase.unversioned) {
           await addPage(library, "", `https://x.dev/${library}/unversioned`);
         }
@@ -761,6 +803,8 @@ describe("DocumentManagementService", () => {
       await addPageToRead("https://x.dev/b");
       await addPageToRead("https://x.dev/c");
 
+      const id = await docService.ensureVersion({ library, version: "1.0.0" });
+      await docService.updateVersionStatus(id, VersionStatus.COMPLETED);
       const result = await docService.listPages(library, undefined, { limit: 2 });
 
       expect(result.version).toBe("1.0.0");

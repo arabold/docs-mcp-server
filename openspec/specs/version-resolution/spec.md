@@ -128,9 +128,22 @@ by the name it was indexed under.
 - **WHEN** a caller requests version `1.x`
 - **THEN** the resolver SHALL return the stored `1.x` label rather than range-matching other versions
 
+### Requirement: Default Version Eligibility
+
+When a request omits the version or asks for `latest` without a literal `latest` label, only labelled
+versions that completed indexing and contain documents SHALL be considered. Other labels remain
+visible in version listings and addressable by name. If no eligible version resolves, an unversioned
+bucket with documents SHALL remain available.
+
+#### Scenario: A queued version does not shadow indexed documentation
+- **GIVEN** a library with unversioned documentation and a queued version `2026.11`
+- **WHEN** a caller requests no version
+- **THEN** the resolver SHALL select the unversioned documentation
+- **AND** SHALL select `2026.11` once that version completes with documents
+
 ### Requirement: Semantic Version Resolution
 
-When no stored label matches literally, the system SHALL resolve the request against the library's
+When no stored label matches literally, the system SHALL resolve the request against the library's eligible
 semantic versions. A request MAY be a full version, a `major` or `major.minor` prefix, an X-range such as
 `5.x` or `5.2.x`, the word `latest`, or absent. When a request names a specific version, the system SHALL
 select the highest available version at or below it, preferring a match over no match because older

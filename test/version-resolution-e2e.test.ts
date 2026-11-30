@@ -17,7 +17,7 @@ import { pipelineRouter } from "../src/pipeline/trpc/router";
 import { appRouter, createAppRouterContext } from "../src/services/appRouter";
 import { buildSystemInfo } from "../src/services/systemInfo";
 import { DocumentManagementService } from "../src/store/DocumentManagementService";
-import { normalizeVersionLabel } from "../src/store/types";
+import { normalizeVersionLabel, VersionStatus } from "../src/store/types";
 import { RefreshVersionTool } from "../src/tools/RefreshVersionTool";
 import { ScrapeTool } from "../src/tools/ScrapeTool";
 import { SearchTool } from "../src/tools/SearchTool";
@@ -215,6 +215,8 @@ describe("Version resolution end-to-end", () => {
       );
 
       for (const [version, url] of Object.entries(pageUrls)) {
+        const id = await docService.ensureVersion({ library, version });
+        await docService.updateVersionStatus(id, VersionStatus.COMPLETED);
         await docService.addScrapeResult(library, version, 1, {
           url,
           title: "Refinements",
@@ -269,6 +271,33 @@ describe("Version resolution end-to-end", () => {
         expect(urls).toEqual(READ_ENTRY_POINTS.map(() => [expected]));
       },
     );
+
+    it("searches the unversioned API reference while a newer crawl is queued", async () => {
+      const library = "playwright";
+      const url = "https://playwright.dev/docs/api/class-browsertype";
+      await docService.addScrapeResult(library, "", 0, {
+        url,
+        title: "BrowserType",
+        sourceContentType: "text/markdown",
+        contentType: "text/markdown",
+        textContent: "",
+        links: [],
+        errors: [],
+        chunks: [{
+          types: ["text"],
+          content: "BrowserType: chromium connectOverCDP attaches to Chromium based browsers.",
+          section: { level: 1, path: ["connectOverCDP"] },
+        }],
+      });
+      const id = await docService.ensureVersion({ library, version: "2026.11" });
+      await docService.updateVersionStatus(id, VersionStatus.QUEUED);
+
+      const { results } = await new SearchTool(docService).execute({
+        library,
+        query: "chromium connectOverCDP Chromium based browsers BrowserType connectOverCDP",
+      });
+      expect(results.map((result) => result.url)).toEqual([url]);
+    });
 
     it("keeps the store-level search literal for remote clients", async () => {
       // Remote clients send `search` a version that is already resolved, so it

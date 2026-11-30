@@ -582,9 +582,19 @@ export class DocumentManagementService {
     // Unversioned content is tracked separately from labelled buckets, so check
     // for it before any label handling.
     const hasUnversioned = await this.store.checkDocumentExists(library, "");
-    const labels = await this.listVersions(library);
+    const requested = normalizeVersionLabel(targetVersion);
+    const labels = requested === "" ? [] : await this.listVersions(library);
+    // A literal `latest` tag remains explicitly addressable. Otherwise, a
+    // default lookup should not select an index that's still being built.
+    const useReadyVersions =
+      requested === "" || (requested === "latest" && !labels.includes("latest"));
+    const eligible = useReadyVersions
+      ? (await this.store.queryUniqueVersions(library, true)).filter(
+          (label) => label !== "",
+        )
+      : labels;
 
-    if (labels.length === 0) {
+    if (!useReadyVersions && labels.length === 0) {
       if (hasUnversioned) {
         logger.info(`ℹ️ Unversioned documents exist for ${library}`);
         return { bestMatch: null, hasUnversioned: true };
@@ -596,7 +606,7 @@ export class DocumentManagementService {
       throw new LibraryNotFoundInStoreError(library, []);
     }
 
-    const candidates = toVersionCandidates(labels);
+    const candidates = toVersionCandidates(eligible);
     const bestMatch = this.resolveVersionLabel(candidates, targetVersion);
 
     if (bestMatch) {

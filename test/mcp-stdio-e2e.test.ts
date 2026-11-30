@@ -222,25 +222,27 @@ describe("MCP stdio server E2E", () => {
     storeDir = mkdtempSync(path.join(tmpdir(), "mcp-stdio-pages-"));
 
     // Seed a real store before the server opens it
-    await withStore(storeDir, (store) =>
-      store.addScrapeResult("pages-lib", "1.0.0", 1, {
-      url: "https://example.com/docs/guide",
-      title: "Guide",
-      sourceContentType: "text/markdown",
-      contentType: "text/markdown",
-      textContent: "irrelevant",
-      links: [],
-      errors: [],
-      chunks: [
-        { types: ["text"], content: "# Guide", section: { level: 1, path: ["Guide"] } },
-        {
-          types: ["text"],
-          content: "Install the package first.",
-          section: { level: 1, path: ["Guide"] },
-        },
-      ],
-      }),
-    );
+    await withStore(storeDir, async (store) => {
+      await store.addScrapeResult("pages-lib", "1.0.0", 1, {
+        url: "https://example.com/docs/guide",
+        title: "Guide",
+        sourceContentType: "text/markdown",
+        contentType: "text/markdown",
+        textContent: "irrelevant",
+        links: [],
+        errors: [],
+        chunks: [
+          { types: ["text"], content: "# Guide", section: { level: 1, path: ["Guide"] } },
+          {
+            types: ["text"],
+            content: "Install the package first.",
+            section: { level: 1, path: ["Guide"] },
+          },
+        ],
+      });
+      const id = await store.ensureVersion({ library: "pages-lib", version: "1.0.0" });
+      await store.updateVersionStatus(id, VersionStatus.COMPLETED);
+    });
 
     transport = createStdioTransport({
       DOCS_MCP_STORE_PATH: storeDir,
