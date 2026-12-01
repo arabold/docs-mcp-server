@@ -26,8 +26,7 @@ const emptyLlmsTxtResult = (): LlmsTxtResult => ({
   links: [],
 });
 
-const markdownLinkPattern =
-  /^\s*[-*+•]\s+\[([^\]\n]+)]\(([^)\s]+)\)\s*(?::\s*(.+?)\s*)?$/;
+const markdownLinkPattern = /^\s*[-*+•]\s+\[([^\]\n]+)]\(([^)\s]+)\)\s*(?::(.+))?$/;
 
 const htmlDocumentPattern = /^\s*<(?:!doctype\s+html|html|body|head)(?:\s|>)/i;
 
@@ -167,7 +166,7 @@ export function parseLlmsTxt(content: string): LlmsTxtResult {
       continue;
     }
 
-    const h2Match = /^##\s+(.+?)\s*$/.exec(line);
+    const h2Match = /^##\s(.+)$/.exec(line);
     if (h2Match) {
       collectingSummary = false;
       const title = h2Match[1].trim();
