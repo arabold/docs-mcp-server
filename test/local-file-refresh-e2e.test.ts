@@ -87,4 +87,44 @@ describe("Local file refresh E2E", () => {
     expect(await h.storedUrls()).toEqual([fileUrl("doc1.md"), fileUrl("doc2.md")]);
     expect(await h.contentOf(fileUrl("doc1.md"))).toContain("Stable content");
   });
+
+  it("deletes hidden files once hidden files are no longer included", async () => {
+    await fs.mkdir(path.join(root, ".notes"));
+    await writeDoc("index.md", "# Home\n\nWelcome to the docs");
+    await writeDoc(".draft.md", "# Draft\n\nHidden draft");
+    await writeDoc(".notes/todo.md", "# Todo\n\nInside a hidden folder");
+    h.config.scraper.security.fileAccess.includeHidden = true;
+    await h.scrape({ url: `file://${root}` });
+    expect(await h.storedUrls()).toEqual(
+      [fileUrl(".draft.md"), fileUrl(".notes/todo.md"), fileUrl("index.md")].sort(),
+    );
+
+    h.config.scraper.security.fileAccess.includeHidden = false;
+    const refresh = await h.refresh();
+
+    expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(h.outcomeOf(fileUrl(".draft.md"))).toBe(PageOutcome.Excluded);
+    expect(h.outcomeOf(fileUrl(".notes/todo.md"))).toBe(PageOutcome.Excluded);
+    expect(await h.storedUrls()).toEqual([fileUrl("index.md")]);
+  });
+
+  it("deletes files reached through a symlink once symlinks are no longer followed", async () => {
+    await fs.mkdir(path.join(root, "real"));
+    await writeDoc("real/guide.md", "# Guide\n\nThe real file");
+    await fs.symlink(path.join(root, "real"), path.join(root, "linked"));
+    await fs.symlink(path.join(root, "real", "guide.md"), path.join(root, "alias.md"));
+    h.config.scraper.security.fileAccess.followSymlinks = true;
+    await h.scrape({ url: `file://${root}` });
+    expect(await h.storedUrls()).toEqual(
+      [fileUrl("alias.md"), fileUrl("linked/guide.md"), fileUrl("real/guide.md")].sort(),
+    );
+
+    h.config.scraper.security.fileAccess.followSymlinks = false;
+    const refresh = await h.refresh();
+
+    expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(h.outcomeOf(fileUrl("alias.md"))).toBe(PageOutcome.Excluded);
+    expect(h.outcomeOf(fileUrl("linked/guide.md"))).toBe(PageOutcome.Excluded);
+    expect(await h.storedUrls()).toEqual([fileUrl("real/guide.md")]);
+  });
 });

@@ -260,6 +260,40 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   }
 
   /**
+   * Admission hook: decides whether the crawl's current options shut `url` out.
+   *
+   * Runs at enqueue, on every discovered link that passed
+   * {@link shouldProcessUrl}, and at dequeue on refresh items — stored pages,
+   * which carry a `pageId` and reach the queue without passing any filter. A
+   * stored page that is excluded is not fetched: it is reported as
+   * {@link PageOutcome.Excluded} and the store deletes it. Without this, a page
+   * that a crawl would no longer admit stays in the index after the options
+   * change, and strategies that want it gone have to pretend it answered 404.
+   *
+   * The base implementation applies the include and exclude patterns. Scope is
+   * deliberately left to {@link shouldProcessUrl}: it is measured from the root
+   * after its redirects, which a refresh only learns once the root has been
+   * fetched, so judging stored pages by it could delete pages that are in
+   * scope. Overrides add the filters a strategy applies while discovering
+   * pages, and call `super` to keep the patterns.
+   *
+   * The URL the user asked for is never judged by this hook, during a scrape
+   * or a refresh, matching a scrape where the start URL is always processed.
+   *
+   * @param url The URL to judge.
+   * @param options Scraper options for this crawl.
+   * @param _context Internal allowlist roots the item carries, for overrides.
+   * @returns True when the crawl must not admit the URL.
+   */
+  protected async isExcluded(
+    url: string,
+    options: ScraperOptions,
+    _context: { internalAllowedFileRoots?: string[] } = {},
+  ): Promise<boolean> {
+    return !shouldIncludeUrl(url, options.includePatterns, options.excludePatterns);
+  }
+
+  /**
    * Process a single item from the queue.
    *
    * @returns Processed content, links, and metadata
@@ -472,6 +506,22 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     };
 
     try {
+      // A stored page reaches the queue without passing any filter, so it is
+      // judged here, against the options of this run, before anything is
+      // fetched. One the run would not admit is deleted from the index.
+      if (
+        item.pageId !== undefined &&
+        !this.isRequestedRoot(item, options) &&
+        (await this.isExcluded(item.url, options, {
+          internalAllowedFileRoots: item.internalAllowedFileRoots,
+        }))
+      ) {
+        throwIfCrawlAborted();
+        logger.debug(`Page excluded by the scrape options: ${item.url}`);
+        await report(PageOutcome.Excluded, { deleted: true });
+        return [];
+      }
+
       // Pass signal to processItem
       const result = await this.processItem(item, options, signal);
       throwIfCrawlAborted();
@@ -684,30 +734,34 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       // be offered again at a shallower depth later. Consuming a dedup slot
       // here would discard it.
       const childDepth = item.depth + 1;
-      const linkQueueItems = (childDepth > maxDepth ? [] : nextItems)
-        .map((value) => {
+      const linkCandidates = await Promise.all(
+        (childDepth > maxDepth ? [] : nextItems).map(async (value) => {
+          let targetUrl: URL;
           try {
-            const targetUrl = new URL(value, linkBaseUrl);
-            // Filter using shouldProcessUrl
-            if (
-              !this.shouldProcessUrl(targetUrl.href, options, {
-                internalAllowedFileRoots,
-              })
-            ) {
-              return null;
-            }
-            return {
-              url: targetUrl.href,
-              depth: childDepth,
-              ...(internalAllowedFileRoots ? { internalAllowedFileRoots } : {}),
-            } satisfies QueueItem;
+            targetUrl = new URL(value, linkBaseUrl);
           } catch (_error) {
             // Invalid URL or path
             logger.warn(`❌ Invalid URL: ${value}`);
+            return null;
           }
-          return null;
-        })
-        .filter((item): item is QueueItem => item !== null);
+          const context = { internalAllowedFileRoots };
+          if (
+            !this.shouldProcessUrl(targetUrl.href, options, context) ||
+            (await this.isExcluded(targetUrl.href, options, context))
+          ) {
+            return null;
+          }
+          return {
+            url: targetUrl.href,
+            depth: childDepth,
+            ...(internalAllowedFileRoots ? { internalAllowedFileRoots } : {}),
+          } satisfies QueueItem;
+        }),
+      );
+      const linkQueueItems = linkCandidates.filter(
+        (candidate): candidate is QueueItem => candidate !== null,
+      );
+      throwIfCrawlAborted();
 
       return [...(result.queueItems ?? []), ...linkQueueItems];
     } catch (error) {

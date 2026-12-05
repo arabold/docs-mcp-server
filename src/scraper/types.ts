@@ -222,6 +222,12 @@ export enum PageOutcome {
   Absent = "absent",
   /** Fetched successfully but yielded no content. The page exists and is empty. */
   Empty = "empty",
+  /**
+   * The crawl's current options no longer admit this stored page — it now
+   * matches an exclude pattern, say, or sits behind a file-access setting that
+   * was turned off. Never fetched. During a refresh the stored page is deleted.
+   */
+  Excluded = "excluded",
   /** No pipeline can read this content type, so the body was never downloaded. */
   Skipped = "skipped",
   /** Processing failed and the error was ignored under `ignoreErrors`. */
@@ -292,7 +298,8 @@ export interface ScraperProgressEvent {
   pageId?: number;
   /**
    * Indicates the stored page is to be deleted: a 404 during refresh or a
-   * broken link, or a container that an older version stored as a page.
+   * broken link, a page the crawl's options no longer admit, or a container
+   * that an older version stored as a page.
    */
   deleted?: boolean;
 }

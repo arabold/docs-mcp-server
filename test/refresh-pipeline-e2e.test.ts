@@ -172,6 +172,37 @@ describe("Refresh pipeline E2E", () => {
       // Fetch mode carried over: a refresh that lost it would render in a browser.
       expect(refresh.scraperOptions?.scrapeMode).toBe(ScrapeMode.Fetch);
     });
+
+    it("deletes a stored page that the stored exclude patterns now match, without fetching it", async () => {
+      site
+        .page("/", hubPage(["/docs/guide", "/docs/internal/secret"]), {
+          etag: '"home-v1"',
+        })
+        .page("/docs/guide", leafPage("Guide"), { etag: '"guide-v1"' })
+        .page("/docs/internal/secret", leafPage("Secret"), { etag: '"secret-v1"' });
+      await h.scrape();
+      const scrapeRequestCount = site.requestsTo("/docs/internal/secret").length;
+
+      // The version's options change after it was indexed.
+      const { versionId } = await h.docService.requireVersion({
+        library: "test-lib",
+        version: "1.0.0",
+      });
+      const stored = await h.docService.getScraperOptions(versionId);
+      await h.docService.storeScraperOptions(versionId, {
+        ...stored?.options,
+        url: site.url("/"),
+        library: "test-lib",
+        version: "1.0.0",
+        excludePatterns: ["/docs/internal/**"],
+      });
+      const refresh = await h.refresh();
+
+      expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+      expect(h.outcomeOf(site.url("/docs/internal/secret"))).toBe(PageOutcome.Excluded);
+      expect(site.requestsTo("/docs/internal/secret")).toHaveLength(scrapeRequestCount);
+      expect(await h.storedUrls()).toEqual([site.url("/"), site.url("/docs/guide")]);
+    });
   });
 
   describe("crawl errors", () => {
