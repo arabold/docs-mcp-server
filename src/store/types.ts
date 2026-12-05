@@ -13,6 +13,14 @@ export interface DbPage {
   source_content_type: string | null;
   content_type: string | null;
   depth: number | null;
+  /**
+   * Where this page's content was retrieved from, when that differs from `url`.
+   *
+   * NULL means the two coincide, which is true of every page whose content came
+   * from its own address — and of every row written before representations were
+   * resolved to a shared identity. Readers coalesce to `url`.
+   */
+  content_url: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -40,7 +48,6 @@ export interface DbChunk {
   content: string;
   metadata: DbChunkMetadata; // Chunk-specific metadata (level, path, etc.)
   sort_order: number;
-  embedding: Buffer | null; // Binary blob for embeddings
   created_at: string;
   score: number | null; // Added during search queries
 }
@@ -54,6 +61,7 @@ export interface DbPageChunk extends DbChunk {
   title?: string | null;
   source_content_type?: string | null;
   content_type?: string | null;
+  content_url?: string | null;
 }
 
 /**
@@ -76,6 +84,16 @@ export type DbQueryResult<T> = T | undefined;
  */
 export interface StoreSearchResult {
   url: string;
+  /**
+   * Where the content was actually retrieved from, when that differs from
+   * `url`.
+   *
+   * `url` is the page's identity, which can be derived rather than observed: a
+   * page published as `/guide.md` is recorded as `/guide`, and a site need not
+   * serve anything at the latter. Callers showing a link to the source should
+   * prefer this when it is set, so the link goes somewhere that answers.
+   */
+  contentUrl?: string | null;
   content: string;
   score: number | null;
   mimeType?: string | null;
@@ -145,11 +163,128 @@ export interface VersionRef {
   version: string; // empty string for unversioned
 }
 
+/** A version found or claimed in the store. */
+export interface ResolvedVersion {
+  versionId: number;
+  /** The library's stored display name. */
+  library: string;
+  /**
+   * The status the version had before the claim reserved it as `queued`.
+   * Set only when the claim used `markQueued`, so a failed enqueue can put
+   * the status back instead of leaving the version busy forever.
+   */
+  previousStatus?: VersionStatus;
+}
+
+/**
+ * Normalizes a version label for storage and lookup.
+ *
+ * This is the single write contract for version labels: trim surrounding
+ * whitespace, lowercase, and treat an empty result as unversioned. The label is
+ * otherwise stored verbatim — it is never validated, coerced or rejected, since
+ * a version label is not guaranteed to be a semantic version (`stable` and
+ * `1.20` are as legitimate as `1.20.0`).
+ *
+ * @param version Version label as supplied by a caller, if any.
+ * @returns The normalized label, or an empty string for unversioned content.
+ */
+export function normalizeVersionLabel(version?: string | null): string {
+  return (version ?? "").trim().toLowerCase();
+}
+
+/**
+ * Computes a library's lookup key.
+ *
+ * The counterpart to {@link normalizeVersionLabel}: trim and lowercase (the
+ * Unicode default lowercase mapping, without full case folding), so a library
+ * is one row however its name was typed. The key is what `libraries.name`
+ * stores and every lookup compares; the name as entered lives on as the display
+ * name ({@link normalizeLibraryDisplayName}).
+ *
+ * @param library Library name as supplied by a caller.
+ * @returns The lookup key.
+ */
+export function normalizeLibraryName(library: string): string {
+  return library.trim().toLowerCase();
+}
+
+/**
+ * Whether two library names refer to the same library.
+ *
+ * The one comparison every caller-facing lookup uses, so the identity rule
+ * lives in a single place.
+ *
+ * @param a A library name in any casing or padding.
+ * @param b Another library name.
+ */
+export function libraryNamesMatch(a: string, b: string): boolean {
+  return normalizeLibraryName(a) === normalizeLibraryName(b);
+}
+
+/**
+ * Computes a library's display name: the name as entered, trimmed only.
+ *
+ * Case, inner spacing, punctuation and non-ASCII characters are preserved, so
+ * `Next.js Docs` is stored and shown exactly that way.
+ *
+ * @param library Library name as supplied by a caller.
+ * @returns The display name to store for a new library.
+ */
+export function normalizeLibraryDisplayName(library: string): string {
+  return library.trim();
+}
+
+/** Longest name accepted for a new library, counted in Unicode code points. */
+export const MAX_LIBRARY_NAME_LENGTH = 100;
+
+/** Unicode general category Cc: C0 controls, DEL and C1 controls such as tab, newline and ESC. */
+export const CONTROL_CHARACTER = /\p{Cc}/u;
+
+/**
+ * Explains why a name is unacceptable for a new library.
+ *
+ * Only creation is validated; existing libraries stay reachable under their
+ * stored names. Format characters (Cf) are allowed because emoji sequences rely
+ * on the zero-width joiner. Pure, so the web client can show the same message.
+ *
+ * @param displayName Name submitted for a new library; trimmed before checking.
+ * @returns The broken rule as a short phrase, or `null` when the name is valid.
+ */
+export function describeLibraryNameProblem(displayName: string): string | null {
+  const name = normalizeLibraryDisplayName(displayName);
+  if (name.length === 0) {
+    return "is empty";
+  }
+  if (CONTROL_CHARACTER.test(name)) {
+    return "contains a control character";
+  }
+  if ([...name].length > MAX_LIBRARY_NAME_LENGTH) {
+    return `is longer than ${MAX_LIBRARY_NAME_LENGTH} characters`;
+  }
+  return null;
+}
+
+/**
+ * What indexing does when its target library or version already exists.
+ *
+ * - `reject-library`: fail if the library exists at all (the web UI's "Add library").
+ * - `reject-version`: fail if that version exists; create the library if needed (the default).
+ * - `replace`: rebuild an existing version, or create it (`--replace`, `replace: true`, re-index, retry, refresh).
+ */
+export const EXISTING_TARGET_POLICIES = [
+  "reject-library",
+  "reject-version",
+  "replace",
+] as const;
+
+/** One of {@link EXISTING_TARGET_POLICIES}. */
+export type ExistingTargetPolicy = (typeof EXISTING_TARGET_POLICIES)[number];
+
 /** Normalize a VersionRef (lowercase, trim; empty string for unversioned). */
 export function normalizeVersionRef(ref: VersionRef): VersionRef {
   return {
-    library: ref.library.trim().toLowerCase(),
-    version: (ref.version ?? "").trim().toLowerCase(),
+    library: normalizeLibraryName(ref.library),
+    version: normalizeVersionLabel(ref.version),
   };
 }
 
@@ -211,6 +346,27 @@ export interface DbVersion {
  */
 export interface DbVersionWithLibrary extends DbVersion {
   library_name: string;
+}
+
+/**
+ * `versions.updated_at` holds whole seconds (SQLite's `CURRENT_TIMESTAMP`), so
+ * a write can read up to this much older than it happened.
+ */
+export const UPDATED_AT_RESOLUTION_MS = 1000;
+
+/**
+ * How long ago a version was last written, from its `updated_at` (UTC).
+ *
+ * @param version The version as read from the store.
+ * @param now The current time, in milliseconds since the epoch.
+ * @returns Milliseconds since the write, or `Infinity` when the version has no
+ *   readable `updated_at`.
+ */
+export function msSinceWritten(version: DbVersion, now: number): number {
+  const writtenAt = version.updated_at
+    ? Date.parse(`${version.updated_at.replace(" ", "T")}Z`)
+    : Number.NaN;
+  return Number.isNaN(writtenAt) ? Number.POSITIVE_INFINITY : now - writtenAt;
 }
 
 /**
@@ -289,13 +445,25 @@ export interface DbLibraryVersion {
   versionId: number;
   status: VersionStatus;
   errorMessage: string | null;
+  /** Items dequeued and given an outcome. */
   progressPages: number;
+  /** Items expected to be processed. NOT the configured `maxPages` value. */
   progressMaxPages: number;
+  /** Items that produced stored content. Null for rows predating this counter. */
+  progressPagesIndexed: number | null;
   sourceUrl: string | null;
   documentCount: number;
   uniqueUrlCount: number;
   indexedAt: string | null;
 }
+
+/**
+ * A version row as returned to callers, without the library name that groups it.
+ *
+ * Derived from {@link DbLibraryVersion} rather than restated, so the query's
+ * column list and the shape callers receive cannot drift apart.
+ */
+export type LibraryVersionSummary = Omit<DbLibraryVersion, "library">;
 
 /**
  * A single stored chunk as returned by the admin dashboard's chunk explorer.
@@ -357,13 +525,13 @@ export interface ActivityDay {
   date: string;
   /** Pages first indexed on this day. */
   pages: number;
-  /** Chunks first stored on this day. */
+  /** Chunks of the pages first indexed on this day. */
   chunks: number;
 }
 
 /**
  * Per-day indexing activity over a trailing window, derived from the
- * `created_at` timestamps already stored on pages and chunks. Days with no
+ * `created_at` timestamps already stored on pages. Days with no
  * activity are present with zero counts, so the series is contiguous and safe
  * to chart directly.
  */
@@ -423,4 +591,77 @@ export interface CompositionBucket {
 export interface VersionComposition {
   /** Pages grouped by MIME type, most common first. */
   mimeTypes: CompositionBucket[];
+}
+
+/**
+ * Result of reclaiming unused SQLite pages and truncating the WAL.
+ */
+export interface CompactResult {
+  /** True when the store is in-memory and cannot reclaim disk space. */
+  skipped: boolean;
+  /** True when VACUUM ran. */
+  vacuumed: boolean;
+  /** Combined size of the database, WAL, and SHM files before compaction. */
+  beforeBytes: number;
+  /** Combined size of the database, WAL, and SHM files after compaction. */
+  afterBytes: number;
+  /** Bytes reclaimed (`beforeBytes - afterBytes`, floored at 0). */
+  reclaimedBytes: number;
+}
+
+/**
+ * Options for reading a stored page.
+ */
+export interface PageContentOptions {
+  /** Index of the first chunk to return (default 0). */
+  startChunk?: number;
+  /** Maximum characters to return. Whole chunks only; a single longer chunk is returned on its own. */
+  maxChars?: number;
+}
+
+/**
+ * A window of consecutive chunks of a stored page, assembled for its content type.
+ */
+export interface PageContentResult {
+  url: string;
+  title: string | null;
+  contentType: string | null;
+  content: string;
+  /** Index of the first chunk in `content`. */
+  startChunk: number;
+  totalChunks: number;
+  /** `startChunk` for the next call, or null when `content` reaches the end of the page. */
+  nextChunk: number | null;
+}
+
+/**
+ * Options for listing pages in a library version.
+ */
+export interface ListPagesOptions {
+  /** Keeps only pages whose URL contains this text. */
+  contains?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Item in the list of pages.
+ */
+export interface PageListItem {
+  url: string;
+  title: string | null;
+  depth: number | null;
+}
+
+/**
+ * Result of listing pages for a library version.
+ */
+export interface ListPagesResult {
+  library: string;
+  version: string;
+  total: number;
+  pages: PageListItem[];
+  limit: number;
+  offset: number;
+  hasMore: boolean;
 }

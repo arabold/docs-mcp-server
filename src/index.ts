@@ -1,5 +1,13 @@
-// Enable source maps (Node.js 20+)
-process.setSourceMapsEnabled(true);
+import module from "node:module";
+
+// Source maps for this package's own code. process.setSourceMapsEnabled(true) implies
+// { nodeModules: true }, which parses the source map of every dependency as it loads;
+// module.setSourceMapsSupport, added in Node 22.14, leaves node_modules out by default.
+if (typeof module.setSourceMapsSupport === "function") {
+  module.setSourceMapsSupport(true);
+} else {
+  process.setSourceMapsEnabled(true);
+}
 
 import "dotenv/config";
 import { sanitizeEnvironment } from "./utils/env";
@@ -7,13 +15,8 @@ import { logger } from "./utils/logger";
 
 sanitizeEnvironment();
 
-const [{ runCli }, { ensurePlaywrightBrowsersInstalled }] = await Promise.all([
-  import("./cli/main"),
-  import("./cli/utils"),
-]);
-
-// Ensure Playwright browsers are installed
-ensurePlaywrightBrowsersInstalled();
+// Commands that can launch a browser make sure one is installed themselves.
+const { runCli } = await import("./cli/main");
 
 // Run the CLI
 runCli().catch((error) => {

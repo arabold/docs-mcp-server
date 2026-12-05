@@ -6,13 +6,13 @@
  * sites, anti-scraping measures, and various content management systems.
  * 
  * IMPORTANT: These tests are excluded from the default test run to keep CI fast
- * and stable. Run them manually with: npm test -- html-pipeline-live-e2e.test.ts
+ * and stable. Run them manually with: npm run test:live
  * 
  * Note: 
  * - These tests require internet access and are slower due to network requests
- * - All tests use Playwright mode for full JavaScript support
+ * - Most tests use auto mode, which renders HTML with Playwright for full JavaScript support
  * - Timeouts are set to 60 seconds to accommodate complex sites
- * - For fast, reliable tests suitable for CI/CD, see html-pipeline-basic-e2e.test.ts
+ * - For fast, reliable tests suitable for CI/CD, see fetch-url-tool-e2e.test.ts
  */
 
 import { beforeAll, describe, expect, it } from "vitest";
@@ -33,7 +33,7 @@ describe("HTML Pipeline Website Tests", () => {
 
   describe("Salesforce Documentation", () => {
     it("should extract content from Chatter API documentation", async () => {
-      const url = "https://developer.salesforce.com/docs/atlas.en-us.chatterapi.meta/chatterapi/intro_working_with_chatter_connect.htm";
+      const url = "https://developer.salesforce.com/docs/platform/connect-rest-api/guide/intro_working_with_chatter_connect.html";
       
       const result = await fetchUrlTool.execute({
         url,
@@ -45,8 +45,14 @@ describe("HTML Pipeline Website Tests", () => {
       expect(typeof result).toBe("string");
       expect(result.length).toBeGreaterThan(100);
       
-      // This MUST be present - it's the original requirement
-      expect(result.toLowerCase()).toContain("requests are subject to rate limits");
+      // Proves the JS-rendered body was extracted, not just the page shell.
+      // Matches both known wordings of the sentence: Salesforce changed
+      // "requests are subject to rate limits" to "... to the same rate limits
+      // as other Salesforce APIs". A bare "rate limit" would also match shell,
+      // nav or error text, which would not prove anything.
+      expect(result.toLowerCase()).toMatch(
+        /requests are subject to (the same )?rate limits/,
+      );
       
       // Additional content validations
       expect(result.toLowerCase()).toContain("chatter");
@@ -197,8 +203,12 @@ describe("HTML Pipeline Website Tests", () => {
         followRedirects: true,
       });
 
+      const content = result.toLowerCase();
       // Should contain main content
-      expect(result.toLowerCase()).not.toContain("Object/Function");
+      expect(content).toContain("array.prototype.map");
+      // But not the sidebar's "Inheritance" entry or the breadcrumb trail
+      expect(content).not.toContain("object/function");
+      expect(content).not.toContain("standard built-in objects");
     }, 60000);
   });
 
@@ -208,7 +218,7 @@ describe("HTML Pipeline Website Tests", () => {
     it("should work with Playwright mode", async () => {
       const result = await fetchUrlTool.execute({
         url: testUrl,
-        scrapeMode: ScrapeMode.Auto,
+        scrapeMode: ScrapeMode.Playwright,
         followRedirects: true,
       });
 
@@ -289,8 +299,10 @@ describe("HTML Pipeline Website Tests", () => {
       expect(result.toLowerCase()).toContain("a model is the single, definitive source of information about your data");
     }, 60000);
 
-    it("should extract content from PyPI package pages", async () => {
-      const url = "https://pypi.org/project/requests/";
+    // PyPI answers every page with a Fastly bot challenge that headless
+    // Chromium cannot pass, so the package README comes from pkg.go.dev.
+    it("should extract the README from Go package pages", async () => {
+      const url = "https://pkg.go.dev/github.com/spf13/cobra";
       
       const result = await fetchUrlTool.execute({
         url,
@@ -299,8 +311,8 @@ describe("HTML Pipeline Website Tests", () => {
       });
 
       expect(result).toBeTruthy();
-      // Verify specific PyPI requests content
-      expect(result.toLowerCase()).toContain("requests allows you to send http/1.1 requests extremely easily");
+      // Verify specific cobra README content
+      expect(result.toLowerCase()).toContain("cobra is a library for creating powerful modern cli applications");
     }, 60000);
   });
 });

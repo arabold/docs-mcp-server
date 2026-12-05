@@ -15,6 +15,14 @@ import { findRepositoryRootAbove, GitignoreFilter } from "../utils/gitignore";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 
 /**
+ * Orders two names by Unicode code point, which is the byte order of their
+ * UTF-8 encoding, so the result is the same on every platform and locale.
+ */
+function compareCodePoints(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+/**
  * LocalFileStrategy handles crawling and scraping of local files and folders using file:// URLs.
  *
  * Files are routed to the appropriate pipeline based on their detected MIME type:
@@ -37,10 +45,6 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     this.fileFetcher = new FileFetcher(config.scraper);
     this.pipelines = PipelineFactory.createStandardPipelines(config);
     this.accessPolicy = new ScraperAccessPolicy(config.scraper.security);
-  }
-
-  canHandle(url: string): boolean {
-    return url.startsWith("file://");
   }
 
   async scrape(
@@ -197,7 +201,12 @@ export class LocalFileStrategy extends BaseScraperStrategy {
 
       // Handle physical directory
       if (stats?.isDirectory()) {
-        const contents = await fs.readdir(filePath);
+        // Pages get their row ids in crawl order, which search uses to break
+        // score ties. fs.readdir happens to return names in byte order on
+        // macOS and Linux but in NTFS order (case-insensitive) on Windows, and
+        // Node promises neither, so sort explicitly to crawl the same way on
+        // every platform.
+        const contents = (await fs.readdir(filePath)).sort(compareCodePoints);
         const visibleContents = this.config.scraper.security.fileAccess.includeHidden
           ? contents
           : contents.filter((name) => !name.startsWith("."));
@@ -255,7 +264,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         logger.debug(
           `Found ${links.length} files in ${filePath} (from ${visibleContents.length} entries)`,
         );
-        return { url: item.url, links, status: FetchStatus.SUCCESS };
+        return { url: item.url, links, isContainer: true, status: FetchStatus.SUCCESS };
       }
 
       // Check if the file itself is an archive (Root Archive)
@@ -292,7 +301,12 @@ export class LocalFileStrategy extends BaseScraperStrategy {
               }
             }
             logger.debug(`Found ${links.length} entries in archive ${filePath}`);
-            return { url: item.url, links, status: FetchStatus.SUCCESS };
+            return {
+              url: item.url,
+              links,
+              isContainer: true,
+              status: FetchStatus.SUCCESS,
+            };
           } catch (err) {
             logger.error(`❌ Failed to list archive ${filePath}: ${err}`);
             // Treat as binary file or fail?
@@ -461,7 +475,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       logger.warn(
         `⚠️  Unsupported content type "${rawContent.mimeType}" for file ${displayPath}. Skipping processing.`,
       );
-      return { url: rawContent.source, links: [], status: FetchStatus.SUCCESS };
+      return { url: rawContent.source, links: [], status: FetchStatus.SKIPPED };
     }
 
     for (const err of processed.errors ?? []) {

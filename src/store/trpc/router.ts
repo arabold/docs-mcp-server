@@ -2,17 +2,43 @@
  * tRPC router exposing document data store operations via the worker API.
  * Only procedures actually used externally are included to keep surface minimal.
  */
-import { initTRPC } from "@trpc/server";
+import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { z } from "zod";
+import {
+  InvalidLibraryNameError,
+  LibraryAlreadyExistsError,
+  LibraryBusyError,
+  LibraryNotFoundInStoreError,
+} from "../errors";
 import type {
   DbVersionWithLibrary,
   EmbeddingConfigInfo,
   FindVersionResult,
+  ListPagesOptions,
+  PageContentOptions,
   StoreSearchResult,
   VersionStatus,
 } from "../types";
 import type { IDocumentManagement } from "./interfaces";
+
+/**
+ * Maps a rename failure a caller can act on to its tRPC code, mirroring the
+ * pipeline router's enqueue mapping. Anything else passes through unchanged.
+ */
+function toRenameError(error: unknown): unknown {
+  const code =
+    error instanceof LibraryAlreadyExistsError || error instanceof LibraryBusyError
+      ? "CONFLICT"
+      : error instanceof InvalidLibraryNameError
+        ? "BAD_REQUEST"
+        : error instanceof LibraryNotFoundInStoreError
+          ? "NOT_FOUND"
+          : null;
+  return code && error instanceof Error
+    ? new TRPCError({ code, message: error.message, cause: error })
+    : error;
+}
 
 // Context carries the document management API
 export interface DataTrpcContext {
@@ -24,11 +50,10 @@ const t = initTRPC.context<DataTrpcContext>().create({
 });
 
 // Common schemas
-const nonEmpty = z
-  .string()
-  .min(1)
-  .transform((s) => s.trim());
-const optionalVersion = z
+/** A required name, trimmed. */
+export const nonEmpty = z.string().trim().min(1);
+/** An optional version label, trimmed; empty means unversioned. */
+export const optionalVersion = z
   .string()
   .optional()
   .nullable()
@@ -70,6 +95,9 @@ export function createDataRouter(trpc: unknown) {
         },
       ),
 
+    // Searches the given version bucket as is, with "" meaning unversioned.
+    // Remote clients send it versions that are already resolved, so CLI
+    // `--exact-match` keeps working; the web UI uses `searchDocs` instead.
     search: tt.procedure
       .input(
         z.object({
@@ -103,33 +131,109 @@ export function createDataRouter(trpc: unknown) {
         },
       ),
 
-    removeVersion: tt.procedure
-      .input(z.object({ library: nonEmpty, version: optionalVersion }))
-      .mutation(
+    getPageContent: tt.procedure
+      .input(
+        z.object({
+          library: nonEmpty,
+          version: optionalVersion,
+          pathOrUrl: nonEmpty,
+          options: z
+            .object({
+              startChunk: z.number().int().nonnegative().optional(),
+              maxChars: z.number().positive().optional(),
+            })
+            .optional(),
+        }),
+      )
+      .query(
         async ({
           ctx,
           input,
         }: {
           ctx: DataTrpcContext;
-          input: { library: string; version: string | null | undefined };
+          input: {
+            library: string;
+            version: string | null | undefined;
+            pathOrUrl: string;
+            options?: PageContentOptions;
+          };
         }) => {
-          await ctx.docService.removeVersion(input.library, input.version ?? null);
-          return { ok: true } as const;
+          return await ctx.docService.getPageContent(
+            input.library,
+            input.version ?? null,
+            input.pathOrUrl,
+            input.options,
+          );
         },
       ),
 
-    removeAllDocuments: tt.procedure
-      .input(z.object({ library: nonEmpty, version: optionalVersion }))
+    listPages: tt.procedure
+      .input(
+        z.object({
+          library: nonEmpty,
+          version: optionalVersion,
+          options: z
+            .object({
+              contains: z.string().optional(),
+              limit: z.number().int().positive().max(200).optional(),
+              offset: z.number().int().nonnegative().optional(),
+            })
+            .optional(),
+        }),
+      )
+      .query(
+        async ({
+          ctx,
+          input,
+        }: {
+          ctx: DataTrpcContext;
+          input: {
+            library: string;
+            version: string | null | undefined;
+            options?: ListPagesOptions;
+          };
+        }) => {
+          return await ctx.docService.listPages(
+            input.library,
+            input.version ?? null,
+            input.options,
+          );
+        },
+      ),
+
+    compact: tt.procedure
+      .input(
+        z
+          .object({ force: z.boolean().optional(), vacuum: z.boolean().optional() })
+          .optional(),
+      )
       .mutation(
         async ({
           ctx,
           input,
         }: {
           ctx: DataTrpcContext;
-          input: { library: string; version: string | null | undefined };
+          input: { force?: boolean; vacuum?: boolean } | undefined;
         }) => {
-          await ctx.docService.removeAllDocuments(input.library, input.version ?? null);
-          return { ok: true } as const;
+          return await ctx.docService.compact(input);
+        },
+      ),
+
+    renameLibrary: tt.procedure
+      .input(z.object({ library: nonEmpty, newName: nonEmpty }))
+      .mutation(
+        async ({
+          ctx,
+          input,
+        }: {
+          ctx: DataTrpcContext;
+          input: { library: string; newName: string };
+        }) => {
+          try {
+            return await ctx.docService.renameLibrary(input.library, input.newName);
+          } catch (error) {
+            throw toRenameError(error);
+          }
         },
       ),
 

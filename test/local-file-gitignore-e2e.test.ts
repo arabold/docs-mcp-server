@@ -4,7 +4,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalFileStrategy } from "../src/scraper/strategies/LocalFileStrategy";
-import type { ScraperOptions, ScraperProgressEvent } from "../src/scraper/types";
+import {
+  PageOutcome,
+  type ScraperOptions,
+  type ScraperProgressEvent,
+} from "../src/scraper/types";
 import type { ProgressCallback } from "../src/types";
 import { loadConfig } from "../src/utils/config";
 import { logger } from "../src/utils/logger";
@@ -30,6 +34,13 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
     const filePath = path.join(rootDirectory, relativePath);
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, content);
+  }
+
+  /** URLs of the items that produced a document; directories and skipped files report other outcomes. */
+  function storedUrls(events: ScraperProgressEvent[]): string[] {
+    return events
+      .filter((event) => event.outcome === PageOutcome.Stored)
+      .map((event) => event.currentUrl);
   }
 
   async function scrape(
@@ -96,7 +107,7 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
     await write(path.join("nested", "reincluded", "keep.md"), "# Keep\n");
 
     const events = await scrape({ respectGitignore: true });
-    const processedUrls = new Set(events.map((event) => event.currentUrl));
+    const processedUrls = new Set(storedUrls(events));
 
     expect(processedUrls).toEqual(
       new Set([
@@ -266,7 +277,7 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
 
     const events = await scrape({ respectGitignore: true }, { includeHidden: true });
 
-    expect(events.map((event) => event.currentUrl)).toEqual([
+    expect(storedUrls(events)).toEqual([
       pathToFileURL(path.join(rootDirectory, "keep.md")).href,
     ]);
   });

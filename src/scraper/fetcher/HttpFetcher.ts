@@ -5,14 +5,17 @@ import { ScraperAccessPolicy } from "../../utils/accessPolicy";
 import type { AppConfig } from "../../utils/config";
 import {
   ChallengeError,
+  HttpStatusError,
   RedirectError,
   ScraperError,
   TlsCertificateError,
 } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
+import { detectChallengePage } from "./challenge";
 import { FingerprintGenerator } from "./FingerprintGenerator";
-import { withMarkdownPreferredAccept } from "./headers";
+import { HostBackoff, parseRetryAfter } from "./HostBackoff";
+import { withoutConnectionHeaders } from "./headers";
 import {
   type ContentFetcher,
   type FetchOptions,
@@ -28,10 +31,22 @@ import {
 const MAX_REDIRECTS = 5;
 
 /**
+ * How much longer than other retries a throttled request waits when the server
+ * names no delay. A retry after the usual second would most likely be
+ * throttled again.
+ */
+const THROTTLE_DELAY_FACTOR = 5;
+
+/**
  * Fetches content from remote sources using HTTP/HTTPS.
+ *
+ * A 429, or a 503 with `Retry-After`, pauses every request this fetcher sends
+ * to that host (see {@link HostBackoff}).
  */
 export class HttpFetcher implements ContentFetcher {
   private readonly maxRetriesDefault: number;
+  /** Applied when the caller names no timeout; axios itself has no default. */
+  private readonly timeoutDefaultMs: number;
   private readonly baseDelayDefaultMs: number;
   private readonly retryableStatusCodes = [
     408, // Request Timeout
@@ -66,12 +81,20 @@ export class HttpFetcher implements ContentFetcher {
 
   private fingerprintGenerator: FingerprintGenerator;
   private readonly accessPolicy: ScraperAccessPolicy;
+  private readonly hostBackoff: HostBackoff;
 
-  constructor(scraperConfig: AppConfig["scraper"]) {
+  /**
+   * @param scraperConfig - Scraper settings, including the retry defaults.
+   * @param hostBackoff - The per-host pause; pass one to share it with other
+   * fetchers of the same crawl.
+   */
+  constructor(scraperConfig: AppConfig["scraper"], hostBackoff = new HostBackoff()) {
     this.maxRetriesDefault = scraperConfig.fetcher.maxRetries;
     this.baseDelayDefaultMs = scraperConfig.fetcher.baseDelayMs;
+    this.timeoutDefaultMs = scraperConfig.fetcher.timeoutMs;
     this.fingerprintGenerator = new FingerprintGenerator();
     this.accessPolicy = new ScraperAccessPolicy(scraperConfig.security);
+    this.hostBackoff = hostBackoff;
   }
 
   canFetch(source: string): boolean {
@@ -113,19 +136,26 @@ export class HttpFetcher implements ContentFetcher {
     await this.accessPolicy.assertNetworkUrlAllowed(source);
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      // Outside the try so a throttle is recorded against the host of the hop
+      // that answered, which a redirect may have changed.
+      let currentUrl = source;
       try {
-        let currentUrl = source;
         let redirectCount = 0;
 
         while (true) {
-          const fingerprint = this.fingerprintGenerator.generateHeaders();
-          const headers = withMarkdownPreferredAccept(
-            {
-              ...fingerprint,
-              ...options?.headers, // User-provided headers override generated ones
-            },
-            options?.headers,
+          // Node's HTTP client manages the connection, so the fingerprint's
+          // connection-level headers are left out.
+          const fingerprint = withoutConnectionHeaders(
+            this.fingerprintGenerator.generateHeaders(),
           );
+          // The fingerprint's Accept asks for HTML first. Markdown that a server
+          // converts on request leaves out the site's navigation, and with it
+          // the links a crawl follows; Markdown the site publishes is fetched
+          // by its own URL instead (llms.txt entries, `.md` links).
+          const headers: Record<string, string> = {
+            ...fingerprint,
+            ...options?.headers, // User-provided headers override generated ones
+          };
 
           // Add If-None-Match header for conditional requests if ETag is provided
           if (options?.etag) {
@@ -136,14 +166,19 @@ export class HttpFetcher implements ContentFetcher {
           }
 
           const config: AxiosRequestConfig = {
-            responseType: "arraybuffer",
+            // Streamed so the Content-Type can be inspected before any body bytes
+            // are consumed, letting unprocessable responses be abandoned early.
+            responseType: "stream",
             headers: {
               ...headers,
               // Override Accept-Encoding to exclude zstd which Axios doesn't handle automatically
               // This prevents servers from sending zstd-compressed content that would appear as binary garbage
               "Accept-Encoding": "gzip, deflate, br",
             },
-            timeout: options?.timeout,
+            // Defaulted rather than passed through as undefined: axios treats
+            // that as "wait forever", so a server that accepts the connection
+            // and then stalls held the worker until the process died.
+            timeout: options?.timeout ?? this.timeoutDefaultMs,
             signal: options?.signal, // Pass signal to axios
             // Redirects are handled manually so every target can be revalidated before connect.
             maxRedirects: 0,
@@ -158,104 +193,140 @@ export class HttpFetcher implements ContentFetcher {
             config.httpsAgent = new https.Agent({ rejectUnauthorized: false });
           }
 
+          // A throttled retry waits here too, together with every other
+          // request to the host.
+          await this.hostBackoff.wait(currentUrl, options?.signal);
+          const sentAt = Date.now();
           const response = await axios.get(currentUrl, config);
+          this.hostBackoff.recover(currentUrl, sentAt);
 
-          // 304 Not Modified is a conditional response, not a redirect. Handle
-          // it before the 30x redirect branch so the missing Location header
-          // does not trip the redirect check.
-          if (response.status === 304) {
-            logger.debug(`HTTP 304 Not Modified for ${currentUrl}`);
+          // Under `responseType: "stream"` a body that is never read pins its
+          // socket: Node will not return a partially-consumed response to the
+          // keep-alive pool. Only the success path consumes the stream, so every
+          // other exit — 304, redirect, access-policy rejection, the content-type
+          // gate — tears it down here rather than at each call site.
+          let bodyConsumed = false;
+          try {
+            // 304 Not Modified is a conditional response, not a redirect. Handle
+            // it before the 30x redirect branch so the missing Location header
+            // does not trip the redirect check.
+            if (response.status === 304) {
+              logger.debug(`HTTP 304 Not Modified for ${currentUrl}`);
+              return {
+                content: Buffer.from(""),
+                mimeType: "text/plain",
+                source: currentUrl,
+                status: FetchStatus.NOT_MODIFIED,
+              } satisfies RawContent;
+            }
+
+            if (response.status >= 300 && response.status < 400) {
+              const location = response.headers.location;
+              if (!location) {
+                throw new ScraperError(
+                  `Redirect response for ${currentUrl} did not include a location header`,
+                  false,
+                );
+              }
+
+              if (!followRedirects) {
+                throw new RedirectError(currentUrl, location, response.status);
+              }
+
+              if (redirectCount >= MAX_REDIRECTS) {
+                throw new ScraperError(
+                  `Too many redirects while fetching ${source}`,
+                  false,
+                );
+              }
+
+              const redirectUrl = new URL(location, currentUrl).href;
+              await this.accessPolicy.assertNetworkUrlAllowed(redirectUrl);
+
+              currentUrl = redirectUrl;
+              redirectCount += 1;
+              continue;
+            }
+
+            const contentTypeHeader = response.headers["content-type"];
+            const { mimeType, charset } = MimeTypeUtils.parseContentType(
+              typeof contentTypeHeader === "string" ? contentTypeHeader : undefined,
+            );
+            const rawContentEncoding = response.headers["content-encoding"];
+            const contentEncoding =
+              typeof rawContentEncoding === "string" ? rawContentEncoding : undefined;
+
+            // Determine the final effective URL after redirects (if any)
+            const finalUrl =
+              // Node follow-redirects style
+              response.request?.res?.responseUrl ||
+              // Some adapters may expose directly
+              response.request?.responseUrl ||
+              // Fallback to axios recorded config URL
+              response.config?.url ||
+              currentUrl;
+
+            await this.accessPolicy.assertNetworkUrlAllowed(finalUrl);
+
+            // Content-type gate. Runs after redirect resolution and the access-policy
+            // check for the final URL, and before the body is read, so a response no
+            // pipeline can process costs headers rather than megabytes.
+            if (options?.acceptsMimeType && !options.acceptsMimeType(mimeType)) {
+              logger.debug(`Skipping ${finalUrl}: ${mimeType} is not processable`);
+              return {
+                content: Buffer.from(""),
+                mimeType,
+                charset,
+                source: finalUrl,
+                status: FetchStatus.SKIPPED,
+              } satisfies RawContent;
+            }
+
+            // Extract ETag header for caching
+            const etag = response.headers.etag || response.headers.ETag;
+            if (etag) {
+              logger.debug(`Received ETag for ${finalUrl}: ${etag}`);
+            }
+
+            // Extract Last-Modified header for caching
+            const lastModified = response.headers["last-modified"];
+            const lastModifiedISO = lastModified
+              ? new Date(lastModified).toISOString()
+              : undefined;
+
+            const content = await readStreamToBuffer(response.data, options?.signal);
+            bodyConsumed = true;
+
+            // Some challenges answer with 200 rather than 403, so the status
+            // check in the catch block below never sees them. Their page is
+            // not the document and must not be returned as one.
+            const challengeType = MimeTypeUtils.isHtml(mimeType)
+              ? detectChallengePage(content)
+              : null;
+            if (challengeType) {
+              throw new ChallengeError(
+                source,
+                response.status,
+                challengeType,
+                currentUrl,
+              );
+            }
+
             return {
-              content: Buffer.from(""),
-              mimeType: "text/plain",
-              source: currentUrl,
-              status: FetchStatus.NOT_MODIFIED,
+              content,
+              mimeType,
+              charset,
+              encoding: contentEncoding,
+              source: finalUrl,
+              etag,
+              lastModified: lastModifiedISO,
+              status: FetchStatus.SUCCESS,
             } satisfies RawContent;
-          }
-
-          if (response.status >= 300 && response.status < 400) {
-            const location = response.headers.location;
-            if (!location) {
-              throw new ScraperError(
-                `Redirect response for ${currentUrl} did not include a location header`,
-                false,
-              );
+          } finally {
+            if (!bodyConsumed) {
+              destroyStream(response.data);
             }
-
-            if (!followRedirects) {
-              throw new RedirectError(currentUrl, location, response.status);
-            }
-
-            if (redirectCount >= MAX_REDIRECTS) {
-              throw new ScraperError(
-                `Too many redirects while fetching ${source}`,
-                false,
-              );
-            }
-
-            const redirectUrl = new URL(location, currentUrl).href;
-            await this.accessPolicy.assertNetworkUrlAllowed(redirectUrl);
-
-            currentUrl = redirectUrl;
-            redirectCount += 1;
-            continue;
           }
-
-          const contentTypeHeader = response.headers["content-type"];
-          const { mimeType, charset } = MimeTypeUtils.parseContentType(
-            typeof contentTypeHeader === "string" ? contentTypeHeader : undefined,
-          );
-          const rawContentEncoding = response.headers["content-encoding"];
-          const contentEncoding =
-            typeof rawContentEncoding === "string" ? rawContentEncoding : undefined;
-
-          // Convert ArrayBuffer to Buffer properly
-          let content: Buffer;
-          if (response.data instanceof ArrayBuffer) {
-            content = Buffer.from(response.data);
-          } else if (Buffer.isBuffer(response.data)) {
-            content = response.data;
-          } else if (typeof response.data === "string") {
-            content = Buffer.from(response.data, "utf-8");
-          } else {
-            // Fallback for other data types
-            content = Buffer.from(response.data);
-          }
-
-          // Determine the final effective URL after redirects (if any)
-          const finalUrl =
-            // Node follow-redirects style
-            response.request?.res?.responseUrl ||
-            // Some adapters may expose directly
-            response.request?.responseUrl ||
-            // Fallback to axios recorded config URL
-            response.config?.url ||
-            currentUrl;
-
-          await this.accessPolicy.assertNetworkUrlAllowed(finalUrl);
-
-          // Extract ETag header for caching
-          const etag = response.headers.etag || response.headers.ETag;
-          if (etag) {
-            logger.debug(`Received ETag for ${finalUrl}: ${etag}`);
-          }
-
-          // Extract Last-Modified header for caching
-          const lastModified = response.headers["last-modified"];
-          const lastModifiedISO = lastModified
-            ? new Date(lastModified).toISOString()
-            : undefined;
-
-          return {
-            content,
-            mimeType,
-            charset,
-            encoding: contentEncoding,
-            source: finalUrl,
-            etag,
-            lastModified: lastModifiedISO,
-            status: FetchStatus.SUCCESS,
-          } satisfies RawContent;
         }
       } catch (error: unknown) {
         if (error instanceof RedirectError || error instanceof ChallengeError) {
@@ -296,39 +367,62 @@ export class HttpFetcher implements ContentFetcher {
           }
         }
 
-        // Detect Cloudflare challenges
-        if (status === 403) {
+        // The server asked the scraper to slow down. The pause covers the whole
+        // host, and is recorded before the challenge check below so the browser
+        // fallback waits it out as well.
+        const retryAfterMs = parseRetryAfter(
+          axiosError.response?.headers?.["retry-after"],
+        );
+        const throttleDelayMs =
+          status === 429 || (status === 503 && retryAfterMs !== undefined)
+            ? this.hostBackoff.throttle(
+                currentUrl,
+                baseDelay * THROTTLE_DELAY_FACTOR,
+                retryAfterMs,
+              )
+            : undefined;
+
+        // Detect Cloudflare challenges. Cloudflare also serves its challenge
+        // with 429 once a client is rate limited; retrying that only extends
+        // the block, so it goes to the browser at once like a 403 challenge.
+        if (status === 403 || status === 429) {
           const cfMitigated = axiosError.response?.headers?.["cf-mitigated"];
           const server = axiosError.response?.headers?.server;
           let responseBody = "";
 
-          // Safely convert response data to string
+          // Read the error body so the content-based challenge markers below can
+          // still be matched. Under `responseType: "stream"` this is a Readable,
+          // so it has to be drained rather than cast.
           if (axiosError.response?.data) {
             try {
-              if (typeof axiosError.response.data === "string") {
-                responseBody = axiosError.response.data;
-              } else if (Buffer.isBuffer(axiosError.response.data)) {
-                responseBody = axiosError.response.data.toString("utf-8");
-              } else if (axiosError.response.data instanceof ArrayBuffer) {
-                responseBody = Buffer.from(axiosError.response.data).toString("utf-8");
-              }
+              responseBody = (
+                await readStreamToBuffer(axiosError.response.data)
+              ).toString("utf-8");
             } catch {
               // Ignore conversion errors
             }
           }
 
-          // Check for various Cloudflare challenge indicators
+          // Check for various Cloudflare challenge indicators. A 429 from
+          // Cloudflare is not a challenge on the server header alone: that is
+          // also how a plain rate limit on a Cloudflare-fronted site looks.
           const isCloudflareChallenge =
             cfMitigated === "challenge" ||
-            server === "cloudflare" ||
+            (status === 403 && server === "cloudflare") ||
             responseBody.includes("Enable JavaScript and cookies to continue") ||
             responseBody.includes("Just a moment...") ||
             responseBody.includes("cf_chl_opt");
 
           if (isCloudflareChallenge) {
-            throw new ChallengeError(source, status, "cloudflare");
+            throw new ChallengeError(source, status, "cloudflare", currentUrl);
           }
         }
+
+        // Axios rejects 4xx/5xx before the success path's try/finally is entered,
+        // so the error body is a Readable nothing has consumed. Left open it pins
+        // the socket, which matters most on the retry path: a new connection is
+        // opened while the failed one is still held.
+        destroyStream(axiosError.response?.data);
 
         if (this.isTlsCertificateError(code)) {
           throw new TlsCertificateError(source, code, errorCause);
@@ -339,24 +433,27 @@ export class HttpFetcher implements ContentFetcher {
           (status === undefined || this.retryableStatusCodes.includes(status)) &&
           !this.nonRetryableErrorCodes.includes(code ?? "")
         ) {
-          const delay = baseDelay * 2 ** attempt;
+          const delay = throttleDelayMs ?? baseDelay * 2 ** attempt;
           logger.warn(
             `⚠️  Attempt ${attempt + 1}/${
               maxRetries + 1
             } failed for ${source} (Status: ${status}, Code: ${code}). Retrying in ${delay}ms...`,
           );
-          await this.delay(delay);
+          // A throttled request waits out the host's pause at the top of the
+          // next attempt instead.
+          if (throttleDelayMs === undefined) {
+            await this.delay(delay);
+          }
           continue;
         }
 
         // Not a 5xx error or max retries reached
-        throw new ScraperError(
-          `Failed to fetch ${source} after ${
-            attempt + 1
-          } attempts: ${axiosError.message ?? "Unknown error"}`,
-          true,
-          errorCause,
-        );
+        const failureMessage = `Failed to fetch ${source} after ${
+          attempt + 1
+        } attempts: ${axiosError.message ?? "Unknown error"}`;
+        throw status === undefined
+          ? new ScraperError(failureMessage, true, errorCause)
+          : new HttpStatusError(failureMessage, true, status, errorCause, currentUrl);
       }
     }
     throw new ScraperError(
@@ -364,4 +461,54 @@ export class HttpFetcher implements ContentFetcher {
       true,
     );
   }
+}
+
+/**
+ * Abandons a streamed response body without reading it.
+ *
+ * Used when the content-type gate rejects a response: the socket is torn down so
+ * the remaining bytes are never transferred.
+ *
+ * @param stream The response body, which may be any shape axios returned.
+ */
+function destroyStream(stream: unknown): void {
+  const candidate = stream as { destroy?: () => void } | null | undefined;
+  if (candidate && typeof candidate.destroy === "function") {
+    candidate.destroy();
+  }
+}
+
+/**
+ * Collects a streamed response body into a single Buffer.
+ *
+ * Axios yields a Node Readable under `responseType: "stream"`, already decompressed
+ * when `decompress` is enabled. A body that is absent or not async-iterable — which
+ * some error responses carry — reads as empty rather than throwing.
+ *
+ * @param stream The response body to read.
+ * @param signal Optional abort signal; aborting destroys the stream.
+ * @returns The complete body as a Buffer.
+ */
+async function readStreamToBuffer(
+  stream: unknown,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (
+    !stream ||
+    typeof (stream as AsyncIterable<unknown>)[Symbol.asyncIterator] !== "function"
+  ) {
+    return Buffer.from("");
+  }
+
+  const chunks: Buffer[] = [];
+  const onAbort = () => destroyStream(stream);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for await (const chunk of stream as AsyncIterable<Buffer | string>) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+  return Buffer.concat(chunks);
 }

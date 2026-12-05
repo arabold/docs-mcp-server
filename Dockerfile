@@ -38,6 +38,15 @@ COPY . .
 # Build application
 RUN npm run build
 
+# Drop all dev dependencies (release tooling, test runners, linters and
+# everything only they pull in) so the production stage below copies a
+# production-only tree instead of the entire development install.
+RUN npm prune --omit=dev
+
+# `npm prune` reifies the tree and can restore the musl variants removed
+# above, so the musl prune runs once more, now on the pruned tree.
+RUN find node_modules -maxdepth 3 -type d -name '*-linux-*-musl' -prune -exec rm -rf {} +
+
 # Production stage
 FROM base AS production
 
@@ -63,6 +72,10 @@ COPY --from=builder /app/dist ./dist
 # Set data directory for the container
 ENV DOCS_MCP_STORE_PATH=/data
 ENV XDG_CONFIG_HOME=/config
+# SQLite writes its temporary files, such as the copy VACUUM makes of the whole
+# store, next to the store on the volume instead of the container's /tmp,
+# which may be too small. It unlinks them as soon as it opens them.
+ENV SQLITE_TMPDIR=/data
 
 # Create the writable runtime directories and hand ownership to the
 # unprivileged `node` user that ships with the base image (uid 1000).
@@ -79,6 +92,7 @@ VOLUME /config
 EXPOSE 6280
 ENV PORT=6280
 ENV HOST=0.0.0.0
+ENV DOCS_MCP_PROTOCOL=http
 
 # Drop privileges before running the app. Named Docker volumes inherit
 # this ownership automatically; if you bind-mount a host directory onto

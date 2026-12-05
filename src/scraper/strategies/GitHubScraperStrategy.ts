@@ -1,6 +1,6 @@
 import type { ProgressCallback } from "../../types";
 import type { AppConfig } from "../../utils/config";
-import { ScraperError } from "../../utils/errors";
+import { ChallengeError, HttpStatusError, ScraperError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { HttpFetcher } from "../fetcher";
@@ -266,46 +266,6 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     this.repoProcessor = new GitHubRepoProcessor(config);
   }
 
-  canHandle(url: string): boolean {
-    // Handle legacy github-file:// protocol URLs (no longer supported)
-    // These will be processed and marked as NOT_FOUND to trigger cleanup
-    if (url.startsWith("github-file://")) {
-      return true;
-    }
-
-    try {
-      const parsedUrl = new URL(url);
-      const { hostname, pathname } = parsedUrl;
-
-      // Handle GitHub repository URLs
-      if (!["github.com", "www.github.com"].includes(hostname)) {
-        return false;
-      }
-
-      // Handle base repository URLs (owner/repo)
-      const baseMatch = pathname.match(/^\/([^/]+)\/([^/]+)\/?$/);
-      if (baseMatch) {
-        return true;
-      }
-
-      // Handle tree URLs (owner/repo/tree/branch/...)
-      const treeMatch = pathname.match(/^\/([^/]+)\/([^/]+)\/tree\//);
-      if (treeMatch) {
-        return true;
-      }
-
-      // Handle blob URLs (owner/repo/blob/branch/...)
-      const blobMatch = pathname.match(/^\/([^/]+)\/([^/]+)\/blob\//);
-      if (blobMatch) {
-        return true;
-      }
-
-      return false;
-    } catch {
-      return false;
-    }
-  }
-
   /**
    * Parses a GitHub URL to extract repository information.
    */
@@ -386,23 +346,7 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       try {
         repoContent = await this.httpFetcher.fetch(repoUrl, { signal, headers });
       } catch (error) {
-        // Convert HTTP auth errors to user-friendly messages
-        if (error instanceof ScraperError) {
-          if (error.message.includes("401")) {
-            throw new ScraperError(
-              `GitHub authentication failed for "${owner}/${repo}". Your token is invalid or expired. Please check your GITHUB_TOKEN or GH_TOKEN environment variable.`,
-              false,
-              error,
-            );
-          }
-          if (error.message.includes("403")) {
-            throw new ScraperError(
-              `GitHub access denied for "${owner}/${repo}". Your token may lack the required permissions, or you may be rate-limited. Please check your GITHUB_TOKEN or GH_TOKEN.`,
-              false,
-              error,
-            );
-          }
-        }
+        this.rethrowAsGitHubAuthError(error, owner, repo);
         throw error;
       }
 
@@ -448,23 +392,7 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     try {
       rawContent = await this.httpFetcher.fetch(treeUrl, { signal, headers });
     } catch (error) {
-      // Convert HTTP auth errors to user-friendly messages
-      if (error instanceof ScraperError) {
-        if (error.message.includes("401")) {
-          throw new ScraperError(
-            `GitHub authentication failed for "${owner}/${repo}". Your token is invalid or expired. Please check your GITHUB_TOKEN or GH_TOKEN environment variable.`,
-            false,
-            error,
-          );
-        }
-        if (error.message.includes("403")) {
-          throw new ScraperError(
-            `GitHub access denied for "${owner}/${repo}". Your token may lack the required permissions, or you may be rate-limited. Please check your GITHUB_TOKEN or GH_TOKEN.`,
-            false,
-            error,
-          );
-        }
-      }
+      this.rethrowAsGitHubAuthError(error, owner, repo);
       throw error;
     }
 
@@ -574,6 +502,60 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     return normalizedPath.startsWith(`${trimmedSubPath}/`);
   }
 
+  /**
+   * Replaces a GitHub API auth failure with a message naming the likely cause.
+   *
+   * Keyed off the response status rather than the message text, which embeds
+   * the API url — a repo named e.g. "error-403" would otherwise make every
+   * failure for it read as access denied.
+   *
+   * GitHub answers a rate limit with 403 rather than 429, so 403 deliberately
+   * covers both permissions and rate limiting here.
+   *
+   * @param error The error the fetch threw.
+   * @param owner Repository owner, for the message.
+   * @param repo Repository name, for the message.
+   * @throws A {@link ScraperError} when the status identifies an auth failure.
+   */
+  private rethrowAsGitHubAuthError(error: unknown, owner: string, repo: string): void {
+    // HttpFetcher raises ChallengeError rather than HttpStatusError for a 403
+    // carrying Cloudflare challenge markers, and it carries a status too.
+    if (!(error instanceof HttpStatusError || error instanceof ChallengeError)) {
+      return;
+    }
+    const { statusCode } = error;
+    if (statusCode === 401) {
+      throw new ScraperError(
+        `GitHub authentication failed for "${owner}/${repo}". Your token is invalid or expired. Please check your GITHUB_TOKEN or GH_TOKEN environment variable.`,
+        false,
+        error,
+      );
+    }
+    if (statusCode === 403) {
+      throw new ScraperError(
+        `GitHub access denied for "${owner}/${repo}". Your token may lack the required permissions, or you may be rate-limited. Please check your GITHUB_TOKEN or GH_TOKEN.`,
+        false,
+        error,
+      );
+    }
+  }
+
+  /**
+   * Measures scope from the repository root rather than the URL the scrape
+   * started from.
+   *
+   * A `/tree/<branch>` URL names a branch, but the files discovered under it
+   * live at `/blob/<branch>/...` and the wiki at `/wiki`, so measured from the
+   * tree URL the default `subpages` scope rejects every one of them.
+   *
+   * @param options Scraper options naming the GitHub URL the scrape started from.
+   * @returns The repository root URL.
+   */
+  protected override getScopeBaseUrl(options: ScraperOptions): URL {
+    const { owner, repo } = this.parseGitHubUrl(options.url);
+    return new URL(`/${owner}/${repo}`, options.url);
+  }
+
   async processItem(
     item: QueueItem,
     options: ScraperOptions,
@@ -605,38 +587,32 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     }
 
     // For the main repository URL (depth 0), perform discovery
-    // This includes blob URLs at depth 0, which should return themselves as discovered links
     if (item.depth === 0) {
       const repoInfo = this.parseGitHubUrl(options.url);
       const { owner, repo } = repoInfo;
+
+      // A single file (blob) URL is scoped strictly to that file, so the root
+      // item is the file itself. Returning its URL as a link instead would
+      // index nothing: the crawl has already marked the root URL as visited.
+      if (repoInfo.isBlob && repoInfo.filePath) {
+        logger.debug(
+          `Single file URL detected: ${owner}/${repo}/${repoInfo.filePath} - indexing file only`,
+        );
+        return await this.repoProcessor.process(item, options, headers, signal);
+      }
 
       logger.debug(`Discovering GitHub repository ${owner}/${repo}`);
 
       const discoveredLinks: string[] = [];
 
-      // Handle single file (blob) URLs - strict scoping: index ONLY the file
-      if ("isBlob" in repoInfo && repoInfo.isBlob && repoInfo.filePath) {
-        const { branch = "main", filePath } = repoInfo;
-        logger.debug(
-          `Single file URL detected: ${owner}/${repo}/${filePath} - indexing file only`,
-        );
-
-        // Generate HTTPS blob URL for storage
-        discoveredLinks.push(
-          `https://github.com/${owner}/${repo}/blob/${branch}/${filePath}`,
-        );
-
-        return {
-          url: item.url,
-          links: discoveredLinks,
-          status: FetchStatus.SUCCESS,
-        };
+      // The wiki belongs to the repository, not to a branch, so it is built
+      // from the repository root: appended to a tree URL it would name
+      // nothing. A scrape narrowed to a directory leaves the wiki out.
+      if (!repoInfo.subPath) {
+        const wikiUrl = new URL(`/${owner}/${repo}/wiki`, options.url).href;
+        discoveredLinks.push(wikiUrl);
+        logger.debug(`Discovered wiki URL: ${wikiUrl}`);
       }
-
-      // Discover wiki URL for full repo scrapes (will be processed by GitHubWikiScraperStrategy)
-      const wikiUrl = `${options.url.replace(/\/$/, "")}/wiki`;
-      discoveredLinks.push(wikiUrl);
-      logger.debug(`Discovered wiki URL: ${wikiUrl}`);
 
       // 3. Discover all files in the repository
       const { tree, resolvedBranch } = await this.fetchRepositoryTree(
@@ -663,10 +639,16 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       discoveredLinks.push(...fileUrls);
 
       logger.debug(
-        `Discovery complete: ${fileUrls.length} repo file(s) + 1 wiki URL = ${discoveredLinks.length} total URLs`,
+        `Discovery complete: ${fileUrls.length} repo file(s), ${discoveredLinks.length} total URLs`,
       );
 
-      return { url: item.url, links: discoveredLinks, status: FetchStatus.SUCCESS };
+      // The repository or tree URL only lists what to index; it is not a page.
+      return {
+        url: item.url,
+        links: discoveredLinks,
+        isContainer: true,
+        status: FetchStatus.SUCCESS,
+      };
     }
 
     // Handle HTTPS blob URLs at depth > 0 (from database during refresh or discovered files)
@@ -683,9 +665,11 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       return { url: item.url, links: [], status: FetchStatus.SUCCESS };
     }
 
-    // For any other URLs at non-zero depth, return empty (shouldn't happen in practice)
-    logger.debug(`No further processing for URL at depth ${item.depth}: ${item.url}`);
-    return { url: item.url, links: [], status: FetchStatus.SUCCESS };
+    // Neither a file nor a wiki page, so nothing this strategy indexes. Older
+    // versions stored such URLs, such as a wiki URL appended to a tree URL, and
+    // reporting them as gone lets a refresh remove them.
+    logger.debug(`Not a GitHub file or wiki page at depth ${item.depth}: ${item.url}`);
+    return { url: item.url, links: [], status: FetchStatus.NOT_FOUND };
   }
 
   async scrape(

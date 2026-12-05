@@ -8,14 +8,17 @@
  * component — Libraries list, Library detail, a failed job's "Edit & retry",
  * etc. — to open it without any local drawer-open state at the call site.
  *
- * - `{ mode: "add" }` — blank form; submitting calls `enqueueScrapeJob` and
- *   shows "Start indexing".
+ * - `{ mode: "add" }` — blank form ("Add library"); submitting calls
+ *   `enqueueScrapeJob` with `onExisting: "reject-library"` and shows "Start
+ *   indexing". With a `library`, it is "Add version" and uses the server's
+ *   default, rejecting an existing version. An existing library or version is
+ *   flagged inline before submit; the server stays authoritative.
  * - `{ mode: "edit", library, version }` — prefills every field from the
  *   version's stored scraper options (via `getScraperOptions`), shows the
  *   destructive amber "this rebuilds from scratch" warning, and submitting
- *   shows "Save & re-index" (still `enqueueScrapeJob` — a full clean
- *   rebuild, as the warning says; incremental refresh is a separate action
- *   pages trigger directly with `useEnqueueRefreshJob`).
+ *   shows "Save & re-index" (still `enqueueScrapeJob`, with `onExisting:
+ *   "replace"` — a full clean rebuild, as the warning says; incremental refresh
+ *   is a separate action pages trigger directly with `useEnqueueRefreshJob`).
  *
  * @example
  * const drawer = useDocumentationDrawer();
@@ -34,12 +37,20 @@ import {
   useMemo,
   useState,
 } from "react";
+import { Link } from "react-router-dom";
 import { ScrapeMode } from "../../../scraper/types";
 import type { AppRouter } from "../../../services/appRouter";
+import {
+  describeLibraryNameProblem,
+  type ExistingTargetPolicy,
+  libraryNamesMatch,
+  normalizeVersionLabel,
+} from "../../../store/types";
 import {
   useEnqueueScrapeJob,
   useGetScraperOptions,
   useListLibraries,
+  useSystemHealth,
 } from "../api/hooks";
 import { trpc } from "../api/trpc";
 import { isLocalFileUrl } from "../utils/format";
@@ -79,15 +90,28 @@ interface HeaderRow {
   value: string;
 }
 
+let headerRowSeq = 0;
+
+// A counter, not crypto.randomUUID(): that API exists only in secure contexts,
+// so it throws when the portal is reached over plain HTTP on a LAN address.
+function nextHeaderRowId(): string {
+  headerRowSeq += 1;
+  return `header-${headerRowSeq}`;
+}
+
 function findVersion(
   libraries: LibrarySummaryLike[] | undefined,
   library: string | undefined,
   version: string | undefined,
 ) {
   if (!libraries || !library) return undefined;
-  const lib = libraries.find((l) => l.library.toLowerCase() === library.toLowerCase());
-  const target = (version ?? "").toLowerCase();
-  return lib?.versions.find((v) => (v.ref.version ?? "").toLowerCase() === target);
+  // Match with the same contract the server stores under, or a padded entry
+  // looks like a new version instead of the existing one.
+  const targetVersion = normalizeVersionLabel(version);
+  const lib = libraries.find((l) => libraryNamesMatch(l.library, library));
+  return lib?.versions.find(
+    (v) => normalizeVersionLabel(v.ref.version) === targetVersion,
+  );
 }
 
 function parsePatterns(raw: string): string[] | undefined {
@@ -99,13 +123,18 @@ function parsePatterns(raw: string): string[] | undefined {
 }
 
 function parsePositiveInt(raw: string): number | undefined {
-  const n = Number.parseInt(raw.trim(), 10);
-  return Number.isFinite(n) && n > 0 ? n : undefined;
+  const value = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function parseNonNegativeInt(raw: string): number | undefined {
+  const value = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function headersToRows(headers: Record<string, string> | undefined): HeaderRow[] {
   return Object.entries(headers ?? {}).map(([name, value]) => ({
-    id: crypto.randomUUID(),
+    id: nextHeaderRowId(),
     name,
     value,
   }));
@@ -201,6 +230,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
   const toast = useToast();
   const utils = trpc.useUtils();
   const { data: libraries } = useListLibraries();
+  const { data: systemHealth } = useSystemHealth();
   const matchedVersion = useMemo(
     () => findVersion(libraries, library, version),
     [libraries, library, version],
@@ -275,7 +305,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
   const isLocalFile = isLocalFileUrl(url);
 
   const addHeaderRow = useCallback(() => {
-    setHeaders((prev) => [...prev, { id: crypto.randomUUID(), name: "", value: "" }]);
+    setHeaders((prev) => [...prev, { id: nextHeaderRowId(), name: "", value: "" }]);
   }, []);
   const removeHeaderRow = useCallback((index: number) => {
     setHeaders((prev) => prev.filter((_, i) => i !== index));
@@ -289,8 +319,69 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
   const trimmedLibrary = libraryName.trim();
   const trimmedVersion = versionName.trim();
   const trimmedUrl = url.trim();
+
+  // "Add library" creates a library, "Add version" adds a version to one, and
+  // "edit" rebuilds an existing version. The server enforces each intent; the
+  // checks below only flag a conflict before submitting. They run while the form
+  // is open and idle: mid-submit, the live library list already holds the
+  // library or version being created.
+  const isAddLibrary = mode === "add" && !library;
+  const onExisting: ExistingTargetPolicy | undefined =
+    mode === "edit" ? "replace" : isAddLibrary ? "reject-library" : undefined;
+  const checking = open && !enqueueScrapeJob.isPending && mode === "add";
+  const conflict = useMemo((): ReactNode => {
+    if (!checking || trimmedLibrary.length === 0) return null;
+    if (!isAddLibrary) {
+      if (!findVersion(libraries, library, versionName)) return null;
+      return (
+        <>
+          {trimmedVersion ? (
+            <>
+              Version <b>{trimmedVersion}</b> of <b>{library}</b> already exists.
+            </>
+          ) : (
+            <>
+              Unversioned documentation for <b>{library}</b> already exists.
+            </>
+          )}{" "}
+          Use <b>Edit &amp; re-index</b> on the library page to rebuild it, or{" "}
+          <b>Refresh</b> to update it in place.
+        </>
+      );
+    }
+    const existing = libraries?.find((l) => libraryNamesMatch(l.library, trimmedLibrary));
+    if (existing) {
+      return (
+        <>
+          A library named <b>{existing.library}</b> already exists.{" "}
+          <Link
+            to={`/libraries/${encodeURIComponent(existing.library)}`}
+            onClick={onClose}
+          >
+            Open it
+          </Link>{" "}
+          to add a version.
+        </>
+      );
+    }
+    const problem = describeLibraryNameProblem(trimmedLibrary);
+    return problem ? <>Library name {problem}.</> : null;
+  }, [
+    checking,
+    isAddLibrary,
+    libraries,
+    library,
+    versionName,
+    trimmedLibrary,
+    trimmedVersion,
+    onClose,
+  ]);
+
   const canSubmit =
-    trimmedLibrary.length > 0 && trimmedUrl.length > 0 && !enqueueScrapeJob.isPending;
+    trimmedLibrary.length > 0 &&
+    trimmedUrl.length > 0 &&
+    conflict === null &&
+    !enqueueScrapeJob.isPending;
 
   const handleSubmit = useCallback(async () => {
     if (!canSubmit) return;
@@ -298,6 +389,8 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
       await enqueueScrapeJob.mutateAsync({
         library: trimmedLibrary,
         version: trimmedVersion || undefined,
+        // Undefined for "Add version", so the server's default (reject-version) applies
+        onExisting,
         options: {
           url: trimmedUrl,
           library: trimmedLibrary,
@@ -305,7 +398,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
           scope,
           followRedirects,
           maxPages: parsePositiveInt(maxPages),
-          maxDepth: parsePositiveInt(maxDepth),
+          maxDepth: parseNonNegativeInt(maxDepth),
           ignoreErrors,
           scrapeMode,
           includePatterns: parsePatterns(includePatterns),
@@ -315,13 +408,15 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
           headers: rowsToHeaders(headers),
         },
       });
-      await utils.invalidate();
+      // Close before refreshing the lists, so the refreshed list (which now holds
+      // the new library or version) never meets an open form's conflict check.
+      onClose();
       toast.success(
         mode === "edit"
           ? `Re-indexing ${trimmedLibrary}${trimmedVersion ? ` ${trimmedVersion}` : ""}`
           : `Started indexing ${trimmedLibrary}${trimmedVersion ? ` ${trimmedVersion}` : ""}`,
       );
-      onClose();
+      await utils.invalidate();
     } catch (err) {
       toast.error(
         mode === "edit" ? "Failed to save & re-index" : "Failed to start indexing",
@@ -348,6 +443,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     utils,
     toast,
     mode,
+    onExisting,
     onClose,
   ]);
 
@@ -419,6 +515,13 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
         </div>
       </div>
 
+      {conflict ? (
+        <div className="note note--err" role="alert">
+          <Icon name="i-x" size="sm" />
+          <span>{conflict}</span>
+        </div>
+      ) : null}
+
       <div className="form-row">
         <label htmlFor="doc-drawer-url">URL</label>
         <input
@@ -469,7 +572,9 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
                 id="doc-drawer-max-pages"
                 className="input mono"
                 inputMode="numeric"
-                placeholder="1000"
+                placeholder={
+                  systemHealth ? String(systemHealth.scraper.maxPages) : "Server default"
+                }
                 value={maxPages}
                 onChange={(e) => setMaxPages(e.target.value)}
               />
@@ -480,7 +585,9 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
                 id="doc-drawer-max-depth"
                 className="input mono"
                 inputMode="numeric"
-                placeholder="3"
+                placeholder={
+                  systemHealth ? String(systemHealth.scraper.maxDepth) : "Server default"
+                }
                 value={maxDepth}
                 onChange={(e) => setMaxDepth(e.target.value)}
               />

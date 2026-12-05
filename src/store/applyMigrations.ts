@@ -12,6 +12,7 @@ const MIGRATION_STEP_MARKER = /^\s*--\s*@migration-step\s+(.+?)\s*$/;
 const VECTOR_PARTITION_MIGRATION = "014-rebuild-vector-partition-keys.sql";
 const DEFAULT_VECTOR_DIMENSION = 1536;
 const VECTOR_DIMENSION_TOKEN = "__DOCUMENTS_VEC_DIMENSION__";
+const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 interface MigrationStep {
   label: string;
@@ -188,7 +189,8 @@ export async function applyMigrations(
     db.pragma("synchronous = NORMAL");
     db.pragma("mmap_size = 268435456"); // 256MB memory mapping
     db.pragma("cache_size = -64000"); // 64MB cache (default is ~2MB)
-    db.pragma("temp_store = MEMORY"); // Store temporary data in memory
+    // temp_store stays at SQLite's file default: the VACUUM below copies the
+    // whole store into temp storage, which in memory exhausts RAM on large stores.
     logger.debug("Applied safe migration pragmas");
   } catch (_error) {
     logger.warn("⚠️  Could not apply all migration pragmas");
@@ -303,6 +305,11 @@ export async function applyMigrations(
     // Configure WAL autocheckpoint to prevent unbounded growth
     db.pragma("wal_autocheckpoint = 1000"); // Checkpoint every 1000 pages (~4MB)
 
+    // SQLite reuses the WAL file after a checkpoint but never shrinks it, so one
+    // large write (a bulk scrape, a migration, VACUUM) would leave it at its peak
+    // size until the last connection closes. Trim it back once the WAL resets.
+    db.pragma(`journal_size_limit = ${WAL_SIZE_LIMIT_BYTES}`);
+
     // Set busy timeout for better handling of concurrent access
     db.pragma("busy_timeout = 30000"); // 30 seconds
 
@@ -313,7 +320,7 @@ export async function applyMigrations(
     db.pragma("synchronous = NORMAL");
 
     logger.debug(
-      "Applied production database configuration (WAL mode, autocheckpoint, foreign keys, busy timeout)",
+      "Applied production database configuration (WAL mode, autocheckpoint, WAL size limit, foreign keys, busy timeout)",
     );
   } catch (_error) {
     logger.warn("⚠️  Could not apply all production database settings");

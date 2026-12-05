@@ -11,6 +11,7 @@
  */
 import type { AppServerConfig } from "../app/AppServerConfig";
 import type { AppConfig } from "../utils/config";
+import { LEGACY_SSE_PATH, MCP_ENDPOINT_PATH } from "./mcpService";
 
 /** Which top-level services this process was started with. */
 export interface SystemInfoServices {
@@ -28,18 +29,26 @@ export type SystemInfoWorker =
   | { mode: "embedded"; maxConcurrency: number }
   | { mode: "remote"; url: string };
 
-/** MCP protocol exposure, when enabled. */
-export interface SystemInfoMcp {
-  enabled: boolean;
-  /** Relative endpoint paths the MCP server answers on (empty when disabled). */
-  endpoints: string[];
-}
+/**
+ * MCP protocol exposure. `endpoints` lists the paths the MCP server answers
+ * on, relative to the public URL; `url` is the advertised MCP endpoint URL
+ * clients connect to.
+ */
+export type SystemInfoMcp =
+  | { enabled: true; endpoints: string[]; url: string }
+  | { enabled: false; endpoints: string[] };
 
 /** OAuth2/OIDC authentication configuration. */
 export interface SystemInfoAuth {
   enabled: boolean;
   /** The OIDC issuer URL, present only when auth is enabled and configured. */
   issuer?: string;
+}
+
+/** Scrape limits used when a job leaves these options unspecified. */
+export interface SystemInfoScraper {
+  maxPages: number;
+  maxDepth: number;
 }
 
 /**
@@ -55,17 +64,22 @@ export interface SystemInfo {
   worker: SystemInfoWorker;
   mcp: SystemInfoMcp;
   auth: SystemInfoAuth;
+  scraper: SystemInfoScraper;
 }
 
 /**
  * Assembles the {@link SystemInfo} snapshot from server + app configuration.
  * @param serverConfig - Service composition/runtime wiring for this process.
  * @param appConfig - Resolved application configuration (env/YAML/CLI merged).
+ * @param mcpEndpointUrl - The advertised public URL of the MCP endpoint.
+ * @param workerUrl - The remote worker's API URL; jobs run in this process without it.
  * @returns The distilled system info to thread through the tRPC context.
  */
 export function buildSystemInfo(
   serverConfig: AppServerConfig,
   appConfig: AppConfig,
+  mcpEndpointUrl: string,
+  workerUrl: string | undefined,
 ): SystemInfo {
   const mcpEnabled = Boolean(serverConfig.enableMcpServer);
   const authEnabled = Boolean(appConfig.auth.enabled);
@@ -78,19 +92,29 @@ export function buildSystemInfo(
       web: Boolean(serverConfig.enableWebInterface),
       mcp: mcpEnabled,
       api: Boolean(serverConfig.enableApiServer),
-      worker: Boolean(serverConfig.enableWorker),
+      worker: !workerUrl,
     },
-    worker: serverConfig.externalWorkerUrl
-      ? { mode: "remote", url: serverConfig.externalWorkerUrl }
+    worker: workerUrl
+      ? { mode: "remote", url: workerUrl }
       : { mode: "embedded", maxConcurrency: appConfig.scraper.maxConcurrency },
-    mcp: {
-      enabled: mcpEnabled,
-      endpoints: mcpEnabled ? ["/mcp", "/sse"] : [],
-    },
+    // The deprecated SSE transport is served only while authentication is off.
+    mcp: mcpEnabled
+      ? {
+          enabled: true,
+          endpoints: authEnabled
+            ? [MCP_ENDPOINT_PATH]
+            : [MCP_ENDPOINT_PATH, LEGACY_SSE_PATH],
+          url: mcpEndpointUrl,
+        }
+      : { enabled: false, endpoints: [] },
     auth: {
       enabled: authEnabled,
       issuer:
         authEnabled && appConfig.auth.issuerUrl ? appConfig.auth.issuerUrl : undefined,
+    },
+    scraper: {
+      maxPages: appConfig.scraper.maxPages,
+      maxDepth: appConfig.scraper.maxDepth,
     },
   };
 }

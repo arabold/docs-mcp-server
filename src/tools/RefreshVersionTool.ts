@@ -1,7 +1,6 @@
-import * as semver from "semver";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
+import { normalizeVersionLabel } from "../store/types";
 import { logger } from "../utils/logger";
-import { ValidationError } from "./errors";
 
 export interface RefreshVersionToolOptions {
   library: string;
@@ -9,6 +8,8 @@ export interface RefreshVersionToolOptions {
   preserveHashes?: boolean;
   /** If false, returns jobId immediately without waiting. Defaults to true. */
   waitForCompletion?: boolean;
+  /** Called with the job's id once it is enqueued, before any waiting. */
+  onJobEnqueued?: (jobId: string) => void;
 }
 
 export interface RefreshResult {
@@ -31,36 +32,16 @@ export class RefreshVersionTool {
   }
 
   async execute(options: RefreshVersionToolOptions): Promise<RefreshExecuteResult> {
-    const { library, version, preserveHashes, waitForCompletion = true } = options;
+    const {
+      library,
+      version,
+      preserveHashes,
+      waitForCompletion = true,
+      onJobEnqueued,
+    } = options;
 
-    let internalVersion: string;
-    const partialVersionRegex = /^\d+(\.\d+)?$/; // Matches '1' or '1.2'
-
-    if (version === null || version === undefined) {
-      internalVersion = "";
-    } else {
-      const validFullVersion = semver.valid(version);
-      if (validFullVersion) {
-        internalVersion = validFullVersion;
-      } else if (partialVersionRegex.test(version)) {
-        const coercedVersion = semver.coerce(version);
-        if (coercedVersion) {
-          internalVersion = coercedVersion.version;
-        } else {
-          throw new ValidationError(
-            `Invalid version format for refreshing: '${version}'. Use 'X.Y.Z', 'X.Y.Z-prerelease', 'X.Y', 'X', or omit.`,
-            "RefreshVersionTool",
-          );
-        }
-      } else {
-        throw new ValidationError(
-          `Invalid version format for refreshing: '${version}'. Use 'X.Y.Z', 'X.Y.Z-prerelease', 'X.Y', 'X', or omit.`,
-          "RefreshVersionTool",
-        );
-      }
-    }
-
-    internalVersion = internalVersion.toLowerCase();
+    // Labels that are not semantic versions, such as "stable", are legitimate.
+    const internalVersion = normalizeVersionLabel(version);
 
     // Use the injected pipeline instance
     const pipeline = this.pipeline;
@@ -72,6 +53,7 @@ export class RefreshVersionTool {
     const jobId = await pipeline.enqueueRefreshJob(library, refreshVersion, {
       preserveHashes,
     });
+    onJobEnqueued?.(jobId);
 
     // Conditionally wait for completion
     if (waitForCompletion) {

@@ -6,12 +6,17 @@ import type { ScraperOptions } from "../../scraper/types";
 import type { EmbeddingModelConfig } from "../embeddings/EmbeddingConfig";
 import type {
   ActivityHistory,
+  CompactResult,
   DbVersionWithLibrary,
   EmbeddingConfigInfo,
   FindVersionResult,
   LibrarySummary,
+  ListPagesOptions,
+  ListPagesResult,
   ListVersionChunksOptions,
   ListVersionChunksResult,
+  PageContentOptions,
+  PageContentResult,
   StoredScraperOptions,
   StoreSearchResult,
   VersionChunkStats,
@@ -20,15 +25,20 @@ import type {
   VersionStatus,
 } from "../types";
 
+/**
+ * Document management as tools and routers use it. Opening and closing the
+ * store belongs to whoever created the implementation (see `openBackend`).
+ */
 export interface IDocumentManagement {
-  // Lifecycle
-  initialize(): Promise<void>;
-  shutdown(): Promise<void>;
-
   // Library/version introspection used by tools/UI
   listLibraries(): Promise<LibrarySummary[]>;
   validateLibraryExists(library: string): Promise<void>;
   findBestVersion(library: string, targetVersion?: string): Promise<FindVersionResult>;
+  listPages(
+    library: string,
+    version: string | null | undefined,
+    options?: ListPagesOptions,
+  ): Promise<ListPagesResult>;
 
   // Search & mutation used by tools/UI
   searchStore(
@@ -37,8 +47,28 @@ export interface IDocumentManagement {
     query: string,
     limit?: number,
   ): Promise<StoreSearchResult[]>;
-  removeAllDocuments(library: string, version?: string | null): Promise<void>;
+  getPageContent(
+    library: string,
+    version: string | null | undefined,
+    pathOrUrl: string,
+    options?: PageContentOptions,
+  ): Promise<PageContentResult>;
   removeVersion(library: string, version?: string | null): Promise<void>;
+  /**
+   * Renames a library in place; its versions and indexed content are untouched.
+   * Refused while the library has an indexing job in flight.
+   */
+  renameLibrary(
+    library: string,
+    newName: string,
+  ): Promise<{ oldName: string; newName: string }>;
+  /**
+   * Reclaims unused SQLite pages and truncates the WAL file.
+   * VACUUM takes an exclusive lock and may block searches until it finishes.
+   * @param options.force Always VACUUM even if no free pages are detected.
+   * @param options.vacuum When `false`, only run a non-blocking WAL checkpoint.
+   */
+  compact(options?: { force?: boolean; vacuum?: boolean }): Promise<CompactResult>;
 
   // Minimal set used indirectly by pipeline/UI where needed
   getVersionsByStatus(statuses: VersionStatus[]): Promise<DbVersionWithLibrary[]>;

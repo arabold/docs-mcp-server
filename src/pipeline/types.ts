@@ -1,8 +1,4 @@
-import type {
-  ScrapeResult,
-  ScraperOptions,
-  ScraperProgressEvent,
-} from "../scraper/types";
+import type { ScraperOptions, ScraperProgressEvent } from "../scraper/types";
 import type { VersionStatus } from "../store/types";
 
 /**
@@ -18,6 +14,28 @@ export enum PipelineJobStatus {
 }
 
 /**
+ * What a pipeline does when it starts with versions that an earlier run left
+ * RUNNING or QUEUED:
+ * - `recover`: runs them again as refresh jobs.
+ * - `fail`: marks them FAILED, so users can retry them.
+ * - `leave`: changes nothing, for a command that runs only its own job while
+ *   the process that hosts the store handles the rest.
+ */
+export type InterruptedJobs = "recover" | "fail" | "leave";
+
+/**
+ * Public form of {@link ScraperProgressEvent} exposed through API boundaries.
+ * The processed page content (`result`) never leaves the process: it can weigh
+ * hundreds of kilobytes per job and no consumer of the public shape reads it,
+ * so `result` is always `null` here. The internal event keeps the value, which
+ * is what PipelineWorker stores pages from.
+ */
+export type PublicScraperProgressEvent = Omit<ScraperProgressEvent, "result"> & {
+  /** Always `null`: the processed page content stays on the internal event. */
+  result: null;
+};
+
+/**
  * Public interface for pipeline jobs exposed through API boundaries.
  * Contains only serializable fields suitable for JSON transport.
  */
@@ -30,8 +48,8 @@ export interface PipelineJob {
   version: string | null;
   /** Current pipeline status of the job. */
   status: PipelineJobStatus;
-  /** Detailed progress information. */
-  progress: ScraperProgressEvent | null;
+  /** Detailed progress information, in the public shape (no page content). */
+  progress: PublicScraperProgressEvent | null;
   /** Error information if the job failed. */
   error: { message: string } | null;
   /** Timestamp when the job was created. */
@@ -44,10 +62,15 @@ export interface PipelineJob {
   versionId?: number;
   /** Database version status (authoritative). */
   versionStatus?: VersionStatus;
-  /** Current number of pages processed. */
+  /** Items dequeued and given an outcome. */
   progressPages?: number;
-  /** Maximum number of pages to process. */
+  /**
+   * Items this job expects to process — queued URLs clamped at the stopping
+   * point. NOT the configured `maxPages` value, despite the name.
+   */
   progressMaxPages?: number;
+  /** Items that produced stored content. Null for jobs predating this counter. */
+  progressPagesIndexed?: number | null;
   /** Database error message (more detailed than Error object). */
   errorMessage?: string | null;
   /** Last update timestamp from database. */
@@ -66,9 +89,16 @@ export interface PipelineJob {
  * always have complete runtime configuration available.
  */
 export interface InternalPipelineJob
-  extends Omit<PipelineJob, "version" | "error" | "scraperOptions"> {
+  extends Omit<
+    PipelineJob,
+    "version" | "error" | "scraperOptions" | "versionId" | "progress"
+  > {
   /** The library version associated with the job (internal uses string). */
   version: string;
+  /** Detailed progress information, with the page content the worker stores. */
+  progress: ScraperProgressEvent | null;
+  /** Database version ID, claimed when the job is enqueued. */
+  versionId: number;
   /** Error object if the job failed. */
   error: Error | null;
   /** Complete scraper options with runtime configuration. */
@@ -81,19 +111,4 @@ export interface InternalPipelineJob
   resolveCompletion: () => void;
   /** Rejector function for the completion promise. */
   rejectCompletion: (reason?: unknown) => void;
-}
-
-/**
- * Defines the structure for callback functions used with the PipelineManager.
- * Allows external components to hook into job lifecycle events.
- * All callbacks receive the public PipelineJob representation to maintain
- * clean separation between internal implementation and external API.
- */
-export interface PipelineManagerCallbacks {
-  /** Callback triggered when a job's status changes. */
-  onJobStatusChange?: (job: PipelineJob) => Promise<void>;
-  /** Callback triggered when a job makes progress. */
-  onJobProgress?: (job: PipelineJob, progress: ScraperProgressEvent) => Promise<void>;
-  /** Callback triggered when a job encounters an error during processing (e.g., storing a doc). */
-  onJobError?: (job: PipelineJob, error: Error, page?: ScrapeResult) => Promise<void>;
 }
