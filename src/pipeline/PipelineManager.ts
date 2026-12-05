@@ -101,8 +101,12 @@ export class PipelineManager implements IPipeline {
    * Converts internal job representation to public job interface.
    * The processed page content (`progress.result`) stays on the internal job: it
    * can weigh hundreds of kilobytes per job and no consumer of the public job reads it.
+   * The custom request headers stay internal too: they often carry credentials,
+   * and the job returned here reaches every caller of `getJob`/`getJobs` and
+   * every job event subscriber.
    */
   private toPublicJob(job: InternalPipelineJob): PipelineJob {
+    const { headers: _headers, ...reportedScraperOptions } = job.scraperOptions;
     return {
       id: job.id,
       library: job.library,
@@ -121,7 +125,7 @@ export class PipelineManager implements IPipeline {
       errorMessage: job.errorMessage,
       updatedAt: job.updatedAt,
       sourceUrl: job.sourceUrl,
-      scraperOptions: job.scraperOptions,
+      scraperOptions: reportedScraperOptions,
     };
   }
 
