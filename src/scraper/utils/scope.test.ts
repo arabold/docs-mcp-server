@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { computeBaseDirectory, isInScope, isPathDescendant } from "./scope";
+import {
+  computeBaseDirectory,
+  isInScope,
+  isPathDescendant,
+  patternRootDirectory,
+} from "./scope";
 
 type ScopeCase = [base: string, target: string, expected: boolean];
 
@@ -52,6 +57,24 @@ describe("computeBaseDirectory", () => {
       expect
         .soft(computeBaseDirectory(pathname), JSON.stringify(pathname))
         .toBe(expected);
+    }
+  });
+});
+
+describe("patternRootDirectory", () => {
+  it("measures from the folder a URL names, or the folder holding the page it names", () => {
+    const cases: Array<[url: string, expected: string]> = [
+      ["file:///docs-inbox/test", "/docs-inbox/test/"],
+      ["file:///docs-inbox/test/", "/docs-inbox/test/"],
+      ["file:///docs-inbox/test/readme.md", "/docs-inbox/test/"],
+      ["https://example.com/legacy/docs/", "/legacy/docs/"],
+      ["https://example.com/old/guide.html", "/old/"],
+      ["https://example.com/api/index", "/api/"],
+      ["https://example.com/v1.0", "/v1.0/"],
+      ["https://example.com/", "/"],
+    ];
+    for (const [url, expected] of cases) {
+      expect.soft(patternRootDirectory(new URL(url)), url).toBe(expected);
     }
   });
 });

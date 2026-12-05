@@ -46,6 +46,10 @@ npx @arabold/docs-mcp-server@latest scrape react https://react.dev/reference/rea
 
 By default, a crawl indexes up to 1000 pages, at most 3 links deep, within the starting URL's path (`--scope subpages`). The page and depth defaults come from the [scraper configuration](../setup/configuration.md#scraper-scraper). `npx @arabold/docs-mcp-server@latest scrape --help` lists all options, including include and exclude patterns, custom headers and `--scrape-mode`.
 
+Include and exclude patterns are globs, or regular expressions wrapped in slashes (`/^https:\/\/example\.com\/v2\//`). A glob matches the full URL (`https://example.com/docs/**`) or its path (`/docs/**`), and exclude patterns win over include patterns. Without exclude patterns, built-in defaults skip changelogs, licenses, lock files, and test, build, archive, deprecated and non-English locale folders. Any exclude pattern you pass, or an explicit empty list, replaces the defaults. Globs that start with `**/`, such as the default `**/test/**`, match only the part of the path below the starting URL, so scraping `file:///docs/test` indexes that folder while a `test` folder inside it is still skipped.
+
+A scrape that stores no documents still completes, but ends with a warning that names the most common reason links were skipped, such as the exclude pattern that matched them. `--verbose` logs the reason for every skipped link.
+
 Local folders and files use `file://` URLs; see [Scraping Local Files](#scraping-local-files).
 
 Scraping a library version that already exists fails and leaves it untouched. To re-index it from scratch, pass `--replace`. To update it in place, skipping unchanged pages, use `refresh`. To add more documents to it, pass `--no-clean`.

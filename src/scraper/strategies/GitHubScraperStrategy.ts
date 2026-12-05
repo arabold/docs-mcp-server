@@ -5,8 +5,14 @@ import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { HttpFetcher } from "../fetcher";
 import { FetchStatus } from "../fetcher/types";
-import type { QueueItem, ScraperOptions, ScraperProgressEvent } from "../types";
-import { shouldIncludeUrl } from "../utils/patternMatcher";
+import type {
+  LinkRejection,
+  QueueItem,
+  ScraperOptions,
+  ScraperProgressEvent,
+  ScrapeSummary,
+} from "../types";
+import { evaluateUrlPatterns } from "../utils/patternMatcher";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 import type {
   GitHubRepoInfo,
@@ -228,6 +234,11 @@ const COMMON_TEXT_FILES: readonly string[] = [
   ".npmrc",
 ];
 
+/** Removes leading and trailing slashes from a repository path. */
+function trimSlashes(value: string): string {
+  return value.replace(/^\/+|\/+$/g, "");
+}
+
 /**
  * Decodes a repository path taken from a blob URL. Discovery builds those URLs
  * from raw tree paths, so `docs/100%.md` arrives unescaped and is kept as it is.
@@ -270,6 +281,8 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
   private readonly repoProcessor: GitHubRepoProcessor;
   private resolvedAuthHeaders?: Record<string, string>;
   private resolvedAuthKey?: string;
+  /** Folder a `/tree/<branch>/<path>` start URL names, measured from the repo root. */
+  private treeRootDirectory?: string;
 
   constructor(config: AppConfig) {
     super(config);
@@ -443,9 +456,10 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
   }
 
   /**
-   * Determines if a file should be processed based on its path and type.
+   * Determines if a file is a type the crawl can index. Include and exclude
+   * patterns are left to {@link getExclusion}, which judges every link.
    */
-  private shouldProcessFile(item: GitHubTreeItem, options: ScraperOptions): boolean {
+  private shouldProcessFile(item: GitHubTreeItem): boolean {
     if (item.type !== "blob") {
       return false;
     }
@@ -472,25 +486,14 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       (name) => fileNameLower === name || fileNameLower.startsWith(`${name}.`),
     );
 
-    // If file passes known checks, include it
-    if (
+    // Known text files, else any extension whose MIME type is text/*.
+    return (
       hasTextExtension ||
       hasDocumentExtension ||
       hasCompoundExtension ||
-      isCommonTextFile
-    ) {
-      return this.matchesPathPatterns(filePath, options);
-    }
-
-    // Fallback: check if unknown extension has text/* MIME type using MimeTypeUtils
-    const mimeType = MimeTypeUtils.detectMimeTypeFromPath(filePath);
-    if (mimeType?.startsWith("text/")) {
-      logger.debug(`Including file with text MIME type: ${filePath} (${mimeType})`);
-      return this.matchesPathPatterns(filePath, options);
-    }
-
-    // Not a text file
-    return false;
+      isCommonTextFile ||
+      MimeTypeUtils.detectMimeTypeFromPath(filePath)?.startsWith("text/") === true
+    );
   }
 
   /**
@@ -501,12 +504,12 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       return true;
     }
 
-    const trimmedSubPath = subPath.replace(/^\/+/, "").replace(/\/+$/, "");
+    const trimmedSubPath = trimSlashes(subPath);
     if (trimmedSubPath.length === 0) {
       return true;
     }
 
-    const normalizedPath = path.replace(/^\/+/, "").replace(/\/+$/, "");
+    const normalizedPath = trimSlashes(path);
     if (normalizedPath === trimmedSubPath) {
       return true;
     }
@@ -576,36 +579,45 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
    * exclude pattern that names the blob URL excludes the file too. Other URLs,
    * such as wiki pages, are judged by the base patterns.
    *
+   * Match-anywhere exclude globs are measured from the folder a `/tree/`
+   * start URL names, so scraping `tree/main/test` is not emptied by `**\/test/**`.
+   *
    * @param url The URL to judge.
    * @param options Scraper options for this crawl.
-   * @returns True when the crawl must not admit the URL.
+   * @param context Internal allowlist roots the item carries.
+   * @returns Why the crawl must not admit the URL, or null when it may.
    */
-  protected override async isExcluded(
+  protected override async getExclusion(
     url: string,
     options: ScraperOptions,
-  ): Promise<boolean> {
+    context: { internalAllowedFileRoots?: string[] },
+  ): Promise<LinkRejection | null> {
     let filePath: string | undefined;
     try {
       const info = this.parseGitHubUrl(url);
       filePath = info.isBlob ? info.filePath : undefined;
     } catch {}
     if (filePath === undefined) {
-      return super.isExcluded(url, options, {});
+      return super.getExclusion(url, options, context);
     }
     // Exclude patterns may also name the blob URL, as a crawl checks the URL
     // of every link it queues. Include patterns name repository paths only.
+    // Match-anywhere globs are measured from the blob URL of the tree root.
+    const { pathname } = new URL(url);
+    const blobRoot = pathname.endsWith(filePath)
+      ? `${pathname.slice(0, pathname.length - filePath.length)}${this.treeRootDirectory?.slice(1) ?? ""}`
+      : undefined;
     return (
-      !this.matchesPathPatterns(decodeRepoPath(filePath), options) ||
-      !shouldIncludeUrl(url, undefined, options.excludePatterns)
+      evaluateUrlPatterns(decodeRepoPath(filePath), {
+        includePatterns: options.includePatterns,
+        excludePatterns: options.excludePatterns,
+        rootDirectory: this.treeRootDirectory,
+      }) ??
+      evaluateUrlPatterns(url, {
+        excludePatterns: options.excludePatterns,
+        rootDirectory: blobRoot,
+      })
     );
-  }
-
-  /**
-   * Applies the include and exclude patterns to a file's path in the
-   * repository, the one rule discovery and refresh share.
-   */
-  private matchesPathPatterns(filePath: string, options: ScraperOptions): boolean {
-    return shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
   }
 
   async processItem(
@@ -675,7 +687,7 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
 
       const fileItems = tree.tree
         .filter((treeItem) => this.isWithinSubPath(treeItem.path, repoInfo.subPath))
-        .filter((treeItem) => this.shouldProcessFile(treeItem, options));
+        .filter((treeItem) => this.shouldProcessFile(treeItem));
 
       logger.debug(
         `Discovered ${fileItems.length} processable files in repository (branch: ${resolvedBranch})`,
@@ -728,7 +740,7 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<ScrapeSummary> {
     const url = new URL(options.url);
     if (!url.hostname.includes("github.com")) {
       throw new Error("URL must be a GitHub URL");
@@ -736,11 +748,18 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
 
     await this.getResolvedAuthHeaders(options.headers);
 
+    try {
+      const subPath = trimSlashes(this.parseGitHubUrl(options.url).subPath ?? "");
+      this.treeRootDirectory = subPath ? `/${subPath}/` : undefined;
+    } catch {
+      this.treeRootDirectory = undefined;
+    }
+
     // Use the base class implementation which handles initialQueue properly
     // The processItem method will discover all wiki and repo file URLs
     // The base scraper will automatically deduplicate URLs from initialQueue
     try {
-      await super.scrape(options, progressCallback, signal);
+      return await super.scrape(options, progressCallback, signal);
     } finally {
       this.resolvedAuthHeaders = undefined;
       this.resolvedAuthKey = undefined;
