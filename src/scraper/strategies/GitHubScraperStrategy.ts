@@ -229,6 +229,18 @@ const COMMON_TEXT_FILES: readonly string[] = [
 ];
 
 /**
+ * Decodes a repository path taken from a blob URL. Discovery builds those URLs
+ * from raw tree paths, so `docs/100%.md` arrives unescaped and is kept as it is.
+ */
+function decodeRepoPath(urlPath: string): string {
+  try {
+    return decodeURIComponent(urlPath);
+  } catch {
+    return urlPath;
+  }
+}
+
+/**
  * GitHubScraperStrategy is a discovery strategy that orchestrates the scraping of both
  * GitHub repository code and wiki pages. When given a GitHub repository URL, it will:
  *
@@ -467,14 +479,14 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       hasCompoundExtension ||
       isCommonTextFile
     ) {
-      return shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
+      return this.matchesPathPatterns(filePath, options);
     }
 
     // Fallback: check if unknown extension has text/* MIME type using MimeTypeUtils
     const mimeType = MimeTypeUtils.detectMimeTypeFromPath(filePath);
     if (mimeType?.startsWith("text/")) {
       logger.debug(`Including file with text MIME type: ${filePath} (${mimeType})`);
-      return shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
+      return this.matchesPathPatterns(filePath, options);
     }
 
     // Not a text file
@@ -554,6 +566,46 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
   protected override getScopeBaseUrl(options: ScraperOptions): URL {
     const { owner, repo } = this.parseGitHubUrl(options.url);
     return new URL(`/${owner}/${repo}`, options.url);
+  }
+
+  /**
+   * Judges repository files by their path in the repository, as discovery
+   * does, rather than by their blob URL: a pattern such as `docs/internal/**`
+   * names `docs/internal/guide.md`, not
+   * `https://github.com/owner/repo/blob/main/docs/internal/guide.md`. An
+   * exclude pattern that names the blob URL excludes the file too. Other URLs,
+   * such as wiki pages, are judged by the base patterns.
+   *
+   * @param url The URL to judge.
+   * @param options Scraper options for this crawl.
+   * @returns True when the crawl must not admit the URL.
+   */
+  protected override async isExcluded(
+    url: string,
+    options: ScraperOptions,
+  ): Promise<boolean> {
+    let filePath: string | undefined;
+    try {
+      const info = this.parseGitHubUrl(url);
+      filePath = info.isBlob ? info.filePath : undefined;
+    } catch {}
+    if (filePath === undefined) {
+      return super.isExcluded(url, options, {});
+    }
+    // Exclude patterns may also name the blob URL, as a crawl checks the URL
+    // of every link it queues. Include patterns name repository paths only.
+    return (
+      !this.matchesPathPatterns(decodeRepoPath(filePath), options) ||
+      !shouldIncludeUrl(url, undefined, options.excludePatterns)
+    );
+  }
+
+  /**
+   * Applies the include and exclude patterns to a file's path in the
+   * repository, the one rule discovery and refresh share.
+   */
+  private matchesPathPatterns(filePath: string, options: ScraperOptions): boolean {
+    return shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
   }
 
   async processItem(

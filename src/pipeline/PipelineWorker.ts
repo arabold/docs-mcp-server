@@ -94,6 +94,12 @@ export class PipelineWorker {
             case PageOutcome.Absent:
               await this.removeDeletedPage(job, callbacks, progress);
               break;
+            case PageOutcome.Excluded:
+              await this.removeDeletedPage(job, callbacks, progress);
+              logger.info(
+                `🧹 [${job.id}] Removed page no longer admitted by the scrape options: ${progress.currentUrl}`,
+              );
+              break;
             case PageOutcome.Stored:
               await this.storeResult(job, callbacks, progress);
               break;

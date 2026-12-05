@@ -223,7 +223,7 @@ A scrape reports four counters. `totalDiscovered` counts URLs admitted to the qu
 
 `pagesScraped` converges on `totalPages` because every queued item reaches exactly one outcome — depth, scope, patterns and content type are all filtered before admission, so nothing is queued and then silently discarded. `maxPages` bounds `pagesIndexed` rather than attempts, so asking for 100 pages yields 100 pages; the denominator stretches by the number of items that produced nothing, which keeps the fraction able to complete.
 
-Every event names its outcome — stored, unchanged, absent, empty, skipped or failed. This matters most for the two that both arrive without content: a `304` is unchanged and the stored page is kept, while an empty `200` means the page exists and holds nothing, and its stored content is replaced. When a pipeline errors while producing nothing, nothing has been learned about the page, so the previous content is left alone and the response validator withheld, which keeps the next refresh unconditional instead of caching a failure forever. See [Refresh Architecture](docs/concepts/refresh-architecture.md).
+Every event names its outcome — stored, unchanged, absent, excluded, empty, skipped or failed. This matters most for the two that both arrive without content: a `304` is unchanged and the stored page is kept, while an empty `200` means the page exists and holds nothing, and its stored content is replaced. When a pipeline errors while producing nothing, nothing has been learned about the page, so the previous content is left alone and the response validator withheld, which keeps the next refresh unconditional instead of caching a failure forever. See [Refresh Architecture](docs/concepts/refresh-architecture.md).
 
 ### Storage and Search
 

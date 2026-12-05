@@ -14,7 +14,7 @@
 
 import { describe, expect, it } from "vitest";
 import { PipelineJobStatus } from "../src/pipeline/types";
-import { ScrapeMode } from "../src/scraper/types";
+import { PageOutcome, ScrapeMode } from "../src/scraper/types";
 import { hubPage, leafPage, llmsTxt, mockSite } from "./mock-site";
 import { usePipelineHarness } from "./pipeline-harness";
 
@@ -110,6 +110,30 @@ describe("Markdown variant identity E2E", () => {
     const content = await h.contentOf(GUIDE);
     expect(content).toContain("Updated markdown body");
     expect(content).not.toContain("Original markdown body");
+  });
+
+  it("keeps a page admitted by its identity when its Markdown source fails the patterns", async () => {
+    // The llms.txt entry names the page; its bytes come from a Markdown
+    // variant, which the exclude pattern matches. The crawl admitted the page by
+    // its identity, so an unchanged refresh must not delete it.
+    site
+      .page("/llms.txt", llmsTxt([GUIDE]), { type: "text/plain" })
+      .page("/", leafPage("Home", "hi"))
+      .page("/guide/index.html.md", "# Guide\n\nMarkdown body.", {
+        type: "text/markdown",
+        etag: '"md-v1"',
+      });
+    await h.scrape({ excludePatterns: ["**/*.md"] });
+    expect((await h.storedPage(GUIDE))?.content_url).toBe(
+      site.url("/guide/index.html.md"),
+    );
+
+    expect((await h.refresh()).status).toBe(PipelineJobStatus.COMPLETED);
+
+    // Checked across all events: the llms.txt probe would store the page again
+    // after a wrongful deletion, which hides it from the stored URLs.
+    expect(h.events.map((event) => event.outcome)).not.toContain(PageOutcome.Excluded);
+    expect(await h.storedUrls()).toEqual([site.url("/"), GUIDE]);
   });
 
   it("collapses spellings that differ only by a trailing slash or fragment", async () => {
