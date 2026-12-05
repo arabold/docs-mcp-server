@@ -95,11 +95,10 @@ export class PipelineWorker {
               await this.removeDeletedPage(job, callbacks, progress);
               break;
             case PageOutcome.Excluded:
-              if (await this.removeDeletedPage(job, callbacks, progress)) {
-                logger.info(
-                  `🧹 [${job.id}] Removed page no longer admitted by the scrape options: ${progress.currentUrl}`,
-                );
-              }
+              await this.removeDeletedPage(job, callbacks, progress);
+              logger.info(
+                `🧹 [${job.id}] Removed page no longer admitted by the scrape options: ${progress.currentUrl}`,
+              );
               break;
             case PageOutcome.Stored:
               await this.storeResult(job, callbacks, progress);
@@ -204,20 +203,17 @@ export class PipelineWorker {
    *
    * Only refresh items carry a `pageId`; a broken link found mid-crawl has
    * nothing stored to remove.
-   *
-   * @returns True when a stored page was deleted.
    */
   private async removeDeletedPage(
     job: InternalPipelineJob,
     callbacks: WorkerCallbacks,
     progress: ScraperProgressEvent,
-  ): Promise<boolean> {
-    if (!progress.deleted || !progress.pageId) return false;
+  ): Promise<void> {
+    if (!progress.deleted || !progress.pageId) return;
 
     try {
       await this.store.deletePage(progress.pageId);
       logger.debug(`[${job.id}] Deleted page ${progress.pageId}: ${progress.currentUrl}`);
-      return true;
     } catch (docError) {
       logger.error(
         `❌ [${job.id}] Failed to delete page ${progress.pageId}: ${docError}`,

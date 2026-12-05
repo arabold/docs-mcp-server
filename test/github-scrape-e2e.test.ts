@@ -178,19 +178,7 @@ describe("GitHub scraping E2E", () => {
     expect(await listedUrls()).toEqual([guide, secret]);
     const secretRequests = raw.requestsTo("/owner/repo/main/docs/internal/secret.md").length;
 
-    // The version's options change after it was indexed.
-    const { versionId } = await h.docService.requireVersion({
-      library: LIBRARY,
-      version: VERSION,
-    });
-    const stored = await h.docService.getScraperOptions(versionId);
-    await h.docService.storeScraperOptions(versionId, {
-      ...stored?.options,
-      url: REPO_URL,
-      library: LIBRARY,
-      version: VERSION,
-      excludePatterns: ["docs/internal/**"],
-    });
+    await h.updateStoredOptions({ excludePatterns: ["docs/internal/**"] });
     const job = await h.refresh();
 
     expect(job.status).toBe(PipelineJobStatus.COMPLETED);

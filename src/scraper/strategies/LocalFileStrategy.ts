@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { ProgressCallback } from "../../types";
 import { fileUrlToPathLoose, ScraperAccessPolicy } from "../../utils/accessPolicy";
 import { type ArchiveAdapter, getArchiveAdapter } from "../../utils/archive";
 import type { AppConfig } from "../../utils/config";
@@ -9,7 +10,7 @@ import { FileFetcher } from "../fetcher";
 import { FetchStatus, type RawContent } from "../fetcher/types";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
 import type { ContentPipeline, PipelineResult } from "../pipelines/types";
-import type { QueueItem, ScraperOptions } from "../types";
+import type { QueueItem, ScraperOptions, ScraperProgressEvent } from "../types";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 
 /**
@@ -52,6 +53,11 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   private readonly fileFetcher: FileFetcher;
   private readonly pipelines: ContentPipeline[];
   private readonly accessPolicy: ScraperAccessPolicy;
+  /**
+   * Whether a path is a symlink, per crawl. Siblings share their ancestors, so
+   * each directory is looked at once rather than once for every entry below it.
+   */
+  private readonly symlinkLookups = new Map<string, Promise<boolean>>();
 
   constructor(config: AppConfig) {
     super(config);
@@ -112,7 +118,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         const contents = (await fs.readdir(filePath)).sort(compareCodePoints);
         // Hidden entries and symlinks are left out when the crawl admits links,
         // by `isExcluded`, so a refresh applies the same rule to stored pages.
-        const links = contents.flatMap((name) => {
+        const links = contents.map((name) => {
           const entryPath = path.join(filePath, name);
           // Construct valid file URL using URL class to ensure proper encoding and structure
           const url = new URL(`file://${entryPath.replace(/\\/g, "/")}`);
@@ -121,7 +127,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
             url.pathname = `/${url.hostname}${url.pathname}`;
             url.hostname = "";
           }
-          return this.isListedLinkInScope(url.href, options) ? [url.href] : [];
+          return url.href;
         });
 
         logger.debug(`Found ${links.length} entries in ${filePath}`);
@@ -154,9 +160,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
                 virtualUrl.hostname = "";
               }
 
-              if (this.isListedLinkInScope(virtualUrl.href, options)) {
-                links.push(virtualUrl.href);
-              }
+              links.push(virtualUrl.href);
             }
             logger.debug(`Found ${links.length} entries in archive ${filePath}`);
             return {
@@ -257,23 +261,6 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   }
 
   /**
-   * Checks a listed entry against scope and patterns before it is returned.
-   *
-   * The crawl applies the same check to every link, but `WebScraperStrategy`
-   * calls `processItem` directly for an HTTP(S) root archive and queues what
-   * comes back under its own scope. Measured from the web URL, the `file://`
-   * members fall out of scope here, which keeps them out of a web crawl that
-   * cannot read them.
-   */
-  private isListedLinkInScope(url: string, options: ScraperOptions): boolean {
-    const allowed = this.shouldProcessUrl(url, options);
-    if (!allowed) {
-      logger.debug(`Skipping out-of-scope link: ${url}`);
-    }
-    return allowed;
-  }
-
-  /**
    * Excludes, besides what the patterns exclude, the files the crawl would not
    * reach under the current file-access settings: anything below the crawl root
    * with a hidden path segment unless `includeHidden` is on, and anything
@@ -293,7 +280,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   protected override async isExcluded(
     url: string,
     options: ScraperOptions,
-    context: { internalAllowedFileRoots?: string[] } = {},
+    context: { internalAllowedFileRoots?: string[] },
   ): Promise<boolean> {
     if (await super.isExcluded(url, options, context)) {
       return true;
@@ -310,11 +297,18 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     } catch {
       return false;
     }
-    const internalRoot = context.internalAllowedFileRoots
-      ?.map((root) => path.resolve(root))
-      .find((root) => relativeSegments(root, targetPath) !== null);
-    const root = internalRoot ?? path.resolve(fileUrlToPathLoose(options.url));
-    const segments = relativeSegments(root, targetPath);
+    let root = path.resolve(fileUrlToPathLoose(options.url));
+    let segments = relativeSegments(root, targetPath);
+    let isInternal = false;
+    for (const internalRoot of context.internalAllowedFileRoots ?? []) {
+      const internalSegments = relativeSegments(path.resolve(internalRoot), targetPath);
+      if (internalSegments) {
+        root = path.resolve(internalRoot);
+        segments = internalSegments;
+        isInternal = true;
+        break;
+      }
+    }
     if (!segments) {
       return false;
     }
@@ -323,19 +317,52 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       return true;
     }
 
-    if (!followSymlinks && internalRoot === undefined) {
+    if (!followSymlinks && !isInternal) {
       let current = root;
       for (const segment of segments) {
         current = path.join(current, segment);
-        const stats = await fs.lstat(current).catch(() => null);
-        // A segment that does not exist is inside an archive or gone; either
-        // way nothing further down can be a symlink on disk.
-        if (!stats) break;
-        if (stats.isSymbolicLink()) return true;
+        if (await this.isSymlink(current)) return true;
       }
     }
 
     return false;
+  }
+
+  /**
+   * Looks up whether `filePath` is a symlink, once per crawl. A path that does
+   * not exist, such as a member inside an archive, is not one.
+   */
+  private isSymlink(filePath: string): Promise<boolean> {
+    let lookup = this.symlinkLookups.get(filePath);
+    if (!lookup) {
+      lookup = fs
+        .lstat(filePath)
+        .then((stats) => stats.isSymbolicLink())
+        .catch(() => false);
+      this.symlinkLookups.set(filePath, lookup);
+    }
+    return lookup;
+  }
+
+  /**
+   * Runs the crawl with fresh symlink lookups, so a link created or removed
+   * since the last run is seen.
+   *
+   * @param options Scraper options for this crawl.
+   * @param progressCallback Receives each item's outcome.
+   * @param signal Cancels the crawl.
+   */
+  override async scrape(
+    options: ScraperOptions,
+    progressCallback: ProgressCallback<ScraperProgressEvent>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    this.symlinkLookups.clear();
+    try {
+      await super.scrape(options, progressCallback, signal);
+    } finally {
+      this.symlinkLookups.clear();
+    }
   }
 
   private async processArchiveEntry(

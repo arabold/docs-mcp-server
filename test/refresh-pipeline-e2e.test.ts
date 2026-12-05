@@ -183,19 +183,7 @@ describe("Refresh pipeline E2E", () => {
       await h.scrape();
       const scrapeRequestCount = site.requestsTo("/docs/internal/secret").length;
 
-      // The version's options change after it was indexed.
-      const { versionId } = await h.docService.requireVersion({
-        library: "test-lib",
-        version: "1.0.0",
-      });
-      const stored = await h.docService.getScraperOptions(versionId);
-      await h.docService.storeScraperOptions(versionId, {
-        ...stored?.options,
-        url: site.url("/"),
-        library: "test-lib",
-        version: "1.0.0",
-        excludePatterns: ["/docs/internal/**"],
-      });
+      await h.updateStoredOptions({ excludePatterns: ["/docs/internal/**"] });
       const refresh = await h.refresh();
 
       expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);

@@ -288,7 +288,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   protected async isExcluded(
     url: string,
     options: ScraperOptions,
-    _context: { internalAllowedFileRoots?: string[] } = {},
+    _context: { internalAllowedFileRoots?: string[] },
   ): Promise<boolean> {
     return !shouldIncludeUrl(url, options.includePatterns, options.excludePatterns);
   }
@@ -759,6 +759,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       // be offered again at a shallower depth later. Consuming a dedup slot
       // here would discard it.
       const childDepth = item.depth + 1;
+      const context = { internalAllowedFileRoots };
       const linkCandidates = await Promise.all(
         (childDepth > maxDepth ? [] : nextItems).map(async (value) => {
           let targetUrl: URL;
@@ -769,7 +770,9 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
             logger.warn(`❌ Invalid URL: ${value}`);
             return null;
           }
-          const context = { internalAllowedFileRoots };
+          // `shouldProcessUrl` already applied the patterns to the URL, so the
+          // base hook repeats that check; overrides add what the URL alone
+          // cannot tell, such as a GitHub file's repository path.
           if (
             !this.shouldProcessUrl(targetUrl.href, options, context) ||
             (await this.isExcluded(targetUrl.href, options, context))

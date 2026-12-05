@@ -467,14 +467,14 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       hasCompoundExtension ||
       isCommonTextFile
     ) {
-      return shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
+      return this.matchesPathPatterns(filePath, options);
     }
 
     // Fallback: check if unknown extension has text/* MIME type using MimeTypeUtils
     const mimeType = MimeTypeUtils.detectMimeTypeFromPath(filePath);
     if (mimeType?.startsWith("text/")) {
       logger.debug(`Including file with text MIME type: ${filePath} (${mimeType})`);
-      return shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
+      return this.matchesPathPatterns(filePath, options);
     }
 
     // Not a text file
@@ -565,26 +565,29 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
    *
    * @param url The URL to judge.
    * @param options Scraper options for this crawl.
-   * @param context Internal allowlist roots the item carries.
    * @returns True when the crawl must not admit the URL.
    */
   protected override async isExcluded(
     url: string,
     options: ScraperOptions,
-    context: { internalAllowedFileRoots?: string[] } = {},
   ): Promise<boolean> {
     let filePath: string | undefined;
     try {
       const info = this.parseGitHubUrl(url);
-      filePath =
-        info.isBlob && info.filePath ? decodeURIComponent(info.filePath) : undefined;
-    } catch {
-      filePath = undefined;
-    }
+      filePath = info.isBlob ? info.filePath : undefined;
+    } catch {}
     if (filePath === undefined) {
-      return super.isExcluded(url, options, context);
+      return super.isExcluded(url, options, {});
     }
-    return !shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
+    return !this.matchesPathPatterns(decodeURIComponent(filePath), options);
+  }
+
+  /**
+   * Applies the include and exclude patterns to a file's path in the
+   * repository, the one rule discovery and refresh share.
+   */
+  private matchesPathPatterns(filePath: string, options: ScraperOptions): boolean {
+    return shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
   }
 
   async processItem(
