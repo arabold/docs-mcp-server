@@ -33,7 +33,7 @@ describe("HTML Pipeline Website Tests", () => {
 
   describe("Salesforce Documentation", () => {
     it("should extract content from Chatter API documentation", async () => {
-      const url = "https://developer.salesforce.com/docs/atlas.en-us.chatterapi.meta/chatterapi/intro_working_with_chatter_connect.htm";
+      const url = "https://developer.salesforce.com/docs/platform/connect-rest-api/guide/intro_working_with_chatter_connect.html";
       
       const result = await fetchUrlTool.execute({
         url,
