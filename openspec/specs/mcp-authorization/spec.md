@@ -11,10 +11,6 @@ Authentication SHALL apply to the MCP endpoint served over HTTP.
 
 When `auth.enabled` is true for a process that serves that endpoint, the server SHALL require `auth.issuerUrl` and a public URL (`server.publicUrl`, or the deprecated `server.publicOrigin`). It SHALL refuse to start with an error naming the missing setting when either is absent.
 
-The `issuer` in the authorization server metadata the issuer publishes SHALL be identical to the configured `auth.issuerUrl`. Otherwise the server SHALL refuse to start with an error showing both values.
-
-`auth.audience` SHALL be optional. When it is unset, the expected token audience SHALL be the public URL of the MCP endpoint. When it is set, its value SHALL be the expected audience instead.
-
 Over stdio, authentication SHALL NOT apply: enabling it SHALL produce a warning and require no other setting.
 
 #### Scenario: Public URL missing
@@ -31,11 +27,25 @@ Over stdio, authentication SHALL NOT apply: enabling it SHALL produce a warning 
 - **THEN** the server SHALL refuse to start
 - **AND** the error SHALL name `auth.issuerUrl`
 
+#### Scenario: Authentication enabled over stdio
+
+- **WHEN** the `mcp` command starts over stdio with `auth.enabled` true and no issuer or public URL
+- **THEN** the server SHALL start
+- **AND** startup output SHALL warn that authentication does not apply to stdio
+
+### Requirement: Issuer metadata matches the configured issuer
+
+The `issuer` in the authorization server metadata the issuer publishes SHALL be identical to the configured `auth.issuerUrl`. Otherwise the server SHALL refuse to start with an error showing both values.
+
 #### Scenario: Issuer differs from the published issuer
 
 - **WHEN** `auth.issuerUrl` is `https://idp.example.com/`
 - **AND** the issuer's published metadata names `https://idp.example.com` as its `issuer`
 - **THEN** the server SHALL refuse to start with an error showing both values
+
+### Requirement: Expected token audience
+
+`auth.audience` SHALL be optional. When it is unset, the expected token audience SHALL be the public URL of the MCP endpoint. When it is set, its value SHALL be the expected audience instead.
 
 #### Scenario: Audience defaults to the MCP endpoint URL
 
@@ -48,12 +58,6 @@ Over stdio, authentication SHALL NOT apply: enabling it SHALL produce a warning 
 - **WHEN** authentication is enabled with `auth.audience` set to `https://mcp.example.com`
 - **THEN** the expected token audience SHALL be `https://mcp.example.com`
 
-#### Scenario: Authentication enabled over stdio
-
-- **WHEN** the `mcp` command starts over stdio with `auth.enabled` true and no issuer or public URL
-- **THEN** the server SHALL start
-- **AND** startup output SHALL warn that authentication does not apply to stdio
-
 ### Requirement: Protected resource metadata
 
 When authentication is enabled, the server SHALL publish OAuth 2.0 Protected Resource Metadata (RFC 9728) for its MCP endpoint:
@@ -63,9 +67,7 @@ When authentication is enabled, the server SHALL publish OAuth 2.0 Protected Res
 - `bearer_methods_supported` SHALL be `["header"]`.
 - `resource_name` SHALL be the server's title, or its name when no title is configured.
 
-The document SHALL be served in two places: at the public URL followed by `/.well-known/oauth-protected-resource/mcp`, and at the well-known location RFC 9728 derives from the MCP endpoint URL. The two coincide when the public URL has no path.
-
-Every value in the document SHALL come from configuration, never from the request's `Host` header. The document SHALL be readable from any origin (`Access-Control-Allow-Origin: *`), including through a CORS preflight. The server SHALL NOT serve a protected resource metadata document at the root well-known location.
+Every value in the document SHALL come from configuration, never from the request's `Host` header.
 
 #### Scenario: Metadata for the MCP endpoint
 
@@ -85,6 +87,18 @@ Every value in the document SHALL come from configuration, never from the reques
 - **WHEN** no server title is configured and `server.name` is `acme-docs`
 - **THEN** the document's `resource_name` SHALL be `acme-docs`
 
+#### Scenario: Host header differs from the public URL
+
+- **WHEN** a metadata request carries `Host: 10.9.8.7:6280`
+- **THEN** the document SHALL still describe the configured public URL
+- **AND** it SHALL NOT mention `10.9.8.7`
+
+### Requirement: Protected resource metadata locations
+
+The protected resource metadata document SHALL be served in two places: at the public URL followed by `/.well-known/oauth-protected-resource/mcp`, and at the well-known location RFC 9728 derives from the MCP endpoint URL. The two coincide when the public URL has no path. The server SHALL NOT serve a protected resource metadata document at the root well-known location.
+
+The document SHALL be readable from any origin (`Access-Control-Allow-Origin: *`), including through a CORS preflight.
+
 #### Scenario: RFC 9728 location for a path-hosted server
 
 - **WHEN** the public URL is `https://example.com/docs`
@@ -96,12 +110,6 @@ Every value in the document SHALL come from configuration, never from the reques
 - **WHEN** a client sends GET `/.well-known/oauth-protected-resource`
 - **THEN** the response SHALL be HTTP 404
 
-#### Scenario: Host header differs from the public URL
-
-- **WHEN** a metadata request carries `Host: 10.9.8.7:6280`
-- **THEN** the document SHALL still describe the configured public URL
-- **AND** it SHALL NOT mention `10.9.8.7`
-
 #### Scenario: Read from a browser on another origin
 
 - **WHEN** a browser on `https://inspector.example.com` fetches the metadata document
@@ -112,7 +120,7 @@ Every value in the document SHALL come from configuration, never from the reques
 When authentication is enabled, the MCP endpoint SHALL answer a request that lacks a valid bearer token with HTTP 401. The response SHALL carry a `WWW-Authenticate` header using the `Bearer` scheme, whose `resource_metadata` parameter is the public URL followed by `/.well-known/oauth-protected-resource/mcp`.
 
 - When the request carried no bearer token, the challenge SHALL carry no error code.
-- When a token was presented and rejected, the challenge SHALL carry `error="invalid_token"`. Its description SHALL be the same for every rejection reason, so the response does not reveal which check the token failed.
+- When a token was presented and rejected, the challenge SHALL carry `error="invalid_token"`.
 
 #### Scenario: No token
 
@@ -126,6 +134,10 @@ When authentication is enabled, the MCP endpoint SHALL answer a request that lac
 - **WHEN** a request to the MCP endpoint carries a bearer token the server rejects
 - **THEN** the response SHALL be HTTP 401
 - **AND** its `WWW-Authenticate` header SHALL carry `error="invalid_token"` and `resource_metadata`
+
+### Requirement: Token rejections do not reveal the failed check
+
+The description in the challenge for a rejected token SHALL be the same for every rejection reason, so the response does not reveal which check the token failed.
 
 #### Scenario: Rejection reason is not disclosed
 
@@ -241,10 +253,9 @@ On every bind, the server SHALL answer HTTP 403 to any request, and refuse any W
 
 A request without a `Host` header SHALL be served. The server SHALL log a warning naming a refused host, at most once per host.
 
-This stops DNS rebinding: a page on an attacker's domain that resolves to the server sends same-origin GET requests without an `Origin` header, and only its `Host` header gives it away.
-
 #### Scenario: DNS-rebound page reads the API
 
+- **GIVEN** a DNS-rebinding page on an attacker's domain that resolves to the server, which sends same-origin GET requests without an `Origin` header, so only its `Host` header gives it away
 - **WHEN** the server is bound to `127.0.0.1` with no public URL
 - **AND** a GET to the HTTP API carries `Host: attacker.example:6280` and no `Origin` header
 - **THEN** the response SHALL be HTTP 403

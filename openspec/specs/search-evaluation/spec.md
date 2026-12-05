@@ -54,7 +54,7 @@ For each query the benchmark MUST compute the following IR metrics against the q
 - `nDCG@k` for `k ∈ {5, 10}` using the graded qrel labels,
 - `Hit@k` for `k ∈ {1, 3, 5}`.
 
-These metrics MUST be computed deterministically from the ranked URL list returned by `SearchTool` — no LLM calls — and MUST be the headline numbers reported by the benchmark.
+They MUST be computed deterministically from the ranked URL list returned by `SearchTool` — no LLM calls — and MUST be the benchmark's headline numbers.
 
 #### Scenario: IR metrics require no LLM call
 - **WHEN** IR metrics are computed for a run
@@ -73,13 +73,15 @@ These metrics MUST be computed deterministically from the ranked URL list return
 
 ### Requirement: LLM-Judged Metrics Cover What IR Cannot
 
-The benchmark MUST also compute LLM-judged metrics for dimensions that cannot be derived from qrels alone:
-
-- **Chunk coherence** (1–5): is each returned chunk a self-contained unit, or does it begin/end mid-thought or mid-code-block?
-- **Content faithfulness** (1–5): does the chunk content faithfully reflect the source document, with no hallucinated text introduced by chunking?
-- **Answerability** (1–5): could a downstream LLM plausibly answer the query using only the returned chunks?
+The benchmark MUST also compute LLM-judged metrics, each scored 1–5, for dimensions that cannot be derived from qrels alone: **chunk coherence**, **content faithfulness** and **answerability**.
 
 Each rubric MUST define concrete anchor examples for scores 1, 3, and 5. LLM-judged scores MUST NOT be aggregated into the headline IR numbers; they are reported as a separate section.
+
+#### Scenario: Each judged dimension asks a defined question
+- **WHEN** a returned chunk set is judged
+- **THEN** chunk coherence rates whether each returned chunk is a self-contained unit, or begins/ends mid-thought or mid-code-block
+- **AND** content faithfulness rates whether the chunk content faithfully reflects the source document, with no hallucinated text introduced by chunking
+- **AND** answerability rates whether a downstream LLM could plausibly answer the query using only the returned chunks
 
 #### Scenario: Rubrics have anchored scales
 - **GIVEN** any LLM-judged metric configured in the benchmark
@@ -117,30 +119,27 @@ When LLM-judged metrics are computed the benchmark MUST use a judge model that i
 - a currently supported, non-deprecated model from a major provider (OpenAI, Anthropic, or Google),
 - invoked with `temperature: 0` (or the provider equivalent).
 
-The configuration MUST support running an optional **cross-judge sample** in which a randomly drawn subset of queries is also scored by a second judge model from a different provider, and the report MUST include the per-metric agreement (e.g. mean absolute score delta) between primary and secondary judges on that sample.
-
 #### Scenario: Outdated judge is rejected
 - **GIVEN** the judge is configured as a model marked deprecated in the benchmark's allowlist
 - **WHEN** the benchmark starts
 - **THEN** it exits with a non-zero status and names the deprecated model
+
+#### Scenario: Determinism on judge side
+- **WHEN** an LLM judge is invoked
+- **THEN** the invocation specifies `temperature: 0` (or provider equivalent)
+
+### Requirement: Optional Cross-Judge Sample
+
+The configuration MUST support running an optional **cross-judge sample** in which a randomly drawn subset of queries is also scored by a second judge model from a different provider, and the report MUST include the per-metric agreement (e.g. mean absolute score delta) between primary and secondary judges on that sample.
 
 #### Scenario: Cross-judge agreement is reported
 - **GIVEN** cross-judge sampling is enabled with sample size `n`
 - **WHEN** the benchmark completes
 - **THEN** the report includes, for each LLM-judged metric, the primary judge's mean score on the sample, the secondary judge's mean score on the same sample, and the mean absolute delta
 
-#### Scenario: Determinism on judge side
-- **WHEN** an LLM judge is invoked
-- **THEN** the invocation specifies `temperature: 0` (or provider equivalent)
-
 ### Requirement: Checked-In Baseline and Regression Behaviour
 
-The repository MUST contain a checked-in baseline artifact (e.g. `tests/search-eval/baseline.json`) capturing the dataset-level aggregate of every headline metric plus the configuration captured at the time the baseline was recorded. The benchmark MUST support two invocations:
-
-- a **measurement** run that computes metrics and compares them against the checked-in baseline, exiting non-zero when any headline metric regresses beyond a configured tolerance;
-- a **baseline-refresh** run that overwrites the baseline artifact with the current results and exits zero.
-
-Tolerances MUST be defined per metric in configuration (default: regression flagged when a headline metric drops by more than 5% relative, or when any per-intent breakdown drops by more than 10% relative).
+The repository MUST contain a checked-in baseline artifact (e.g. `tests/search-eval/baseline.json`) capturing the dataset-level aggregate of every headline metric plus the configuration captured at the time the baseline was recorded. The benchmark MUST support a **measurement** run that computes metrics and compares them against the checked-in baseline, exiting non-zero when any headline metric regresses beyond a configured tolerance. Tolerances MUST be defined per metric in configuration.
 
 #### Scenario: Regression fails the measurement run
 - **GIVEN** the checked-in baseline `MRR` is `0.62`
@@ -155,17 +154,26 @@ Tolerances MUST be defined per metric in configuration (default: regression flag
 - **THEN** the benchmark exits zero
 - **AND** the report flags `MRR` as an improvement
 
-#### Scenario: Baseline refresh overwrites
-- **GIVEN** a baseline artifact exists
-- **WHEN** the operator invokes the baseline-refresh run
-- **THEN** the artifact is replaced with the current run's metrics and configuration
-- **AND** the previous baseline values are recorded in version control history rather than the artifact itself
-
 #### Scenario: Missing baseline is a soft state
 - **GIVEN** no baseline artifact exists in the repository
 - **WHEN** a measurement run completes
 - **THEN** it exits zero
 - **AND** the report includes an explicit notice that no baseline was found and how to create one
+
+#### Scenario: Default tolerances
+- **GIVEN** no tolerance is configured for a metric
+- **WHEN** a measurement run compares against the baseline
+- **THEN** a regression is flagged when a headline metric drops by more than 5% relative, or when any per-intent breakdown drops by more than 10% relative
+
+### Requirement: Baseline Refresh
+
+The benchmark MUST support a **baseline-refresh** run that overwrites the baseline artifact with the current results and exits zero.
+
+#### Scenario: Baseline refresh overwrites
+- **GIVEN** a baseline artifact exists
+- **WHEN** the operator invokes the baseline-refresh run
+- **THEN** the artifact is replaced with the current run's metrics and configuration
+- **AND** the previous baseline values are recorded in version control history rather than the artifact itself
 
 ### Requirement: Reproducible Invocation Contract
 

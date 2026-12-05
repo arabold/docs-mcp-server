@@ -58,10 +58,11 @@ while the crawler descends and indexes nothing, so the indexed files agree.
 
 ## Refresh semantics
 
-Refresh jobs seed the queue from the database, so ignored paths are also checked
-when an item is processed. An indexed page that is now ignored reports as not
-found, which the existing refresh path deletes; a path never indexed contributes
-nothing. An archive member follows its physical archive file.
+The check lives in the strategy's `isExcluded` hook, which the crawl asks of
+every link it admits and a refresh asks of every stored page before fetching it.
+An indexed page that is now ignored is reported as excluded and deleted; a path
+never indexed is never queued. An archive member follows its physical archive
+file.
 
 ## Alternatives considered
 

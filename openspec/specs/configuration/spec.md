@@ -234,7 +234,7 @@ The system SHALL support `--json` and `--yaml` flags to control output format fo
 
 ### Requirement: Skip-Known-Trackers Flag Under Scraper
 
-The system SHALL expose a `scraper.skipKnownTrackers` boolean in the typed configuration schema, defaulting to `true`, that governs whether the built-in sub-resource blocklist is consulted during Playwright-driven page rendering. The flag SHALL participate in the standard configuration override chain (config file < environment variables < CLI arguments) and SHALL be persisted through the normal `loadConfig` auto-save path so that existing on-disk config files gain the new key with its default value on first start after upgrade.
+The system SHALL expose a `scraper.skipKnownTrackers` boolean in the typed configuration schema, defaulting to `true`, that governs whether the built-in sub-resource blocklist is consulted during Playwright-driven page rendering. The flag SHALL participate in the standard configuration override chain (config file < environment variables < CLI arguments). Existing on-disk config files SHALL gain the key with its default value on first start after upgrade.
 
 #### Scenario: Default value when not configured
 - **GIVEN** no configuration file or environment override sets `scraper.skipKnownTrackers`
@@ -390,15 +390,11 @@ The system SHALL expose configuration for outbound network and local file access
 - **THEN** symlink following for local file access SHALL default to disabled
 
 ### Requirement: Vector Dimension Configuration
-The system SHALL support a configurable vector dimension via the `embeddings.vectorDimension` configuration key. This value determines the size of the `documents_vec` virtual table column and the target dimension for vector padding/truncation.
+The system SHALL support a configurable vector dimension via the `embeddings.vectorDimension` configuration key. It sets the size of the `documents_vec` vector column and the dimension vectors are padded or truncated to.
 
-The configuration key SHALL follow the standard configuration precedence:
-1. Built-in default: `1536` (lowest priority)
-2. Configuration file (`config.yaml`, key `embeddings.vectorDimension`)
-3. Environment variable (`DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION`)
-4. CLI arguments (highest priority)
+The key SHALL follow the standard precedence: built-in default `1536` < configuration file (`config.yaml`) < environment variable (`DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION`) < CLI arguments.
 
-The Zod schema SHALL validate that `vectorDimension` is a positive integer (`>= 1`). Values of 0, negative numbers, or non-integers SHALL be rejected at configuration load time.
+Configuration loading SHALL reject any value that is not a positive integer (`>= 1`).
 
 #### Scenario: Default vector dimension
 - **WHEN** no `vectorDimension` override is specified
@@ -413,6 +409,10 @@ The Zod schema SHALL validate that `vectorDimension` is a positive integer (`>= 
 - **WHEN** `DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION` is set to `0`
 - **THEN** the system SHALL reject the configuration with an error message
 - **AND** startup SHALL fail
+
+#### Scenario: Negative vector dimension rejected
+- **WHEN** `DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION` is set to `-1`
+- **THEN** the system SHALL reject the configuration with an error message
 
 #### Scenario: Non-integer vector dimension rejected
 - **WHEN** `DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION` is set to `768.5`
@@ -502,7 +502,7 @@ The configuration system SHALL expose `server.name`, `server.title`, `server.ins
 - **THEN** the loaded configuration MUST treat it as unset so defaults apply
 
 ### Requirement: Default Server Instructions
-When neither `server.instructions` nor `server.instructionsFile` is configured, the MCP server SHALL send built-in instructions as `instructions` in the `initialize` result. The built-in instructions SHALL tell the model to search the indexed documentation before answering from memory, and how to find the libraries and versions that are indexed. They SHALL name only tools that the server offers in its current mode. Configured instructions SHALL replace the built-in instructions entirely. The built-in instructions SHALL NOT be a configuration value.
+When neither `server.instructions` nor `server.instructionsFile` is configured, the MCP server SHALL send built-in instructions as `instructions` in the `initialize` result. The built-in instructions SHALL tell the model to search the indexed documentation before answering from memory, and how to find the libraries and versions that are indexed. They SHALL name only tools that the server offers in its current mode. The built-in instructions SHALL NOT be a configuration value.
 
 #### Scenario: Built-in instructions when none are configured
 - **WHEN** neither `server.instructions` nor `server.instructionsFile` is configured
@@ -569,16 +569,7 @@ The Docker image SHALL default to an HTTP server reachable through a published c
 - **THEN** it SHALL retain TTY-based protocol auto-detection and default loopback binding
 
 ### Requirement: Server Public URL Configuration
-The configuration system SHALL expose an optional `server.publicUrl` setting: the absolute HTTP(S) URL at which clients reach the server, optionally including a path. It SHALL be settable from the configuration file, from the environment variable `DOCS_MCP_SERVER_PUBLIC_URL`, and with the `--public-url` flag on every long-running server command.
-
-The configuration system SHALL reject, with a clear validation error, a value that:
-
-- carries credentials, a query string, or a fragment;
-- uses a protocol other than `http` or `https`;
-- has a path with an empty segment (`//`);
-- has a path whose first segment names a route or file the server itself serves at its root, such as `mcp`, `api`, `assets` or `favicon.ico`, or `oauth`, where the removed OAuth proxy endpoints answered.
-
-A trailing slash SHALL be ignored.
+The configuration system SHALL expose an optional `server.publicUrl` setting: the absolute HTTP(S) URL at which clients reach the server, optionally including a path. It SHALL be settable from the configuration file, from the environment variable `DOCS_MCP_SERVER_PUBLIC_URL`, and with the `--public-url` flag on every long-running server command. A trailing slash SHALL be ignored.
 
 #### Scenario: Public URL absent by default
 - **WHEN** neither `server.publicUrl` nor `server.publicOrigin` is configured
@@ -600,6 +591,14 @@ A trailing slash SHALL be ignored.
 #### Scenario: Trailing slash is ignored
 - **WHEN** `server.publicUrl` is configured as `https://example.com/docs/`
 - **THEN** the canonical public URL MUST be `https://example.com/docs`
+
+### Requirement: Server Public URL Validation
+The configuration system SHALL reject, with a clear validation error, a `server.publicUrl` value that:
+
+- carries credentials, a query string, or a fragment;
+- uses a protocol other than `http` or `https`;
+- has a path with an empty segment (`//`);
+- has a path whose first segment names a route or file the server itself serves at its root, such as `mcp`, `api`, `assets` or `favicon.ico`, or `oauth`, where the removed OAuth proxy endpoints answered.
 
 #### Scenario: Invalid public URL
 - **WHEN** `server.publicUrl` is configured as `https://example.com/docs?x=1`
@@ -623,7 +622,15 @@ A trailing slash SHALL be ignored.
 - **AND** it MUST reject `https://example.com/docs//` too, since only a single trailing slash is ignored
 
 ### Requirement: Allowed Browser Origins Configuration
-The configuration system SHALL expose an optional `server.allowedOrigins` setting: a list of browser origins, beyond loopback and the public URL's origin, that may call the MCP endpoint. The hosts of these origins are also accepted in the `Host` header. It SHALL default to an empty list. It SHALL be settable from the configuration file and from the environment variable `DOCS_MCP_SERVER_ALLOWED_ORIGINS` as a JSON array. Each entry SHALL be an origin (`scheme://host` with an optional port and no path). Configuration loading SHALL reject any other value with a clear validation error. A trailing slash on an entry SHALL be ignored.
+The configuration system SHALL expose an optional `server.allowedOrigins` setting: a list of browser origins, beyond loopback and the public URL's origin, that may call the MCP endpoint. It SHALL be settable from the configuration file and from the environment variable `DOCS_MCP_SERVER_ALLOWED_ORIGINS` as a JSON array. Each entry SHALL be an origin (`scheme://host` with an optional port and no path); configuration loading SHALL reject any other value with a clear validation error.
+
+#### Scenario: Allowed origins empty by default
+- **WHEN** `server.allowedOrigins` is not configured
+- **THEN** the loaded configuration MUST set `server.allowedOrigins` to an empty list
+
+#### Scenario: Hosts of allowed origins are accepted
+- **WHEN** `server.allowedOrigins` contains `https://inspector.example.com`
+- **THEN** the host `inspector.example.com` MUST also be accepted in the `Host` header
 
 #### Scenario: Allowed origins from environment variable
 - **WHEN** `DOCS_MCP_SERVER_ALLOWED_ORIGINS` is set to `["https://inspector.example.com"]`
@@ -632,3 +639,7 @@ The configuration system SHALL expose an optional `server.allowedOrigins` settin
 #### Scenario: Entry that is not an origin
 - **WHEN** `server.allowedOrigins` contains `https://inspector.example.com/app`
 - **THEN** configuration loading MUST reject the value with a clear validation error
+
+#### Scenario: Trailing slash on an entry is ignored
+- **WHEN** `server.allowedOrigins` contains `https://inspector.example.com/`
+- **THEN** the entry MUST be accepted as the origin `https://inspector.example.com`

@@ -7,12 +7,12 @@ Defines the four counters a scrape job reports and the invariant relating them, 
 
 ### Requirement: Progress counter definitions
 
-A scrape job SHALL report four counters, each with a distinct meaning:
+A scrape job SHALL report four counters:
 
-- `totalDiscovered` — the number of distinct URLs admitted to the crawl queue over the life of the job, unbounded by `maxPages`.
-- `totalPages` — the number of items the job expects to process: the number of distinct URLs admitted to the crawl queue, clamped at the point where the crawl will stop. This is the denominator of the progress fraction. It is **not** the configured `maxPages` value.
-- `pagesScraped` — the number of queued items that have been dequeued and reached an outcome. This is the numerator of the progress fraction.
-- `pagesIndexed` — the number of processed items that produced stored content. This is **not** part of the progress fraction.
+- `totalDiscovered` — distinct URLs admitted to the crawl queue over the job's life, unbounded by `maxPages`.
+- `totalPages` — items the job expects to process: distinct URLs admitted to the queue, clamped where the crawl will stop. The progress denominator.
+- `pagesScraped` — queued items dequeued that reached an outcome. The progress numerator.
+- `pagesIndexed` — processed items that produced stored content. **Not** part of the progress fraction.
 
 #### Scenario: Denominator is not the configured limit
 - **GIVEN** a scrape configured with `maxPages: 1000`
@@ -40,10 +40,6 @@ A scrape job SHALL report four counters, each with a distinct meaning:
 
 Every item admitted to the queue SHALL eventually be dequeued and reach exactly one outcome, and each such outcome SHALL advance `pagesScraped` by exactly one. No queued item may be discarded without being counted.
 
-`totalPages` SHALL be computed as `min(urlsEnqueued, maxPages + processedWithoutContent)`, where `processedWithoutContent` is the number of items processed so far that did not produce stored content. The clamp SHALL be applied when the counter is initialised as well as when it is incremented, so that an initial queue larger than the limit cannot produce a denominator the numerator can never reach.
-
-The invariant applies to normal termination only. A crawl ended by cancellation, by the child-page failure-rate abort, or by an error raised at depth 0 SHALL terminate with `pagesScraped` below `totalPages`, and SHALL NOT be adjusted to appear complete.
-
 #### Scenario: Completed crawl reaches its denominator
 - **GIVEN** a crawl that queues 320 URLs and exhausts the queue
 - **WHEN** the crawl completes
@@ -65,6 +61,10 @@ The invariant applies to normal termination only. A crawl ended by cancellation,
 - **WHEN** any progress event is emitted during any crawl
 - **THEN** `pagesScraped` is less than or equal to `totalPages`
 
+### Requirement: The denominator is clamped where the crawl will stop
+
+`totalPages` SHALL be computed as `min(urlsEnqueued, maxPages + processedWithoutContent)`, where `processedWithoutContent` is the number of items processed so far that did not produce stored content. The clamp SHALL be applied when the counter is initialised as well as when it is incremented, so that an initial queue larger than the limit cannot produce a denominator the numerator can never reach.
+
 #### Scenario: Initial queue larger than the page limit
 - **GIVEN** a refresh whose initial queue contains 1500 stored pages
 - **AND** an effective `maxPages` of 1000
@@ -73,6 +73,10 @@ The invariant applies to normal termination only. A crawl ended by cancellation,
 - **THEN** `totalPages` is 1000, not 1500
 - **AND** `pagesScraped` reaches 1000
 - **AND** the reported progress percentage is 100
+
+### Requirement: An interrupted crawl does not claim completion
+
+The progress invariant applies to normal termination only. A crawl ended by cancellation, by the child-page failure-rate abort, or by an error raised at depth 0 SHALL terminate with `pagesScraped` below `totalPages`, and SHALL NOT be adjusted to appear complete.
 
 #### Scenario: Cancelled crawl does not claim completion
 - **GIVEN** a crawl cancelled partway through
@@ -155,17 +159,23 @@ a job completes. None of the three SHALL be live-only, and none SHALL have its
 post-completion value reconstructed from a different source with its own
 definition.
 
-`totalDiscovered` is deliberately not persisted. It describes work the crawl
-declined to queue rather than work it did, and it is only distinguishable from
-`totalPages` while a limit is clamping an in-flight crawl. A restarted job
-re-derives it from its own run.
-
-Rows written before the content-producing counter existed SHALL carry a null value for it, not zero, and consumers SHALL render null as unknown. A caller that omits the value SHALL leave any stored value untouched rather than clearing it.
+`totalDiscovered` is deliberately not persisted: it describes work the crawl
+declined to queue, and differs from `totalPages` only while a limit clamps an
+in-flight crawl.
 
 #### Scenario: Counters survive a restart
 - **GIVEN** a completed scrape job
 - **WHEN** the process restarts and the job record is read back
 - **THEN** `pagesScraped`, `totalPages` and `pagesIndexed` report the values they held at completion
+
+#### Scenario: A restarted job re-derives the discovered count
+- **GIVEN** a job resumed after a process restart
+- **WHEN** it reports `totalDiscovered`
+- **THEN** the value is re-derived from its own run, not read from the job record
+
+### Requirement: A missing indexed count reads as unknown
+
+Rows written before the content-producing counter existed SHALL carry a null value for it, not zero, and consumers SHALL render null as unknown. A caller that omits the value SHALL leave any stored value untouched rather than clearing it.
 
 #### Scenario: Omitting the indexed count preserves it
 - **GIVEN** a stored job record carrying a content-producing count
@@ -186,18 +196,7 @@ Rows written before the content-producing counter existed SHALL carry a null val
 
 ### Requirement: The page limit bounds indexed pages
 
-The effective `maxPages` SHALL bound `pagesIndexed`, not `pagesScraped`. A crawl SHALL continue while its queue is non-empty and fewer than `maxPages` pages have produced stored content. Items that are processed without producing content — unchanged pages, deleted pages, resources skipped as unprocessable, directory listings, and ignored failures — SHALL NOT consume the budget.
-
-`pagesIndexed` SHALL count distinct pages, not store writes. Two routes can reach one document — a published Markdown file and the HTML page it represents resolve to a single identity — and both are written, because deciding which representation to keep belongs to the store. Only the first of them SHALL advance `pagesIndexed` or consume the budget; counting the second spends a unit of the limit on a page that was never added.
-
-`pagesIndexed` SHALL NOT exceed `maxPages`, and SHALL equal the number of pages the crawl stored.
-
-#### Scenario: A second representation of a stored page is not a new page
-- **GIVEN** a crawl configured with `maxPages: 3`
-- **AND** a site where one document is reachable both as a Markdown file and as an HTML page, alongside two other pages
-- **WHEN** the crawl completes
-- **THEN** three distinct pages are stored
-- **AND** `pagesIndexed` is 3
+The effective `maxPages` SHALL bound `pagesIndexed`, not `pagesScraped`. A crawl SHALL continue while its queue is non-empty and fewer than `maxPages` pages have produced stored content. Items processed without producing content — unchanged pages, deleted pages, resources skipped as unprocessable, directory listings, and ignored failures — SHALL NOT consume the budget. `pagesIndexed` SHALL NOT exceed `maxPages`.
 
 #### Scenario: Limit delivers the requested number of pages
 - **GIVEN** a crawl configured with `maxPages: 100`
@@ -225,11 +224,22 @@ The effective `maxPages` SHALL bound `pagesIndexed`, not `pagesScraped`. A crawl
 - **WHEN** any crawl terminates
 - **THEN** `pagesIndexed` is less than or equal to the effective `maxPages`
 
+### Requirement: Indexed pages are counted once per page
+
+`pagesIndexed` SHALL count distinct pages, not store writes, and SHALL equal the number of pages the crawl stored. Two routes can reach one document — a published Markdown file and the HTML page it represents resolve to a single identity — and both are written, because deciding which representation to keep belongs to the store. Only the first of them SHALL advance `pagesIndexed` or consume the budget; counting the second spends a unit of the limit on a page that was never added.
+
+#### Scenario: A second representation of a stored page is not a new page
+- **GIVEN** a crawl configured with `maxPages: 3`
+- **AND** a site where one document is reachable both as a Markdown file and as an HTML page, alongside two other pages
+- **WHEN** the crawl completes
+- **THEN** three distinct pages are stored
+- **AND** `pagesIndexed` is 3
+
 ### Requirement: Every outcome emits a progress event naming that outcome
 
-Each dequeued item SHALL emit exactly one progress event when it reaches its outcome, including outcomes that produce no content, so that the processed count is observable rather than advancing silently.
+Each dequeued item SHALL emit exactly one progress event when it reaches its outcome, including outcomes with no content, so the processed count never advances silently.
 
-Each event SHALL name its outcome explicitly. Consumers SHALL NOT infer the outcome from the absence of a result, because a null result alone cannot distinguish a page that is unchanged from a page that is now empty. The outcomes are: **stored**, **unchanged**, **absent**, **empty**, **skipped**, and **failed**. `pagesIndexed` counts exactly the **stored** outcome.
+Each event SHALL name its outcome explicitly. Consumers SHALL NOT infer the outcome from a missing result, which cannot distinguish an unchanged page from an empty one. The outcomes are: **stored**, **unchanged**, **absent**, **empty**, **skipped**, and **failed**. `pagesIndexed` counts exactly the **stored** outcome.
 
 #### Scenario: Unchanged and empty are distinguishable
 - **GIVEN** one page that responds `304 Not Modified`
@@ -261,8 +271,6 @@ Each event SHALL name its outcome explicitly. Consumers SHALL NOT infer the outc
 
 When a resource is fetched successfully, its pipeline runs without error, and the result contains no extractable content, the system SHALL record the page as existing with no content. Any previously stored content for that page SHALL be replaced, and the response's `etag` and `last_modified` SHALL be stored, because the response is an accurate statement that the page is empty.
 
-When the pipeline reports errors and produces no content, the system SHALL leave any previously stored content for that page unchanged and SHALL NOT store the response's `etag`. The page therefore keeps the validator from its last successful extraction, and the next refresh is conditional on that one rather than on the failed response's. Because the resource has moved on from the validator being sent, the server answers with content instead of `304 Not Modified`, and the extraction is retried. Storing the failed response's validator would instead earn a `304` and never retry, making a transient extraction failure permanent.
-
 #### Scenario: Page that became genuinely empty
 - **GIVEN** a stored page with previously indexed content
 - **AND** a refresh in which the page responds `200` and its pipeline runs without error but extracts no text
@@ -270,6 +278,16 @@ When the pipeline reports errors and produces no content, the system SHALL leave
 - **THEN** the page still exists in the index with no content
 - **AND** its previous content is no longer searchable
 - **AND** its `etag` is updated to the value from this response
+
+#### Scenario: An empty page persists across refreshes cheaply
+- **GIVEN** a page recorded as empty with a stored `etag`
+- **WHEN** the next refresh runs and the server responds `304 Not Modified`
+- **THEN** the page remains recorded as empty
+- **AND** no content is written
+
+### Requirement: A failed extraction keeps the previous content and validator
+
+When the pipeline reports errors and produces no content, the system SHALL leave any previously stored content for that page unchanged and SHALL NOT store the response's `etag`. The page keeps the validator from its last successful extraction, so the next refresh is conditional on that one and the extraction is retried. Storing the failed response's validator would earn a `304` and never retry, making a transient extraction failure permanent.
 
 #### Scenario: Extraction failure does not empty the page
 - **GIVEN** a stored page with previously indexed content
@@ -282,11 +300,5 @@ When the pipeline reports errors and produces no content, the system SHALL leave
 - **GIVEN** a page whose `etag` was withheld after an extraction failure
 - **WHEN** the next refresh runs
 - **THEN** the request carries the validator from the last successful extraction, not the failed response's
-- **AND** the server answers with content rather than `304 Not Modified`
+- **AND** the server answers with content rather than `304 Not Modified`, because the resource has moved on from that validator
 - **AND** a successful extraction restores its content
-
-#### Scenario: An empty page persists across refreshes cheaply
-- **GIVEN** a page recorded as empty with a stored `etag`
-- **WHEN** the next refresh runs and the server responds `304 Not Modified`
-- **THEN** the page remains recorded as empty
-- **AND** no content is written

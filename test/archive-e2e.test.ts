@@ -6,11 +6,12 @@
  * `file:///docs/archive.zip/guide.md`, and search finds the members' text.
  */
 
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PipelineJobStatus } from "../src/pipeline/types";
+import { mockSite } from "./mock-site";
 import { usePipelineHarness } from "./pipeline-harness";
 
 // Resolved, because the file access policy does not follow symlinks by default.
@@ -36,6 +37,7 @@ const archiveUrl = (archive: string) => pathToFileURL(path.join(FIXTURES_DIR, ar
 const memberUrl = (archive: string, member: string) => `${archiveUrl(archive)}/${member}`;
 
 describe("Local archive E2E", () => {
+  const site = mockSite("http://archives.example.com");
   const h = usePipelineHarness({
     library: "archive-lib",
     version: "1.0.0",
@@ -56,6 +58,19 @@ describe("Local archive E2E", () => {
     );
     const hits = await h.search("old blacksmith");
     expect(hits.map((hit) => hit.url)).toContain(memberUrl("archive.zip", "html.html"));
+  });
+
+  it("completes a crawl that starts at an archive served over HTTP", async () => {
+    // The web crawl unpacks a root archive to a temporary file. Its members are
+    // `file://` URLs the web strategy cannot read, so they must stay out of the
+    // queue however deep the crawl may go.
+    site.page("/docs.zip", readFileSync(path.join(FIXTURES_DIR, "archive.zip")), {
+      type: "application/zip",
+    });
+
+    const job = await h.scrape({ url: site.url("/docs.zip"), maxDepth: 2 });
+
+    expect(job.status, job.errorMessage ?? undefined).toBe(PipelineJobStatus.COMPLETED);
   });
 
   it.each(["archive.tar", "archive.tgz"])("indexes the members of %s", async (archive) => {

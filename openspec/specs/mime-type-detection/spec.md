@@ -119,8 +119,8 @@ The system SHALL extract programming language identifiers from MIME types for sy
 ### Requirement: Dual Content Type Tracking
 
 The system SHALL store two distinct MIME type values for each indexed page:
-1. `source_content_type`: The MIME type of the original fetched resource (e.g., `text/html`, `application/pdf`, `text/x-typescript`), as reported by the HTTP Content-Type header or detected from the file extension.
-2. `content_type`: The MIME type of the post-processing content stored in chunks (e.g., `text/markdown` after HTML-to-markdown conversion, or the original MIME type if the pipeline does not transform the format).
+1. `source_content_type`: The MIME type of the original fetched resource, as reported by the HTTP Content-Type header or detected from the file extension.
+2. `content_type`: The MIME type of the post-processing content stored in chunks, or the original MIME type if the pipeline does not transform the format.
 
 Both values SHALL be stored on the `pages` table. Chunks inherit the page-level values via JOIN.
 
@@ -178,7 +178,6 @@ Downstream consumers SHALL use the appropriate MIME type field for their purpose
 - **Assembly strategy selection** SHALL use `content_type` (processed) to determine how to reassemble chunks.
 - **Content rendering** (web UI, MCP search results) SHALL use `content_type` (processed) to decide rendering format (markdown vs. code block).
 - **Display labels** (MIME type badge in web UI) SHALL use `source_content_type` (original) to inform users of the original document format.
-- **Search API results** SHALL expose both values: `mimeType` (processed, for backward compatibility) and `sourceMimeType` (original).
 
 #### Scenario: Assembly strategy uses processed type for HTML-converted content
 - **GIVEN** a page with `source_content_type` = `text/html` and `content_type` = `text/markdown`
@@ -190,6 +189,10 @@ Downstream consumers SHALL use the appropriate MIME type field for their purpose
 - **WHEN** the result is rendered in the web UI
 - **THEN** the MIME type badge displays `text/html`
 - **AND** the content is rendered as markdown
+
+### Requirement: Search Results Expose Both Content Types
+
+Search API results SHALL expose both values: `mimeType` (processed, for backward compatibility) and `sourceMimeType` (original).
 
 #### Scenario: Search API returns both types
 - **GIVEN** a search result for a page with both MIME types stored
@@ -214,18 +217,10 @@ The system SHALL provide a database migration that adds `source_content_type` to
 ### Requirement: Pipeline Capability As Single Source of Truth
 The system SHALL determine whether a MIME type can be processed by consulting the configured content pipelines, not by consulting a separate list. A single predicate SHALL be derived from `PipelineFactory.createStandardPipelines()` and SHALL be the only mechanism by which non-pipeline code answers the question "can this content type be processed?".
 
-This extends the existing single-source-of-truth rule for extension-to-MIME detection: `MimeTypeUtils.detectMimeTypeFromPath()` remains the only way to map a path to a MIME type, and the capability predicate becomes the only way to map a MIME type to a processing verdict.
-
 #### Scenario: Crawl filters consult the predicate
 - **WHEN** a discovered-link filter or a fetcher decides whether content is processable
 - **THEN** it calls the capability predicate
 - **AND** it does not compare against any locally defined list of extensions or MIME types
-
-#### Scenario: Predicate composes with path detection
-- **GIVEN** a URL path ending in `.pdf`
-- **WHEN** the processability of the link is evaluated
-- **THEN** `MimeTypeUtils.detectMimeTypeFromPath()` yields `application/pdf`
-- **AND** the capability predicate is evaluated against that value
 
 #### Scenario: Support for a format is declared in exactly one place
 - **GIVEN** the system gains or loses support for a content format
@@ -233,10 +228,19 @@ This extends the existing single-source-of-truth rule for extension-to-MIME dete
 - **THEN** every consumer of the capability predicate reflects the change
 - **AND** no other file requires editing
 
+### Requirement: Path Detection Composes With the Capability Predicate
+The existing single-source-of-truth rule for extension-to-MIME detection extends to processability: `MimeTypeUtils.detectMimeTypeFromPath()` SHALL remain the only way to map a path to a MIME type, and the capability predicate SHALL be the only way to map a MIME type to a processing verdict.
+
+#### Scenario: Predicate composes with path detection
+- **GIVEN** a URL path ending in `.pdf`
+- **WHEN** the processability of the link is evaluated
+- **THEN** `MimeTypeUtils.detectMimeTypeFromPath()` yields `application/pdf`
+- **AND** the capability predicate is evaluated against that value
+
 ### Requirement: Binary Media Classification
 The system SHALL provide a classifier that reports whether a MIME type names binary media, defined as the `image/*`, `video/*`, `audio/*`, and `font/*` families. Classification SHALL be case-insensitive.
 
-`application/*` SHALL NOT be classified as binary media. The `mime` package resolves several plain-text script extensions to `application/*` types — `.csh` to `application/x-csh`, `.tcl` to `application/x-tcl`, `.bat` to `application/x-msdownload`, `.scm` to `application/vnd.lotus-screencam`, `.ps` to `application/postscript` — and treating that family as binary would cause pre-request filtering to discard text files that pipelines read correctly.
+`application/*` SHALL NOT be classified as binary media. The `mime` package resolves several plain-text script extensions to `application/*` types, and treating that family as binary would cause pre-request filtering to discard text files that pipelines read correctly.
 
 #### Scenario: Media families are classified as binary
 - **WHEN** the classifier is given `image/png`, `video/mp4`, `audio/mpeg`, or `font/woff2`
@@ -247,6 +251,7 @@ The system SHALL provide a classifier that reports whether a MIME type names bin
 - **THEN** it returns false for each
 
 #### Scenario: Misclassified script types are not binary media
+- **GIVEN** the `mime` package resolves `.csh` to `application/x-csh`, `.tcl` to `application/x-tcl`, `.bat` to `application/x-msdownload`, `.scm` to `application/vnd.lotus-screencam`, and `.ps` to `application/postscript`
 - **WHEN** the classifier is given `application/x-csh`, `application/x-tcl`, `application/x-msdownload`, `application/vnd.lotus-screencam`, or `application/postscript`
 - **THEN** it returns false for each
 

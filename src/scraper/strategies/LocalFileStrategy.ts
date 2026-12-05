@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ProgressCallback } from "../../types";
-import { ScraperAccessPolicy } from "../../utils/accessPolicy";
+import { fileUrlToPathLoose, ScraperAccessPolicy } from "../../utils/accessPolicy";
 import { type ArchiveAdapter, getArchiveAdapter } from "../../utils/archive";
 import type { AppConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
@@ -16,6 +16,7 @@ import {
   GitignoreFilter,
   isMissingPathError,
 } from "../utils/gitignore";
+import { shouldIncludeUrl } from "../utils/patternMatcher";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 
 /**
@@ -25,6 +26,39 @@ import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrate
 function compareCodePoints(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
+
+/**
+ * Returns the `file:///` URL the crawl records for a local path.
+ */
+function toFileUrl(filePath: string): string {
+  // Constructed with the URL class for proper encoding, then forced to an
+  // empty host so the URL always reads `file:///...`.
+  const url = new URL(`file://${filePath.replace(/\\/g, "/")}`);
+  if (url.hostname !== "") {
+    url.pathname = `/${url.hostname}${url.pathname}`;
+    url.hostname = "";
+  }
+  return url.href;
+}
+
+/**
+ * Returns the path segments of `target` below `root`, an empty list when they
+ * are the same path, or null when `target` is not inside `root`.
+ */
+function relativeSegments(root: string, target: string): string[] | null {
+  const relative = path.relative(root, target);
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return null;
+  }
+  return relative.split(path.sep).filter(Boolean);
+}
+
+/** A path's own entry: its `lstat`, null when it does not exist, or the error reading it. */
+type EntryLookup = Awaited<ReturnType<typeof fs.lstat>> | Error | null;
 
 /**
  * LocalFileStrategy handles crawling and scraping of local files and folders using file:// URLs.
@@ -42,6 +76,14 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   private readonly fileFetcher: FileFetcher;
   private readonly pipelines: ContentPipeline[];
   private readonly accessPolicy: ScraperAccessPolicy;
+  /**
+   * Each path's own entry (`lstat`), per crawl: null when it does not exist,
+   * such as a member inside an archive, and an error when it cannot be read.
+   * Siblings share their ancestors, so each directory is looked at once rather
+   * than once for every entry below it.
+   */
+  private readonly entryLookups = new Map<string, Promise<EntryLookup>>();
+  /** The `.gitignore` rules of this crawl, when `respectGitignore` is on. */
   private gitignoreFilter: GitignoreFilter | null = null;
 
   constructor(config: AppConfig) {
@@ -49,75 +91,6 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     this.fileFetcher = new FileFetcher(config.scraper);
     this.pipelines = PipelineFactory.createStandardPipelines(config);
     this.accessPolicy = new ScraperAccessPolicy(config.scraper.security);
-  }
-
-  async scrape(
-    options: ScraperOptions,
-    progressCallback: ProgressCallback<ScraperProgressEvent>,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    this.gitignoreFilter = null;
-
-    if (options.respectGitignore) {
-      const resolvedRoot = await this.accessPolicy.resolveFileAccess(
-        options.url,
-        options.internalAllowedFileRoots,
-      );
-      try {
-        const rootStats = await fs.stat(resolvedRoot.filePath);
-        if (rootStats.isDirectory()) {
-          this.gitignoreFilter = new GitignoreFilter(resolvedRoot.filePath);
-          await this.warnAboutRulesAboveRoot(resolvedRoot.filePath);
-        }
-      } catch (error) {
-        if (!isMissingPathError(error)) {
-          throw error;
-        }
-      }
-    }
-
-    await super.scrape(options, progressCallback, signal);
-  }
-
-  /** Warns that a crawl rooted below a repository root does not apply that repository's rules. */
-  private async warnAboutRulesAboveRoot(rootDirectory: string): Promise<void> {
-    const repositoryRoot = await findRepositoryRootAbove(rootDirectory);
-    if (!repositoryRoot) {
-      return;
-    }
-
-    logger.warn(
-      `⚠️  ${rootDirectory} is inside the Git repository at ${repositoryRoot}. ` +
-        `Only .gitignore files at or below the indexed folder are applied, so any ` +
-        `rules higher up in that repository are ignored. Index the repository root ` +
-        `to apply them.`,
-    );
-  }
-
-  /**
-   * Whether a path is excluded by the active `.gitignore` cascade. Symlinks are
-   * tested as plain paths, because Git records them as blobs, so a
-   * directory-only rule (`link/`) never matches one.
-   */
-  private async isGitignored(
-    targetPath: string,
-    stats: Awaited<ReturnType<typeof fs.lstat>>,
-  ): Promise<boolean> {
-    return (
-      this.gitignoreFilter?.isIgnored(
-        targetPath,
-        !stats.isSymbolicLink() && stats.isDirectory(),
-      ) ?? false
-    );
-  }
-
-  /** Result for a gitignored path: an already indexed page reports as gone, so a refresh deletes it. */
-  private gitignoredResult(item: QueueItem): ProcessItemResult {
-    return {
-      url: item.url,
-      links: [],
-      status: item.pageId === undefined ? FetchStatus.SUCCESS : FetchStatus.NOT_FOUND,
-    };
   }
 
   async processItem(
@@ -138,20 +111,10 @@ export class LocalFileStrategy extends BaseScraperStrategy {
 
     try {
       try {
-        // With filtering on, look at the link itself first: a gitignored
-        // symlink must be skipped without resolving what it points at.
-        const pathStats = this.gitignoreFilter
-          ? await fs.lstat(filePath)
-          : await fs.stat(filePath);
-
-        if (await this.isGitignored(filePath, pathStats)) {
-          logger.debug(`Skipping gitignored path: ${filePath}`);
-          return this.gitignoredResult(item);
-        }
-
-        stats = pathStats.isSymbolicLink() ? await fs.stat(filePath) : pathStats;
+        stats = await fs.stat(filePath);
       } catch (error) {
-        if (isMissingPathError(error)) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") {
           // File not found or path component is not a directory (maybe archive traversal)
           // Check if it's a virtual path inside an archive
           const resolved = await this.resolveVirtualPath(filePath);
@@ -172,18 +135,6 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         }
       }
 
-      // An archive member has no filesystem entry of its own, so the physical
-      // archive decides for everything inside it.
-      if (
-        !stats &&
-        archivePath &&
-        this.gitignoreFilter &&
-        (await this.gitignoreFilter.isIgnored(archivePath, false))
-      ) {
-        logger.debug(`Skipping gitignored path: ${archivePath}`);
-        return this.gitignoredResult(item);
-      }
-
       // Handle physical directory
       if (stats?.isDirectory()) {
         // Pages get their row ids in crawl order, which search uses to break
@@ -192,56 +143,14 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         // Node promises neither, so sort explicitly to crawl the same way on
         // every platform.
         const contents = (await fs.readdir(filePath)).sort(compareCodePoints);
-        const visibleContents = this.config.scraper.security.fileAccess.includeHidden
-          ? contents
-          : contents.filter((name) => !name.startsWith("."));
-        const followSymlinks = this.config.scraper.security.fileAccess.followSymlinks;
-        // Only return links that pass shouldProcessUrl
-        const linkEntries = await Promise.all(
-          visibleContents.map(async (name) => {
-            const entryPath = path.join(filePath, name);
-            const entryStats =
-              !followSymlinks || this.gitignoreFilter
-                ? await fs.lstat(entryPath).catch(() => null)
-                : null;
-            if (!followSymlinks && entryStats?.isSymbolicLink()) {
-              return null;
-            }
+        // Hidden entries and symlinks are left out when the crawl admits links,
+        // by `isExcluded`, so a refresh applies the same rule to stored pages.
+        const links = contents.map((name) => {
+          const entryPath = path.join(filePath, name);
+          return toFileUrl(entryPath);
+        });
 
-            // An entry that cannot be stat'ed (removed mid-crawl, or in a
-            // directory that is listable but not searchable) is skipped too.
-            if (
-              this.gitignoreFilter &&
-              (!entryStats || (await this.isGitignored(entryPath, entryStats)))
-            ) {
-              logger.debug(`Skipping unreadable or gitignored entry: ${entryPath}`);
-              return null;
-            }
-
-            // Construct valid file URL using URL class to ensure proper encoding and structure
-            const url = new URL(`file://${entryPath.replace(/\\/g, "/")}`);
-            // Ensure we always have file:/// format (empty host)
-            if (url.hostname !== "") {
-              url.pathname = `/${url.hostname}${url.pathname}`;
-              url.hostname = "";
-            }
-
-            return url.href;
-          }),
-        );
-        const links = linkEntries
-          .filter((url): url is string => Boolean(url))
-          .filter((url) => {
-            const allowed = this.shouldProcessUrl(url, options);
-            if (!allowed) {
-              logger.debug(`Skipping out-of-scope link: ${url}`);
-            }
-            return allowed;
-          });
-
-        logger.debug(
-          `Found ${links.length} files in ${filePath} (from ${visibleContents.length} entries)`,
-        );
+        logger.debug(`Found ${links.length} entries in ${filePath}`);
         return { url: item.url, links, isContainer: true, status: FetchStatus.SUCCESS };
       }
 
@@ -265,18 +174,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
 
               // Normalize windows separators if any in entry path (rare in standard zips but possible in display)
               const fullVirtualPath = path.join(filePath, entryPath).replace(/\\/g, "/");
-              const virtualUrl = new URL(`file://${fullVirtualPath}`);
-              if (virtualUrl.hostname !== "") {
-                virtualUrl.pathname = `/${virtualUrl.hostname}${virtualUrl.pathname}`;
-                virtualUrl.hostname = "";
-              }
-
-              if (
-                this.shouldProcessUrl(virtualUrl.href, options) &&
-                this.isVisibleArchiveEntry(entry.path)
-              ) {
-                links.push(virtualUrl.href);
-              }
+              links.push(toFileUrl(fullVirtualPath));
             }
             logger.debug(`Found ${links.length} entries in archive ${filePath}`);
             return {
@@ -376,15 +274,163 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     return { archive: null, inner: null, adapter: null };
   }
 
-  private isVisibleArchiveEntry(entryPath: string): boolean {
-    if (this.config.scraper.security.fileAccess.includeHidden) {
+  /**
+   * Excludes, besides what the patterns exclude, the files the crawl would not
+   * reach: anything inside a folder or archive below the crawl root that an
+   * exclude pattern names, anything below the crawl root with a hidden path
+   * segment unless `includeHidden` is on, and anything reached through a
+   * symlink below the crawl root unless `followSymlinks` is on, and anything
+   * the crawl root's `.gitignore` files name when `respectGitignore` is on.
+   * Archive members count their path inside the archive as segments.
+   *
+   * Segments at or above the crawl root are the user's own choice and are not
+   * judged; the access policy decides whether that root may be read at all.
+   *
+   * @param url The `file://` URL to judge.
+   * @param options Scraper options for this crawl.
+   * @param context Internal allowlist roots the item carries, for the base.
+   * @returns True when the crawl must not admit the URL.
+   */
+  protected override async isExcluded(
+    url: string,
+    options: ScraperOptions,
+    context: { internalAllowedFileRoots?: string[] },
+  ): Promise<boolean> {
+    if (await super.isExcluded(url, options, context)) {
       return true;
     }
 
-    return !entryPath
-      .split(/[\\/]+/)
-      .filter(Boolean)
-      .some((segment) => segment.startsWith("."));
+    let targetPath: string;
+    try {
+      targetPath = path.resolve(fileUrlToPathLoose(url));
+    } catch {
+      return false;
+    }
+    const root = path.resolve(fileUrlToPathLoose(options.url));
+    const segments = relativeSegments(root, targetPath);
+    if (!segments) {
+      return false;
+    }
+
+    // A crawl reaches the file through each folder or archive below the root
+    // and does not enter one an exclude pattern names, such as `**/private`.
+    let ancestor = root;
+    for (const segment of segments.slice(0, -1)) {
+      ancestor = path.join(ancestor, segment);
+      if (!shouldIncludeUrl(toFileUrl(ancestor), undefined, options.excludePatterns)) {
+        return true;
+      }
+    }
+
+    const { includeHidden, followSymlinks } = this.config.scraper.security.fileAccess;
+    if (!includeHidden && segments.some((segment) => segment.startsWith("."))) {
+      return true;
+    }
+
+    if (!followSymlinks) {
+      let current = root;
+      for (const segment of segments) {
+        current = path.join(current, segment);
+        const entry = await this.lookUpEntry(current);
+        if (entry && !(entry instanceof Error) && entry.isSymbolicLink()) return true;
+      }
+    }
+
+    return this.isGitignored(targetPath);
+  }
+
+  /**
+   * Whether the active `.gitignore` rules name a path. Symlinks are tested as
+   * plain paths, because Git records them as blobs, so a directory-only rule
+   * (`link/`) never matches one. A path without an entry of its own, such as an
+   * archive member, is judged through its parents, and an entry that cannot be
+   * read is left out, as the listing could not tell what it is.
+   */
+  private async isGitignored(targetPath: string): Promise<boolean> {
+    if (!this.gitignoreFilter) {
+      return false;
+    }
+    const entry = await this.lookUpEntry(targetPath);
+    if (entry instanceof Error) {
+      logger.debug(`Skipping unreadable entry: ${targetPath}`);
+      return true;
+    }
+    return this.gitignoreFilter.isIgnored(targetPath, entry?.isDirectory() ?? false);
+  }
+
+  /** Looks up a path's own entry, once per crawl. */
+  private lookUpEntry(filePath: string): Promise<EntryLookup> {
+    let lookup = this.entryLookups.get(filePath);
+    if (!lookup) {
+      lookup = fs
+        .lstat(filePath)
+        .catch((error: unknown) =>
+          isMissingPathError(error)
+            ? null
+            : error instanceof Error
+              ? error
+              : new Error(String(error)),
+        );
+      this.entryLookups.set(filePath, lookup);
+    }
+    return lookup;
+  }
+
+  /**
+   * Runs the crawl with fresh entry lookups, so a link created or removed since
+   * the last run is seen, and with the `.gitignore` rules as they are now.
+   *
+   * @param options Scraper options for this crawl.
+   * @param progressCallback Receives each item's outcome.
+   * @param signal Cancels the crawl.
+   */
+  override async scrape(
+    options: ScraperOptions,
+    progressCallback: ProgressCallback<ScraperProgressEvent>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    this.entryLookups.clear();
+    this.gitignoreFilter = options.respectGitignore
+      ? await this.createGitignoreFilter(options)
+      : null;
+    try {
+      await super.scrape(options, progressCallback, signal);
+    } finally {
+      this.entryLookups.clear();
+      this.gitignoreFilter = null;
+    }
+  }
+
+  /**
+   * Builds the `.gitignore` filter for a crawl rooted at a directory, and warns
+   * when that directory sits below a repository root whose rules it cannot see.
+   */
+  private async createGitignoreFilter(
+    options: ScraperOptions,
+  ): Promise<GitignoreFilter | null> {
+    const { filePath } = await this.accessPolicy.resolveFileAccess(
+      options.url,
+      options.internalAllowedFileRoots,
+    );
+    const root = path.resolve(filePath);
+    const rootStats = await fs.stat(root).catch((error: unknown) => {
+      if (isMissingPathError(error)) return null;
+      throw error;
+    });
+    if (!rootStats?.isDirectory()) {
+      return null;
+    }
+
+    const repositoryRoot = await findRepositoryRootAbove(root);
+    if (repositoryRoot) {
+      logger.warn(
+        `⚠️  ${root} is inside the Git repository at ${repositoryRoot}. ` +
+          `Only .gitignore files at or below the indexed folder are applied, so any ` +
+          `rules higher up in that repository are ignored. Index the repository root ` +
+          `to apply them.`,
+      );
+    }
+    return new GitignoreFilter(root);
   }
 
   private async processArchiveEntry(
