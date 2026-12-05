@@ -8,12 +8,10 @@ Defines the hybrid search system combining vector similarity and full-text searc
 ### Requirement: Hybrid Search Mode
 When vector search is enabled (embeddings initialized successfully), the system SHALL execute both vector similarity search and full-text search in parallel using a single SQL CTE query:
 
-- **Vector search**: Uses `sqlite-vec` extension with `documents_vec MATCH` for cosine distance similarity.
-- **Full-text search**: Uses SQLite FTS5 with `documents_fts MATCH` and BM25 scoring.
+- **Vector search**: Uses the `sqlite-vec` extension for cosine distance similarity.
+- **Full-text search**: Uses SQLite FTS5 with BM25 scoring.
 
-Results from both searches SHALL be combined via a `LEFT JOIN`, ensuring that results from either search method are included. A chunk that matches only in vector search or only in FTS SHALL still appear in the results.
-
-**Code reference:** `src/store/DocumentStore.ts:1521-1617`
+Results from both searches SHALL be combined so that a chunk that matches only in vector search or only in FTS still appears in the results.
 
 #### Scenario: Query matches in both vector and FTS
 - **WHEN** a search query matches chunks via both vector similarity and full-text search
@@ -42,8 +40,6 @@ Where:
 - `vecRank` and `ftsRank` are 1-based positional ranks from each search method
 
 Results SHALL be sorted by descending RRF score so the most relevant results appear first.
-
-**Code reference:** `src/store/DocumentStore.ts:149-194`
 
 #### Scenario: Equal weight ranking
 - **WHEN** `search.weightVec` and `search.weightFts` are both 1
@@ -88,20 +84,17 @@ When vector search is disabled (no embedding model configured, missing credentia
 - **THEN** results SHALL be ordered by score descending: 8.7, 5.2, 3.1
 
 ### Requirement: FTS Query Construction
-The system SHALL construct FTS5 queries from user input using a quote-aware tokenizer with the following rules:
-
-- **Unquoted terms**: `foo bar` produces `"foo bar" OR "foo" OR "bar"` -- both a phrase match and individual term matches are attempted.
-- **Quoted phrases**: `"exact phrase"` preserves the exact phrase match in the FTS query.
-- **Mixed input**: `test "exact phrase" word` produces `"test exact phrase word" OR "test" OR "exact phrase" OR "word"`.
-- **Stop words**: unquoted English stop words (Lucene's default list: "the", "to", "is", ...) are not added as individual terms. They stay in the full phrase and in quoted phrases. When no other term with a letter or digit is left (`is it in the`, `is it in the ?`), all words are kept as individual terms.
+The system SHALL construct FTS5 queries from user input using a quote-aware tokenizer. Unquoted terms SHALL produce both a phrase match of the whole input and individual term matches. Quoted phrases SHALL be preserved as exact phrase matches.
 
 This dual approach (phrase + individual terms) ensures both exact and partial matches are returned. The output is an unparenthesized OR chain; all tokens are individually quoted for FTS5 safety.
-
-**Code reference:** `src/store/DocumentStore.ts:606-691`
 
 #### Scenario: Simple multi-word query
 - **WHEN** the search query is `react hooks`
 - **THEN** the FTS query SHALL include both a phrase match `"react hooks"` and individual term matches `"react" OR "hooks"`
+
+#### Scenario: Unquoted terms
+- **WHEN** the search query is `foo bar`
+- **THEN** the FTS query SHALL be `"foo bar" OR "foo" OR "bar"`
 
 #### Scenario: Exact phrase query
 - **WHEN** the search query is `"useEffect cleanup"`
@@ -110,6 +103,13 @@ This dual approach (phrase + individual terms) ensures both exact and partial ma
 #### Scenario: Mixed query with quotes
 - **WHEN** the search query is `testing "react hooks" guide`
 - **THEN** the FTS query SHALL combine full phrase, individual terms, and the preserved quoted phrase
+
+#### Scenario: Mixed input with exact output
+- **WHEN** the search query is `test "exact phrase" word`
+- **THEN** the FTS query SHALL be `"test exact phrase word" OR "test" OR "exact phrase" OR "word"`
+
+### Requirement: FTS Stop Words
+Unquoted English stop words (Lucene's default list: "the", "to", "is", ...) SHALL NOT be added to the FTS query as individual terms. They SHALL stay in the full phrase and in quoted phrases. When no other term with a letter or digit is left, all words SHALL be kept as individual terms.
 
 #### Scenario: Stop words are not individual terms
 - **WHEN** the search query is `how to use the hooks`
@@ -122,12 +122,10 @@ This dual approach (phrase + individual terms) ensures both exact and partial ma
 ### Requirement: Overfetch Strategy
 The system SHALL overfetch results from both search methods beyond the requested `limit` to improve recall before RRF ranking:
 
-- **FTS overfetch**: `limit * overfetchFactor` (default `overfetchFactor` = 2, configurable via `search.overfetchFactor`)
-- **Vector overfetch**: `limit * overfetchFactor * vectorMultiplier` (default `vectorMultiplier` = 10, configurable via `search.vectorMultiplier`)
+- **FTS overfetch**: `limit * overfetchFactor` (`search.overfetchFactor`, default 2)
+- **Vector overfetch**: `limit * overfetchFactor * vectorMultiplier` (`search.vectorMultiplier`, default 10)
 
 The higher vector overfetch factor compensates for the semantic nature of vector search, where relevant results may appear at lower similarity ranks.
-
-**Code reference:** `src/store/DocumentStore.ts:1527-1530`
 
 #### Scenario: Default overfetch with limit 10
 - **WHEN** the search limit is 10
@@ -145,15 +143,11 @@ The higher vector overfetch factor compensates for the semantic nature of vector
 The FTS5 search SHALL use BM25 field weights assigned positionally to the FTS5 column order (`content, title, url, path`):
 
 | FTS5 Column (positional order) | Weight | Rationale |
-|-------------------------------|--------|-----------|
+|---|---|---|
 | `content` | 10.0 | Body content matches are the strongest relevance signals |
 | `title` | 1.0 | Baseline weight for title matches |
 | `url` | 5.0 | URL matches indicate topical relevance (path segments in URLs) |
 | `path` | 1.0 | Section path matches provide supplementary context |
-
-The `bm25()` call is `bm25(documents_fts, 10.0, 1.0, 5.0, 1.0)`, where arguments map to FTS5 columns in declaration order.
-
-**Code reference:** `src/store/DocumentStore.ts:1551, 1629`, `db/migrations/009-add-pages-table.sql:89-95`
 
 #### Scenario: Content match is weighted heavily
 - **WHEN** the search query is `installation`

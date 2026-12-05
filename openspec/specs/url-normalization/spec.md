@@ -7,12 +7,12 @@ Defines how a URL is reduced to a comparable form, so that two spellings of the 
 
 ### Requirement: Normalization serves two distinct purposes
 
-Normalization produces a value used in two ways, and the two have different tolerances:
+Normalization produces a value used in two ways, with different tolerances:
 
-- A **comparison key**, used to decide whether a URL has already been seen and whether it is the crawl's start URL. A key may be more aggressive than the URL it came from, because it is never shown to anyone or requested.
-- A **page identity**, the URL a page is recorded and cited under. An identity SHALL remain a URL that resolves to the page, because readers follow it.
+- A **comparison key** decides whether a URL has been seen or is the crawl's start URL. Never shown or requested, it may be more aggressive than its URL.
+- A **page identity** is the URL a page is recorded and cited under. It SHALL remain a URL that resolves to the page, because readers follow it.
 
-Every transformation SHALL be safe for both uses. A transformation that cannot be is not a normalization but a guess, and belongs to the caller that can afford it.
+Every transformation SHALL be safe for both uses. One that is not is a guess, and belongs to the caller that can afford it.
 
 #### Scenario: A key is never presented
 - **WHEN** a URL is normalized for comparison
@@ -25,12 +25,12 @@ Every transformation SHALL be safe for both uses. A transformation that cannot b
 
 ### Requirement: Transformations applied
 
-Normalization SHALL apply the following, each because two spellings differing only in that respect address the same resource:
+Normalization SHALL apply the following, each because spellings differing only in that respect address the same resource:
 
-- **Trailing slashes** are removed, except from a path that is only a slash — a site's root has no shorter form.
-- **Directory index files** resolve to the directory they index, because a server serves the same bytes for both.
-- **Fragments** are removed, because a fragment selects a position within a page rather than a page.
-- **Query strings** are retained, because a query commonly selects *which* resource is served rather than where to look inside one.
+- **Trailing slashes** are removed, except from a path that is only a slash: a site's root has no shorter form.
+- **Directory index files** resolve to their directory, which serves the same bytes.
+- **Fragments** are removed: a fragment selects a position within a page, not a page.
+- **Query strings** are retained: a query often selects which resource is served.
 
 #### Scenario: Trailing slash
 - **WHEN** two URLs differ only by a trailing slash
@@ -54,11 +54,15 @@ Normalization SHALL apply the following, each because two spellings differing on
 
 ### Requirement: Case is preserved where it is significant
 
-Normalization SHALL NOT change the case of a URL's path, query or fragment, and case folding SHALL NOT be offered as an option. Those components are case-sensitive: two paths differing only in case may address two different documents, and treating them as one drops a page from the index without reporting anything.
+Normalization SHALL NOT change the case of a URL's path, query or fragment, and SHALL NOT offer case folding as an option. Those components are case-sensitive: two paths differing only in case may address different documents, and merging them silently drops a page.
 
-Scheme and host are case-insensitive, and parsing a URL already renders them in lower case. Normalization inherits that and SHALL NOT be read as requiring the input's original spelling of either — preserving a meaningless distinction would split one host into two.
+Scheme and host are case-insensitive, and parsing a URL renders them in lower case. Normalization inherits that and SHALL NOT be read as requiring the input's spelling of either, which would split one host into two.
 
-Some servers do serve paths case-insensitively, and on those a case-sensitive key indexes one document twice. That is the safer failure: a duplicate is visible and can be recognised, while a page that was never fetched leaves nothing behind to notice.
+#### Scenario: A case-insensitive server yields a duplicate, not a gap
+- **GIVEN** a server that serves paths case-insensitively
+- **WHEN** two URLs differing only in path case are normalized
+- **THEN** the results differ and the one document is indexed twice
+- **AND** this is the accepted failure, because a duplicate is visible while a page never fetched leaves nothing to notice
 
 #### Scenario: Paths differing only in case are distinct
 - **GIVEN** two URLs whose paths differ only in case
@@ -83,14 +87,15 @@ Some servers do serve paths case-insensitively, and on those a case-sensitive ke
 
 ### Requirement: Fragment handling follows the crawl's fragment policy
 
-When a crawl treats fragments as routes rather than positions — a hash-routed site, where the fragment selects which page is shown — normalization SHALL leave fragments intact, and SHALL leave the surrounding URL intact with them. Trimming a trailing slash ahead of a route fragment produces a URL the site does not serve.
+When a crawl treats fragments as routes rather than positions (a hash-routed site, where the fragment selects which page is shown), normalization SHALL leave fragments intact, and the surrounding URL with them: trimming a trailing slash ahead of a route fragment yields a URL the site does not serve.
 
-The exemption SHALL be decided per URL. It follows from a URL carrying a route fragment, not from the crawl's policy alone: a URL with no fragment is an ordinary URL whichever policy is in force, and exempting it too would leave a site's `/docs` and `/docs/` recorded as two pages.
+The exemption SHALL be decided per URL, from the URL carrying a route fragment, not from the crawl's policy alone. A URL with no fragment is an ordinary URL whichever policy is in force.
 
 #### Scenario: A URL without a fragment is normalized either way
 - **GIVEN** a crawl that treats fragments as routes
 - **WHEN** a URL carrying no fragment is normalized
 - **THEN** the transformations above are applied to it
+- **AND** a site's `/docs` and `/docs/` are recorded as one page, not two
 
 #### Scenario: Hash-routed URLs keep their fragments
 - **GIVEN** a crawl that treats fragments as routes
@@ -104,9 +109,15 @@ The exemption SHALL be decided per URL. It follows from a URL carrying a route f
 
 ### Requirement: A derived identity does not replace the retrieval location
 
-An identity may be derived rather than observed: a representation resolves to the page it represents, and spellings differing only by a trailing slash or fragment resolve to one page. Deriving it SHALL NOT discard the location the content was retrieved from, which remains recorded alongside.
+An identity may be derived rather than observed. Deriving it SHALL NOT discard the location the content was retrieved from, which remains recorded alongside.
 
-They answer different questions. The identity asserts where a page lives; the retrieval location is a fact about where its bytes came from. A refetch SHALL use the retrieval location, because that is what produced the stored content, and a stored validator SHALL be returned only to the resource that issued it. The identity is derived, so nothing guarantees it resolves; the retrieval location is known to.
+The identity asserts where a page lives but, being derived, is not guaranteed to resolve; the retrieval location records where its bytes came from and is known to. A refetch SHALL use the retrieval location, because it produced the stored content, and a stored validator SHALL be returned only to the resource that issued it.
+
+#### Scenario: An identity is derived from what was retrieved
+- **GIVEN** content retrieved from a representation of a page, or from a spelling that differs from the page's only by a trailing slash or fragment
+- **WHEN** the page is recorded
+- **THEN** its identity names the one page represented, whether or not that URL is served
+- **AND** the location the content was retrieved from is recorded alongside
 
 #### Scenario: Refetching uses the retrieval location
 - **GIVEN** a page whose identity differs from where its content was retrieved
