@@ -57,8 +57,12 @@ function relativeSegments(root: string, target: string): string[] | null {
   return relative.split(path.sep).filter(Boolean);
 }
 
-/** A path's own entry: its `lstat`, null when it does not exist, or the error reading it. */
-type EntryLookup = Awaited<ReturnType<typeof fs.lstat>> | Error | null;
+/**
+ * What `lstat` tells about a path's own entry: whether it is a symlink or a
+ * directory, `"missing"` when it does not exist, such as a member inside an
+ * archive, or `"unreadable"` when it cannot be looked at.
+ */
+type EntryLookup = { symlink: boolean; directory: boolean } | "missing" | "unreadable";
 
 /**
  * LocalFileStrategy handles crawling and scraping of local files and folders using file:// URLs.
@@ -77,10 +81,8 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   private readonly pipelines: ContentPipeline[];
   private readonly accessPolicy: ScraperAccessPolicy;
   /**
-   * Each path's own entry (`lstat`), per crawl: null when it does not exist,
-   * such as a member inside an archive, and an error when it cannot be read.
-   * Siblings share their ancestors, so each directory is looked at once rather
-   * than once for every entry below it.
+   * Each path's own entry, per crawl. Siblings share their ancestors, so each
+   * directory is looked at once rather than once for every entry below it.
    */
   private readonly entryLookups = new Map<string, Promise<EntryLookup>>();
   /** The `.gitignore` rules of this crawl, when `respectGitignore` is on. */
@@ -332,45 +334,56 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       for (const segment of segments) {
         current = path.join(current, segment);
         const entry = await this.lookUpEntry(current);
-        if (entry && !(entry instanceof Error) && entry.isSymbolicLink()) return true;
+        if (typeof entry === "object" && entry.symlink) return true;
       }
     }
 
-    return this.isGitignored(targetPath);
+    return this.isGitignored(root, segments);
   }
 
   /**
-   * Whether the active `.gitignore` rules name a path. Symlinks are tested as
-   * plain paths, because Git records them as blobs, so a directory-only rule
-   * (`link/`) never matches one. A path without an entry of its own, such as an
-   * archive member, is judged through its parents, and an entry that cannot be
-   * read is left out, as the listing could not tell what it is.
+   * Whether the active `.gitignore` rules name a path below the crawl root.
+   * Symlinks are tested as plain paths, because Git records them as blobs, so a
+   * directory-only rule (`link/`) never matches one. An archive member has no
+   * entry of its own, so the archive file decides for it, as Git never looks
+   * inside one. An entry that cannot be looked at is tested as a file, so the
+   * rules still apply and anything else reports its own error when fetched.
    */
-  private async isGitignored(targetPath: string): Promise<boolean> {
+  private async isGitignored(root: string, segments: string[]): Promise<boolean> {
     if (!this.gitignoreFilter) {
       return false;
     }
-    const entry = await this.lookUpEntry(targetPath);
-    if (entry instanceof Error) {
-      logger.debug(`Skipping unreadable entry: ${targetPath}`);
-      return true;
+
+    // The nearest path with an entry of its own: the target itself, or for an
+    // archive member the archive file it sits in.
+    for (let depth = segments.length; depth > 0; depth--) {
+      const candidate = path.join(root, ...segments.slice(0, depth));
+      const entry = await this.lookUpEntry(candidate);
+      if (entry === "missing") continue;
+      if (depth < segments.length && typeof entry === "object" && entry.directory) {
+        break;
+      }
+      // `lstat` reports a symlink as a symlink, never as a directory.
+      const isDirectory = typeof entry === "object" && entry.directory;
+      return this.gitignoreFilter.isIgnored(candidate, isDirectory);
     }
-    return this.gitignoreFilter.isIgnored(targetPath, entry?.isDirectory() ?? false);
+
+    // A path that no longer exists, such as a deleted page on a refresh.
+    return this.gitignoreFilter.isIgnored(path.join(root, ...segments), false);
   }
 
   /** Looks up a path's own entry, once per crawl. */
   private lookUpEntry(filePath: string): Promise<EntryLookup> {
     let lookup = this.entryLookups.get(filePath);
     if (!lookup) {
-      lookup = fs
-        .lstat(filePath)
-        .catch((error: unknown) =>
-          isMissingPathError(error)
-            ? null
-            : error instanceof Error
-              ? error
-              : new Error(String(error)),
-        );
+      lookup = fs.lstat(filePath).then(
+        (stats): EntryLookup => ({
+          symlink: stats.isSymbolicLink(),
+          directory: stats.isDirectory(),
+        }),
+        (error: unknown): EntryLookup =>
+          isMissingPathError(error) ? "missing" : "unreadable",
+      );
       this.entryLookups.set(filePath, lookup);
     }
     return lookup;

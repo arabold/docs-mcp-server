@@ -144,6 +144,17 @@ describe("Local .gitignore filtering E2E", () => {
     }
   });
 
+  it("judges archive members by the archive file alone", async () => {
+    // Git never looks inside the archive, and a directory-only rule never
+    // matches a file.
+    await write(".gitignore", "*.html\narchive.zip/\n");
+    await fs.copyFile(FIXTURE_ARCHIVE, path.join(root, "archive.zip"));
+
+    await scrape({ respectGitignore: true });
+
+    expect(await h.storedUrls()).toContain(fileUrl("archive.zip", "html.html"));
+  });
+
   describe("on refresh", () => {
     it("removes a file that has since become ignored", async () => {
       await write("keep.md");
@@ -173,6 +184,30 @@ describe("Local .gitignore filtering E2E", () => {
       } finally {
         statSpy.mockRestore();
       }
+    });
+
+    it("keeps a page whose entry cannot be looked at", async () => {
+      await write(".gitignore", "ignored.md\n");
+      await write("keep.md");
+      await scrape({ respectGitignore: true });
+
+      const keepPath = path.join(root, "keep.md");
+      const realLstat = fs.lstat.bind(fs);
+      const lstatSpy = vi.spyOn(fs, "lstat").mockImplementation((async (
+        target: Parameters<typeof fs.lstat>[0],
+      ) => {
+        if (String(target) === keepPath) {
+          throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+        }
+        return realLstat(target);
+      }) as typeof fs.lstat);
+      try {
+        await h.refresh();
+      } finally {
+        lstatSpy.mockRestore();
+      }
+
+      expect(await h.storedUrls()).toEqual([fileUrl("keep.md")]);
     });
 
     it("removes the members of an archive that has since become ignored", async () => {

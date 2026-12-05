@@ -111,14 +111,22 @@ When a refresh runs with `respectGitignore` enabled, the scraper SHALL report pr
 - **AND** `.gitignore` now matches `archive.zip`
 - **THEN** the system SHALL report that page as deleted
 
-### Requirement: Traversal tolerates unreadable entries
+### Requirement: Filtering tolerates what it cannot read
 
-An entry that cannot be inspected while filtering is active SHALL be skipped rather than failing its containing directory or the job.
+An entry that cannot be inspected while filtering is active SHALL be judged by its path as a file, so it is neither deleted on refresh nor allowed to fail its containing directory. A `.gitignore` that cannot be read SHALL be skipped with a warning, as Git does, rather than failing the job.
 
-#### Scenario: Unreadable directory entry is skipped
+#### Scenario: Unreadable directory entry is judged by its path
 - **WHEN** a directory listing succeeds but one entry cannot be stat'ed
-- **THEN** the system SHALL skip that entry
+- **THEN** the system SHALL skip that entry only if the rules name its path
 - **AND** the system SHALL index the directory's remaining entries
+
+#### Scenario: Indexed page that cannot be inspected is kept on refresh
+- **WHEN** a refresh cannot stat an indexed page that no rule names
+- **THEN** the system SHALL NOT delete that page as ignored
+
+#### Scenario: Unreadable .gitignore is skipped
+- **WHEN** a `.gitignore` file cannot be read
+- **THEN** the system SHALL log a warning and apply the other `.gitignore` files
 
 ### Requirement: The option persists with the version
 

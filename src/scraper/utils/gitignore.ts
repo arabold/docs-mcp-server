@@ -4,6 +4,7 @@ import path from "node:path";
 // pinned to one version because its patch releases change how patterns match.
 // The comparison with real `git` in `gitignore.test.ts` checks a version bump.
 import ignore from "ignore";
+import { logger } from "../../utils/logger";
 
 type IgnoreMatcher = ReturnType<typeof ignore>;
 
@@ -84,7 +85,10 @@ export class GitignoreFilter {
       : parent;
   }
 
-  /** Reads a directory's `.gitignore`, with nested rules rewritten relative to the root. */
+  /**
+   * Reads a directory's `.gitignore`, with nested rules rewritten relative to
+   * the root. A file that cannot be read is skipped with a warning.
+   */
   private async loadPatterns(
     directory: string,
     relativeDirectory: string,
@@ -103,10 +107,13 @@ export class GitignoreFilter {
         ignoreCase: await this.resolveIgnoreCase(ignorePath, stats),
       };
     } catch (error) {
-      if (isMissingPathError(error)) {
-        return null;
+      // Git skips a .gitignore it cannot read with a warning, and so does the crawl.
+      if (!isMissingPathError(error)) {
+        logger.warn(
+          `⚠️  Could not read ${ignorePath}, so its rules are not applied: ${error}`,
+        );
       }
-      throw error;
+      return null;
     }
   }
 

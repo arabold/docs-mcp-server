@@ -3,7 +3,17 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { logger } from "../../utils/logger";
 import { findRepositoryRootAbove, GitignoreFilter } from "./gitignore";
 
 describe("GitignoreFilter", () => {
@@ -78,6 +88,37 @@ describe("GitignoreFilter", () => {
     await expect(
       filter.isIgnored(path.join(rootDirectory, "Secrets"), true),
     ).resolves.toBe(filesystemIgnoresCase);
+  });
+
+  it("skips a .gitignore it cannot read with a warning, as Git does", async () => {
+    await write(".gitignore", "*.md\n");
+    await write("nested/.gitignore", "*.txt\n");
+    const unreadable = path.join(rootDirectory, "nested", ".gitignore");
+    const realReadFile = fs.readFile.bind(fs);
+    const readSpy = vi.spyOn(fs, "readFile").mockImplementation(((
+      ...args: Parameters<typeof fs.readFile>
+    ) => {
+      if (String(args[0]) === unreadable) {
+        return Promise.reject(
+          Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+        );
+      }
+      return realReadFile(...args);
+    }) as typeof fs.readFile);
+    vi.mocked(logger.warn).mockClear();
+    const filter = new GitignoreFilter(rootDirectory, { ignoreCase: false });
+
+    try {
+      await expect(
+        filter.isIgnored(path.join(rootDirectory, "nested", "notes.txt"), false),
+      ).resolves.toBe(false);
+      await expect(
+        filter.isIgnored(path.join(rootDirectory, "nested", "notes.md"), false),
+      ).resolves.toBe(true);
+    } finally {
+      readSpy.mockRestore();
+    }
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(unreadable));
   });
 
   it("does not apply rules outside the crawl root", async () => {

@@ -463,7 +463,7 @@ describe("LocalFileStrategy", () => {
   });
 
   describe("respectGitignore", () => {
-    it("skips an unreadable entry instead of failing the whole directory", async () => {
+    it("judges an entry that cannot be looked at by its path alone", async () => {
       const strategy = new LocalFileStrategy(appConfig);
       const options: ScraperOptions = {
         url: "file:///testdir",
@@ -479,6 +479,7 @@ describe("LocalFileStrategy", () => {
         {
           "/testdir/.gitignore": "ignored.md\n",
           "/testdir/keep.md": "# Keep",
+          "/testdir/ignored.md": "# Unreadable and ignored",
           "/testdir/locked.md": "# Unreadable",
         },
         "/",
@@ -491,7 +492,7 @@ describe("LocalFileStrategy", () => {
       const lstatSpy = vi.spyOn(vol.promises, "lstat").mockImplementation((async (
         target: string,
       ) => {
-        if (String(target) === "/testdir/locked.md") {
+        if (["/testdir/ignored.md", "/testdir/locked.md"].includes(String(target))) {
           throw Object.assign(new Error("EACCES: permission denied"), {
             code: "EACCES",
           });
@@ -505,8 +506,10 @@ describe("LocalFileStrategy", () => {
         lstatSpy.mockRestore();
       }
 
+      // The rules still apply to it, and a fetch tells what it is.
       expect(storedCalls(progressCallback).map(([event]) => event.currentUrl)).toEqual([
         "file:///testdir/keep.md",
+        "file:///testdir/locked.md",
       ]);
     });
   });
