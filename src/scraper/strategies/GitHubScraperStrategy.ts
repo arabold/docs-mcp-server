@@ -12,6 +12,7 @@ import type {
   ScraperProgressEvent,
   ScrapeSummary,
 } from "../types";
+import { evaluateUrlPatterns } from "../utils/patternMatcher";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 import type {
   GitHubRepoInfo,
@@ -233,6 +234,23 @@ const COMMON_TEXT_FILES: readonly string[] = [
   ".npmrc",
 ];
 
+/** Removes leading and trailing slashes from a repository path. */
+function trimSlashes(value: string): string {
+  return value.replace(/^\/+|\/+$/g, "");
+}
+
+/**
+ * Decodes a repository path taken from a blob URL. Discovery builds those URLs
+ * from raw tree paths, so `docs/100%.md` arrives unescaped and is kept as it is.
+ */
+function decodeRepoPath(urlPath: string): string {
+  try {
+    return decodeURIComponent(urlPath);
+  } catch {
+    return urlPath;
+  }
+}
+
 /**
  * GitHubScraperStrategy is a discovery strategy that orchestrates the scraping of both
  * GitHub repository code and wiki pages. When given a GitHub repository URL, it will:
@@ -257,24 +275,14 @@ const COMMON_TEXT_FILES: readonly string[] = [
  * - Automatically discovers and scrapes both wiki and code content
  * - Graceful handling when wikis don't exist or are inaccessible
  */
-/**
- * Decodes a repository path taken from a blob URL. Discovery builds those URLs
- * from raw tree paths, so `docs/100%.md` arrives unescaped and is kept as it is.
- */
-function decodeRepoPath(urlPath: string): string {
-  try {
-    return decodeURIComponent(urlPath);
-  } catch {
-    return urlPath;
-  }
-}
-
 export class GitHubScraperStrategy extends BaseScraperStrategy {
   private readonly httpFetcher: HttpFetcher;
   private readonly wikiProcessor: GitHubWikiProcessor;
   private readonly repoProcessor: GitHubRepoProcessor;
   private resolvedAuthHeaders?: Record<string, string>;
   private resolvedAuthKey?: string;
+  /** Folder a `/tree/<branch>/<path>` start URL names, measured from the repo root. */
+  private treeRootDirectory?: string;
 
   constructor(config: AppConfig) {
     super(config);
@@ -478,25 +486,14 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       (name) => fileNameLower === name || fileNameLower.startsWith(`${name}.`),
     );
 
-    // If file passes known checks, include it
-    if (
+    // Known text files, else any extension whose MIME type is text/*.
+    return (
       hasTextExtension ||
       hasDocumentExtension ||
       hasCompoundExtension ||
-      isCommonTextFile
-    ) {
-      return true;
-    }
-
-    // Fallback: check if unknown extension has text/* MIME type using MimeTypeUtils
-    const mimeType = MimeTypeUtils.detectMimeTypeFromPath(filePath);
-    if (mimeType?.startsWith("text/")) {
-      logger.debug(`Including file with text MIME type: ${filePath} (${mimeType})`);
-      return true;
-    }
-
-    // Not a text file
-    return false;
+      isCommonTextFile ||
+      MimeTypeUtils.detectMimeTypeFromPath(filePath)?.startsWith("text/") === true
+    );
   }
 
   /**
@@ -507,12 +504,12 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       return true;
     }
 
-    const trimmedSubPath = subPath.replace(/^\/+/, "").replace(/\/+$/, "");
+    const trimmedSubPath = trimSlashes(subPath);
     if (trimmedSubPath.length === 0) {
       return true;
     }
 
-    const normalizedPath = path.replace(/^\/+/, "").replace(/\/+$/, "");
+    const normalizedPath = trimSlashes(path);
     if (normalizedPath === trimmedSubPath) {
       return true;
     }
@@ -602,12 +599,11 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     if (filePath === undefined) {
       return super.getExclusion(url, options, context);
     }
-    let rootDirectory: string | undefined;
-    try {
-      const subPath = this.parseGitHubUrl(options.url).subPath?.replace(/^\/+|\/+$/g, "");
-      rootDirectory = subPath ? `/${subPath}/` : undefined;
-    } catch {}
-    return this.getPatternRejection(decodeRepoPath(filePath), options, rootDirectory);
+    return evaluateUrlPatterns(decodeRepoPath(filePath), {
+      includePatterns: options.includePatterns,
+      excludePatterns: options.excludePatterns,
+      rootDirectory: this.treeRootDirectory,
+    });
   }
 
   async processItem(
@@ -737,6 +733,13 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     }
 
     await this.getResolvedAuthHeaders(options.headers);
+
+    try {
+      const subPath = trimSlashes(this.parseGitHubUrl(options.url).subPath ?? "");
+      this.treeRootDirectory = subPath ? `/${subPath}/` : undefined;
+    } catch {
+      this.treeRootDirectory = undefined;
+    }
 
     // Use the base class implementation which handles initialQueue properly
     // The processItem method will discover all wiki and repo file URLs

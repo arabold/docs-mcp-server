@@ -19,7 +19,7 @@ import {
   type ScraperStrategy,
   type ScrapeSummary,
 } from "../types";
-import { describeLinkRejection, LinkRejectionTally } from "../utils/linkRejection";
+import { describeLinkRejection } from "../utils/linkRejection";
 import { isLlmsTxtCompanionUrl, isLlmsTxtUrl } from "../utils/llmsTxtParser";
 import { evaluateUrlPatterns } from "../utils/patternMatcher";
 import { isInScope, patternRootDirectory } from "../utils/scope";
@@ -141,8 +141,8 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   };
   protected completedChildPageAttempts = 0;
   protected failedChildPages = 0;
-  /** Why discovered links were rejected during the current crawl. */
-  private readonly linkRejections = new LinkRejectionTally();
+  /** Rejected links during the current crawl, keyed by their described reason. */
+  private linkRejections = new Map<string, { rejection: LinkRejection; count: number }>();
 
   /**
    * The point at which the crawl stops, expressed in processed items.
@@ -263,10 +263,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       return { check: "llms-companion" };
     }
 
-    const isInternalArchiveMember =
-      url.startsWith("file://") &&
-      isFileUrlInsideRoots(url, context.internalAllowedFileRoots);
-    if (isInternalArchiveMember) {
+    if (findContainingFileRoot(url, context.internalAllowedFileRoots) !== undefined) {
       return null;
     }
 
@@ -298,7 +295,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
    * redirects, which a refresh only learns once the root has been fetched, so
    * judging stored pages by it could delete pages that are in scope. Overrides
    * add the filters a strategy applies while discovering pages, or judge a URL
-   * by another path, and call `super` or {@link getPatternRejection}.
+   * by another path, and call `super` or `evaluateUrlPatterns`.
    *
    * The URL the user asked for is never judged by this hook, during a scrape
    * or a refresh, matching a scrape where the start URL is always processed.
@@ -314,42 +311,14 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     options: ScraperOptions,
     context: { internalAllowedFileRoots?: string[] },
   ): Promise<LinkRejection | null> {
-    let rootDirectory = patternRootDirectory(this.getScopeBaseUrl(options));
-    if (url.startsWith("file://")) {
-      for (const root of context.internalAllowedFileRoots ?? []) {
-        const rootPath = pathToFileURL(path.resolve(root)).pathname.replace(/\/?$/, "/");
-        if (url.startsWith(`file://${rootPath}`)) {
-          rootDirectory = rootPath;
-          break;
-        }
-      }
-    }
-    return this.getPatternRejection(url, options, rootDirectory);
-  }
-
-  /**
-   * Applies the include and exclude patterns to a URL or path.
-   *
-   * @param target A full URL, or a path such as a file's path in a repository.
-   * @param options Scraper options carrying the patterns.
-   * @param rootDirectory The scrape root folder, a path ending in `/`, that
-   *   match-anywhere exclude globs are measured from.
-   * @returns The rejection, or null when the patterns admit the target.
-   */
-  protected getPatternRejection(
-    target: string,
-    options: ScraperOptions,
-    rootDirectory?: string,
-  ): LinkRejection | null {
-    const verdict = evaluateUrlPatterns(target, {
+    const archiveRoot = findContainingFileRoot(url, context.internalAllowedFileRoots);
+    return evaluateUrlPatterns(url, {
       includePatterns: options.includePatterns,
       excludePatterns: options.excludePatterns,
-      rootDirectory,
+      rootDirectory: archiveRoot
+        ? pathToFileURL(`${archiveRoot}/`).pathname
+        : patternRootDirectory(this.getScopeBaseUrl(options)),
     });
-    if (verdict.included) return null;
-    return verdict.reason === "excluded"
-      ? { check: "exclude", pattern: verdict.pattern }
-      : { check: "include" };
   }
 
   /**
@@ -373,8 +342,14 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     if (!rejection) {
       return true;
     }
-    this.linkRejections.add(rejection);
-    logger.debug(`Skipping link ${describeLinkRejection(rejection)}: ${url}`);
+    const reason = describeLinkRejection(rejection);
+    const tally = this.linkRejections.get(reason);
+    if (tally) {
+      tally.count++;
+    } else {
+      this.linkRejections.set(reason, { rejection, count: 1 });
+    }
+    logger.debug(`Skipping link ${reason}: ${url}`);
     return false;
   }
 
@@ -953,7 +928,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     signal?: AbortSignal, // Add signal
   ): Promise<ScrapeSummary> {
     this.visited.clear();
-    this.linkRejections.clear();
+    this.linkRejections = new Map();
     this.storedIdentities.clear();
     this.pageCount = 0;
     this.pagesIndexed = 0;
@@ -1125,7 +1100,9 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     } finally {
       signal?.removeEventListener("abort", abortItems);
     }
-    return this.linkRejections.toSummary();
+    return {
+      rejections: [...this.linkRejections.values()].sort((a, b) => b.count - a.count),
+    };
   }
 
   /**
@@ -1138,23 +1115,28 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
 }
 
 /**
- * Returns true if `url` is a `file://` URL whose resolved filesystem path lies
- * inside one of the supplied internal roots. Used by the queue-time scope
- * bypass for archive-member URLs so that arbitrary `file://` links injected
- * into archive content cannot escape the archive sandbox.
+ * Finds the internal root that holds a `file://` URL's resolved filesystem
+ * path. Used by the queue-time scope bypass for archive-member URLs, so that
+ * arbitrary `file://` links injected into archive content cannot escape the
+ * archive sandbox, and to measure exclude patterns from the archive's root.
+ *
+ * @returns The resolved root, or undefined when no root holds the URL.
  */
-function isFileUrlInsideRoots(url: string, roots: string[] | undefined): boolean {
-  if (!roots || roots.length === 0) return false;
+function findContainingFileRoot(
+  url: string,
+  roots: string[] | undefined,
+): string | undefined {
+  if (!roots || roots.length === 0 || !url.startsWith("file://")) return undefined;
   let target: string;
   try {
     target = path.resolve(fileUrlToPathLoose(url));
   } catch {
-    return false;
+    return undefined;
   }
-  return roots.some((root) => {
-    const resolvedRoot = path.resolve(root);
-    if (resolvedRoot === target) return true;
-    const relative = path.relative(resolvedRoot, target);
-    return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
-  });
+  return roots
+    .map((root) => path.resolve(root))
+    .find((root) => {
+      const relative = path.relative(root, target);
+      return !relative.startsWith("..") && !path.isAbsolute(relative);
+    });
 }

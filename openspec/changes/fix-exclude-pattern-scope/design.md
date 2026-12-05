@@ -57,7 +57,7 @@ Alternative: a new `completed_with_warnings` status. Rejected: it ripples into t
 ```
 src/scraper/
   utils/
-~   patternMatcher.ts            # evaluateUrlPatterns(): verdict with the matching pattern; root-relative `**/` excludes
+~   patternMatcher.ts            # evaluateUrlPatterns(): rejection naming the pattern; root-relative `**/` excludes
 ~   scope.ts                     # patternRootDirectory()
   strategies/
 ~   BaseScraperStrategy.ts       # getScopeRejection / getExclusion / admitLink; tally; scrape() returns ScrapeSummary
@@ -66,7 +66,7 @@ src/scraper/
 ~   GitHubWikiProcessor.ts       # drops its unused pattern check
 ~   WebScraperStrategy.ts        # llms.txt seeds through admitLink; discovered links leave patterns to the base
 ~   Npm/PyPiScraperStrategy.ts   # pass the summary through
-+   utils/linkRejection.ts       # describeLinkRejection, LinkRejectionTally
++   utils/linkRejection.ts       # describeLinkRejection
 ~ types.ts                       # LinkRejection, ScrapeSummary; ScraperStrategy.scrape return type
 ~ ScraperService.ts              # passes ScrapeSummary through
 src/pipeline/
@@ -86,17 +86,11 @@ Signatures:
 
 ```ts
 // patternMatcher.ts
-export type PatternVerdict =
-  | { included: true }
-  | { included: false; reason: "excluded"; pattern: string }
-  | { included: false; reason: "not-included" };
-
 export function evaluateUrlPatterns(
   url: string,
   patterns: { includePatterns?: string[]; excludePatterns?: string[]; rootDirectory?: string },
-): PatternVerdict;
-// shouldIncludeUrl(url, include, exclude, rootDirectory?) stays as the boolean wrapper.
-// Without rootDirectory, the input path is the relative path (GitHub repo and wiki callers).
+): LinkRejection | null; // { check: "exclude"; pattern } | { check: "include" } | null
+// Without rootDirectory, the input path is the relative path (GitHub repo paths).
 
 // scope.ts
 export function patternRootDirectory(baseUrl: URL): string; // always ends in "/"
@@ -113,7 +107,6 @@ export type LinkRejection =
 // BaseScraperStrategy
 protected getScopeRejection(url, options, context): LinkRejection | null;
 protected async getExclusion(url, options, context): Promise<LinkRejection | null>; // overridable hook
-protected getPatternRejection(target, options, rootDirectory?): LinkRejection | null;
 protected async admitLink(url, options, context): Promise<boolean>; // logs and tallies
 
 export interface ScrapeSummary {

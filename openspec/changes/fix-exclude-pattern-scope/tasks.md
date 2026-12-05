@@ -3,7 +3,7 @@
 ## 1. Root-relative exclude matching
 
 - [x] 1.1 Add `patternRootDirectory()` to `src/scraper/utils/scope.ts` and verify with `scope.test.ts` cases for a folder URL, a folder URL with trailing slash, a page URL (`/old/guide.html` → `/old/`) and `/`
-- [x] 1.2 Add `evaluateUrlPatterns()` to `patternMatcher.ts`, matching `**/` exclude globs against the root-relative path and file name only, keeping `shouldIncludeUrl` as a wrapper; verify in `patternMatcher.test.ts` that full-URL globs, absolute-path globs, `^https://` regexes, the empty-list override and include precedence behave as before, and that `**/test/**` accepts `file:///docs-inbox/test/page.md` under root `/docs-inbox/test/` but rejects `…/test/archive/old.md`
+- [x] 1.2 Add `evaluateUrlPatterns()` to `patternMatcher.ts`, matching `**/` exclude globs against the root-relative path and file name only; verify in `patternMatcher.test.ts` that full-URL globs, absolute-path globs, `^https://` regexes, the empty-list override and include precedence behave as before, and that `**/test/**` accepts `file:///docs-inbox/test/page.md` under root `/docs-inbox/test/` but rejects `…/test/archive/old.md`
 - [x] 1.3 Pass the root directory from `BaseScraperStrategy.shouldProcessUrl` and verify with a `test/scrape-patterns-e2e.test.ts` reproduction: a temp folder named `test` holding `page.md` is crawled and the page stored with default patterns
 - [x] 1.4 Verify the web-root case in `test/scrape-patterns-e2e.test.ts` with the mock site: root `https://example.com/legacy/docs/` follows `…/legacy/docs/intro`, and with scope `hostname` still rejects `/archive/…`
 

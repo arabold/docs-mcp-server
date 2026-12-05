@@ -4,8 +4,16 @@ import {
   matchesAnyHostPattern,
   matchesAnyPattern,
   patternToRegExp,
-  shouldIncludeUrl,
 } from "./patternMatcher";
+
+/** Whether the patterns admit a link. */
+const shouldIncludeUrl = (
+  url: string,
+  includePatterns?: string[],
+  excludePatterns?: string[],
+  rootDirectory?: string,
+): boolean =>
+  evaluateUrlPatterns(url, { includePatterns, excludePatterns, rootDirectory }) === null;
 
 describe("patternMatcher", () => {
   it("matchesAnyPattern applies glob and regex semantics", () => {
@@ -407,13 +415,11 @@ describe("patternMatcher", () => {
   it("evaluateUrlPatterns names the exclude pattern that rejected a link", () => {
     expect(
       evaluateUrlPatterns("file:///docs/test/page.md", { rootDirectory: "/docs/" }),
-    ).toEqual({ included: false, reason: "excluded", pattern: "**/test/**" });
+    ).toEqual({ check: "exclude", pattern: "**/test/**" });
     expect(
       evaluateUrlPatterns("https://example.com/other", { includePatterns: ["/docs/**"] }),
-    ).toEqual({ included: false, reason: "not-included" });
-    expect(evaluateUrlPatterns("https://example.com/docs/a", {})).toEqual({
-      included: true,
-    });
+    ).toEqual({ check: "include" });
+    expect(evaluateUrlPatterns("https://example.com/docs/a", {})).toBeNull();
   });
 
   it("should match regex patterns anchored on a full URL", () => {
