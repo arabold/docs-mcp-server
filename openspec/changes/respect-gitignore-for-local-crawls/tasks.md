@@ -7,8 +7,8 @@
 - [x] 1.5 Detect the filesystem's case behavior the way Git does, and honour an explicit override.
 - [x] 1.6 Always ignore `.git` and everything beneath it, ahead of any pattern evaluation.
 - [x] 1.7 Add `findRepositoryRootAbove` as an existence-only upward probe that steps over unreadable ancestors and never throws.
-- [x] 1.8 Add unit tests covering scoping, negation, anchoring, globstars, whitespace and BOM handling, casing, `.git`, and the repository probe.
-- [x] 1.9 Commit a differential test that compares the filter's visible file set against real `git` output, over curated pattern forms and a generated corpus.
+- [x] 1.8 Leave pattern syntax to the `ignore` package, pinned to one version, and add unit tests for casing, `.git`, the crawl-root boundary and the repository probe.
+- [x] 1.9 Commit a differential test that compares the filter's visible file set against real `git` output, over curated pattern forms (globstars, whitespace, BOMs, nested cascades) and a generated corpus.
 
 ## 2. Local Crawl Integration
 
@@ -20,7 +20,7 @@
 - [x] 2.6 Check ignored paths again when an item is processed, so refresh-seeded queue items are covered.
 - [x] 2.7 Report newly ignored indexed pages as deleted, and ignored unindexed paths as contributing nothing.
 - [x] 2.8 Let the physical archive path decide for archive members.
-- [x] 2.9 Add strategy tests for default behavior, pruning, nested rules, unreadable entries, and refresh deletions.
+- [x] 2.9 Add end-to-end tests for default behavior, pruning, nested rules, symlinks, `.git`, the warning and refresh deletions, and a strategy test for unreadable entries.
 
 ## 3. Option Plumbing
 

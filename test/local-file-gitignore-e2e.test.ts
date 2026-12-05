@@ -36,6 +36,10 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
     await fs.writeFile(filePath, content);
   }
 
+  function fileUrl(...segments: string[]): string {
+    return pathToFileURL(path.join(rootDirectory, ...segments)).href;
+  }
+
   /** URLs of the items that produced a document; directories and skipped files report other outcomes. */
   function storedUrls(events: ScraperProgressEvent[]): string[] {
     return events
@@ -43,8 +47,15 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
       .map((event) => event.currentUrl);
   }
 
+  /** Asserts that a refresh reported an already indexed page as deleted. */
+  function expectDeleted(events: ScraperProgressEvent[], url: string, pageId: number) {
+    expect(events).toContainEqual(
+      expect.objectContaining({ currentUrl: url, pageId, result: null, deleted: true }),
+    );
+  }
+
   async function scrape(
-    options: Omit<ScraperOptions, "url" | "library" | "version">,
+    options: Partial<ScraperOptions>,
     fileAccess: { includeHidden?: boolean } = {},
   ): Promise<ScraperProgressEvent[]> {
     const appConfig = loadConfig();
@@ -85,8 +96,8 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
 
     const events = await scrape({});
 
-    expect(events.map((event) => event.currentUrl)).toContain(
-      pathToFileURL(path.join(rootDirectory, "ignored.md")).href,
+    expect(storedUrls(events)).toContain(
+      fileUrl("ignored.md"),
     );
   });
 
@@ -111,49 +122,24 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
 
     expect(processedUrls).toEqual(
       new Set([
-        pathToFileURL(path.join(rootDirectory, "keep.md")).href,
-        pathToFileURL(path.join(rootDirectory, "nested", "keep.generated.md")).href,
-        pathToFileURL(path.join(rootDirectory, "nested", "reincluded", "keep.md"))
-          .href,
+        fileUrl("keep.md"),
+        fileUrl("nested", "keep.generated.md"),
+        fileUrl("nested", "reincluded", "keep.md"),
       ]),
-    );
-  });
-
-  it("preserves direct files for a nested directory-only globstar", async () => {
-    await write(path.join("nested", ".gitignore"), "**/\n");
-    await write(path.join("nested", "direct.md"), "# Keep direct file\n");
-    await write(path.join("nested", "subdirectory", "ignored.md"), "# Ignore\n");
-
-    const events = await scrape({ respectGitignore: true });
-    const processedUrls = events.map((event) => event.currentUrl);
-
-    expect(processedUrls).toContain(
-      pathToFileURL(path.join(rootDirectory, "nested", "direct.md")).href,
-    );
-    expect(processedUrls).not.toContain(
-      pathToFileURL(path.join(rootDirectory, "nested", "subdirectory", "ignored.md"))
-        .href,
     );
   });
 
   it("reports a previously indexed file as deleted after it becomes ignored", async () => {
     await write(".gitignore", "secret.md\n");
     await write("secret.md", "# Secret\n");
-    const secretUrl = pathToFileURL(path.join(rootDirectory, "secret.md")).href;
+    const secretUrl = fileUrl("secret.md");
 
     const events = await scrape({
       respectGitignore: true,
       initialQueue: [{ url: secretUrl, depth: 1, pageId: 438 }],
     });
 
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        currentUrl: secretUrl,
-        pageId: 438,
-        result: null,
-        deleted: true,
-      }),
-    );
+    expectDeleted(events, secretUrl, 438);
   });
 
   it("does not resolve a symlink ignored by a path rule before reporting a refresh deletion", async () => {
@@ -175,14 +161,7 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
       });
 
       expect(statSpy).not.toHaveBeenCalledWith(linkPath);
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          currentUrl: linkUrl,
-          pageId: 440,
-          result: null,
-          deleted: true,
-        }),
-      );
+      expectDeleted(events, linkUrl, 440);
     } finally {
       statSpy.mockRestore();
     }
@@ -200,7 +179,7 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
 
     const events = await scrape({ respectGitignore: true });
 
-    expect(events.map((event) => event.currentUrl)).toContain(
+    expect(storedUrls(events)).toContain(
       pathToFileURL(linkPath).href,
     );
   });
@@ -224,7 +203,7 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
       // within" from "skipped as ignored"; neither indexes anything, so the
       // event list alone cannot tell them apart.
       expect(readdirSpy).toHaveBeenCalledWith(linkPath);
-      expect(events.map((event) => event.currentUrl)).not.toContain(
+      expect(storedUrls(events)).not.toContain(
         pathToFileURL(path.join(linkPath, "inner.md")).href,
       );
     } finally {
@@ -233,39 +212,14 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
   });
 
   it("warns that rules above the indexed folder are not applied", async () => {
-    const repositoryRoot = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "gitignore-repo-")),
-    );
-    const previousRoot = rootDirectory;
-    try {
-      await fs.mkdir(path.join(repositoryRoot, ".git"));
-      rootDirectory = path.join(repositoryRoot, "docs");
-      await fs.mkdir(rootDirectory);
-      await write("keep.md", "# Keep\n");
-      vi.mocked(logger.warn).mockClear();
-
-      await scrape({ respectGitignore: true });
-
-      // The indexed folder is a path *under* repositoryRoot, so matching the
-      // root alone would also match a message that only names the folder.
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining(`is inside the Git repository at ${repositoryRoot}`),
-      );
-    } finally {
-      rootDirectory = previousRoot;
-      await fs.rm(repositoryRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("does not warn when the indexed folder is the repository root", async () => {
     await fs.mkdir(path.join(rootDirectory, ".git"));
-    await write("keep.md", "# Keep\n");
+    await write(path.join("docs", "keep.md"), "# Keep\n");
     vi.mocked(logger.warn).mockClear();
 
-    await scrape({ respectGitignore: true });
+    await scrape({ url: fileUrl("docs"), respectGitignore: true });
 
-    expect(logger.warn).not.toHaveBeenCalledWith(
-      expect.stringContaining("is inside the Git repository at"),
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(`is inside the Git repository at ${rootDirectory}.`),
     );
   });
 
@@ -278,29 +232,20 @@ describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
     const events = await scrape({ respectGitignore: true }, { includeHidden: true });
 
     expect(storedUrls(events)).toEqual([
-      pathToFileURL(path.join(rootDirectory, "keep.md")).href,
+      fileUrl("keep.md"),
     ]);
   });
 
   it("reports archived pages as deleted after their physical archive becomes ignored", async () => {
     await write(".gitignore", "archive.zip\n");
     await fs.copyFile(FIXTURE_ARCHIVE, path.join(rootDirectory, "archive.zip"));
-    const memberUrl = pathToFileURL(
-      path.join(rootDirectory, "archive.zip", "archive-note.txt"),
-    ).href;
+    const memberUrl = fileUrl("archive.zip", "archive-note.txt");
 
     const events = await scrape({
       respectGitignore: true,
       initialQueue: [{ url: memberUrl, depth: 1, pageId: 439 }],
     });
 
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        currentUrl: memberUrl,
-        pageId: 439,
-        result: null,
-        deleted: true,
-      }),
-    );
+    expectDeleted(events, memberUrl, 439);
   });
 });

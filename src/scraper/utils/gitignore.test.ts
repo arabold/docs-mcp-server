@@ -23,69 +23,6 @@ describe("GitignoreFilter", () => {
     await fs.writeFile(filePath, content);
   }
 
-  it("matches files and directories while pruning ignored parents", async () => {
-    await write(".gitignore", "ignored.md\nbuild/\nartifact.md/\n");
-    await write(path.join("build", ".gitignore"), "!keep.md\n");
-
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "ignored.md"), false),
-    ).resolves.toBe(true);
-    await expect(filter.isIgnored(path.join(rootDirectory, "build"), true)).resolves.toBe(
-      true,
-    );
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "build", "keep.md"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "artifact.md"), false),
-    ).resolves.toBe(false);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", "artifact.md"), true),
-    ).resolves.toBe(true);
-  });
-
-  it("applies nested negation and anchored patterns from their own directory", async () => {
-    await write(".gitignore", "*.generated.md\n");
-    await write(path.join("nested", ".gitignore"), "!keep.generated.md\n/only-here.md\n");
-
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", "drop.generated.md"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", "keep.generated.md"), false),
-    ).resolves.toBe(false);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", "only-here.md"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(
-        path.join(rootDirectory, "nested", "deeper", "only-here.md"),
-        false,
-      ),
-    ).resolves.toBe(false);
-  });
-
-  it("propagates a nested directory negation to descendants", async () => {
-    await write(".gitignore", "nested/reincluded/\n");
-    await write(path.join("nested", ".gitignore"), "!reincluded/\n");
-
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", "reincluded"), true),
-    ).resolves.toBe(false);
-    await expect(
-      filter.isIgnored(
-        path.join(rootDirectory, "nested", "reincluded", "keep.md"),
-        false,
-      ),
-    ).resolves.toBe(false);
-  });
-
   it("supports case-sensitive matching so differently cased negations do not leak files", async () => {
     await write(".gitignore", "*.env\n!PUBLIC.env\n");
     const filter = new GitignoreFilter(rootDirectory, { ignoreCase: false });
@@ -98,35 +35,28 @@ describe("GitignoreFilter", () => {
     ).resolves.toBe(false);
   });
 
-  it("supports case-insensitive matching for case-insensitive filesystems", async () => {
-    await write(".gitignore", "secrets/\n");
-    const filter = new GitignoreFilter(rootDirectory, { ignoreCase: true });
+  it.each([
+    ["a directory", ".gitignore", "secrets/\n", "Secrets", true, true],
+    ["a negation", ".gitignore", "*.env\n!PUBLIC.env\n", "public.env", false, false],
+    [
+      "a nested rule",
+      "nested/.gitignore",
+      "generated/\n",
+      "nested/Generated",
+      true,
+      true,
+    ],
+  ])(
+    "matches %s case-insensitively when asked to",
+    async (_, ignoreFile, rules, target, isDirectory, ignored) => {
+      await write(ignoreFile, rules);
+      const filter = new GitignoreFilter(rootDirectory, { ignoreCase: true });
 
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "Secrets"), true),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "Secrets", "key.md"), false),
-    ).resolves.toBe(true);
-  });
-
-  it("applies case-insensitive matching to negations", async () => {
-    await write(".gitignore", "*.env\n!PUBLIC.env\n");
-    const filter = new GitignoreFilter(rootDirectory, { ignoreCase: true });
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "public.env"), false),
-    ).resolves.toBe(false);
-  });
-
-  it("applies the selected casing behavior to nested rules", async () => {
-    await write(path.join("nested", ".gitignore"), "generated/\n");
-    const filter = new GitignoreFilter(rootDirectory, { ignoreCase: true });
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", "Generated"), true),
-    ).resolves.toBe(true);
-  });
+      await expect(
+        filter.isIgnored(path.join(rootDirectory, target), isDirectory),
+      ).resolves.toBe(ignored);
+    },
+  );
 
   it("detects the filesystem casing behavior by default", async () => {
     await write(".gitignore", "secrets/\n");
@@ -150,181 +80,6 @@ describe("GitignoreFilter", () => {
     ).resolves.toBe(filesystemIgnoresCase);
   });
 
-  it.each(["**/", "/**/", "**/**/"])(
-    "keeps nested direct files for scoped directory globstar %s",
-    async (pattern) => {
-      await write(path.join("nested", ".gitignore"), `${pattern}\n`);
-      const filter = new GitignoreFilter(rootDirectory);
-
-      await expect(
-        filter.isIgnored(path.join(rootDirectory, "nested", "direct.txt"), false),
-      ).resolves.toBe(false);
-      await expect(
-        filter.isIgnored(path.join(rootDirectory, "nested", "subdirectory"), true),
-      ).resolves.toBe(true);
-      await expect(
-        filter.isIgnored(
-          path.join(rootDirectory, "nested", "subdirectory", "ignored.txt"),
-          false,
-        ),
-      ).resolves.toBe(true);
-    },
-  );
-
-  it.each(["!**/", "!/**/"])(
-    "scopes directory globstar negation %s when recursively re-including",
-    async (pattern) => {
-      await write(path.join("nested", ".gitignore"), `*\n${pattern}\n!*.md\n`);
-      const filter = new GitignoreFilter(rootDirectory);
-
-      await expect(
-        filter.isIgnored(path.join(rootDirectory, "nested", "direct.md"), false),
-      ).resolves.toBe(false);
-      await expect(
-        filter.isIgnored(path.join(rootDirectory, "nested", "subdirectory"), true),
-      ).resolves.toBe(false);
-      await expect(
-        filter.isIgnored(
-          path.join(rootDirectory, "nested", "subdirectory", "deep.md"),
-          false,
-        ),
-      ).resolves.toBe(false);
-      await expect(
-        filter.isIgnored(
-          path.join(rootDirectory, "nested", "subdirectory", "deep.txt"),
-          false,
-        ),
-      ).resolves.toBe(true);
-    },
-  );
-
-  it.each(["foo/**/", "/foo/**/", "foo/**/**/"])(
-    "requires a descendant directory for trailing globstar pattern %s",
-    async (pattern) => {
-      await write(path.join("nested", ".gitignore"), `${pattern}\n`);
-      const filter = new GitignoreFilter(rootDirectory);
-
-      await expect(
-        filter.isIgnored(path.join(rootDirectory, "nested", "foo", "direct.txt"), false),
-      ).resolves.toBe(false);
-      await expect(
-        filter.isIgnored(path.join(rootDirectory, "nested", "foo", "subdirectory"), true),
-      ).resolves.toBe(true);
-    },
-  );
-
-  it("does not let a trailing globstar negation reopen an ignored parent", async () => {
-    await write(".gitignore", "foo/\n!foo/**/\n");
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(filter.isIgnored(path.join(rootDirectory, "foo"), true)).resolves.toBe(
-      true,
-    );
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "foo", "direct.env"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(
-        path.join(rootDirectory, "foo", "subdirectory", "secret.env"),
-        false,
-      ),
-    ).resolves.toBe(true);
-  });
-
-  it("applies a root-anchored globstar negation to all descendants", async () => {
-    await write(".gitignore", "*\n!/**\n");
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "direct.txt"), false),
-    ).resolves.toBe(false);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "directory"), true),
-    ).resolves.toBe(false);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "directory", "deep.txt"), false),
-    ).resolves.toBe(false);
-    await expect(
-      filter.isIgnored(
-        path.join(rootDirectory, "directory", "deeper", "nested.txt"),
-        false,
-      ),
-    ).resolves.toBe(false);
-  });
-
-  it("removes unescaped trailing whitespace before matching root rules", async () => {
-    await write(".gitignore", "secrets/   \n");
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "subdirectory", "secrets"), true),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(
-        path.join(rootDirectory, "subdirectory", "secrets", "key.env"),
-        false,
-      ),
-    ).resolves.toBe(true);
-  });
-
-  it("preserves escaped trailing whitespace as a literal character", async () => {
-    await write(".gitignore", "literal\\ \n");
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "literal "), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "literal"), false),
-    ).resolves.toBe(false);
-  });
-
-  it("preserves trailing non-space whitespace as literal pattern content", async () => {
-    await write(".gitignore", "*.env\n!PUBLIC.env\t\n!SECOND.env\u00A0\nliteral\t\n");
-    const filter = new GitignoreFilter(rootDirectory, { ignoreCase: false });
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "PUBLIC.env"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "SECOND.env"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "literal\t"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "literal"), false),
-    ).resolves.toBe(false);
-  });
-
-  it("only removes a BOM at the start of a .gitignore file", async () => {
-    await write(".gitignore", "\uFEFFroot.md\n*.env\n\uFEFF!PUBLIC.env\n");
-    await write(path.join("nested", ".gitignore"), "*.key\n\uFEFF!PUBLIC.key\n");
-    const filter = new GitignoreFilter(rootDirectory, { ignoreCase: false });
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "root.md"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "PUBLIC.env"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", "PUBLIC.key"), false),
-    ).resolves.toBe(true);
-  });
-
-  it("scopes nested rules when directory names contain pattern characters", async () => {
-    await write(path.join("docs[1]", ".gitignore"), "ignored.md\n");
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "docs[1]", "ignored.md"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "docs1", "ignored.md"), false),
-    ).resolves.toBe(false);
-  });
-
   it("does not apply rules outside the crawl root", async () => {
     await write(".gitignore", "*.md\n");
     const filter = new GitignoreFilter(rootDirectory);
@@ -332,21 +87,6 @@ describe("GitignoreFilter", () => {
     await expect(
       filter.isIgnored(path.join(path.dirname(rootDirectory), "outside.md"), false),
     ).resolves.toBe(false);
-  });
-
-  it("always ignores repository metadata, even against a re-including rule", async () => {
-    await write(".gitignore", "!.git\n!.git/**\n");
-    const filter = new GitignoreFilter(rootDirectory);
-
-    await expect(filter.isIgnored(path.join(rootDirectory, ".git"), true)).resolves.toBe(
-      true,
-    );
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, ".git", "config"), false),
-    ).resolves.toBe(true);
-    await expect(
-      filter.isIgnored(path.join(rootDirectory, "nested", ".git", "HEAD"), false),
-    ).resolves.toBe(true);
   });
 
   it("treats alternate spellings of the metadata directory as metadata", async () => {
@@ -457,7 +197,10 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: "an excluded directory cannot be re-included from within",
-    ignores: { ".gitignore": "build/\n!build/keep.md\n" },
+    ignores: {
+      ".gitignore": "build/\n!build/keep.md\n",
+      "build/.gitignore": "!keep.md\n",
+    },
     files: ["build/keep.md", "build/drop.md", "keep.md"],
   },
   {
@@ -555,6 +298,55 @@ const SCENARIOS: Scenario[] = [
     name: "comments, blank lines and CRLF endings",
     ignores: { ".gitignore": "# comment\r\n\r\n*.bak\r\n!keep.bak\r\n" },
     files: ["a.bak", "keep.bak", "a.md"],
+  },
+  {
+    name: "directory globstars in nested files",
+    ignores: {
+      "n1/.gitignore": "**/\n",
+      "n2/.gitignore": "/**/\n",
+      "n3/.gitignore": "**/**/\n",
+      "n4/.gitignore": "*\n!**/\n!*.md\n",
+      "n5/.gitignore": "*\n!/**/\n!*.md\n",
+      "n6/.gitignore": "foo/**/\n",
+      "n7/.gitignore": "/foo/**/\n",
+      "n8/.gitignore": "foo/**/**/\n",
+    },
+    files: ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"].flatMap((dir) => [
+      `${dir}/direct.md`,
+      `${dir}/direct.txt`,
+      `${dir}/sub/deep.md`,
+      `${dir}/sub/deep.txt`,
+      `${dir}/foo/direct.txt`,
+      `${dir}/foo/sub/deep.txt`,
+    ]),
+  },
+  {
+    name: "a trailing globstar negation cannot reopen an ignored parent",
+    ignores: { ".gitignore": "foo/\n!foo/**/\n" },
+    files: ["foo/direct.env", "foo/sub/secret.env", "keep.md"],
+  },
+  {
+    name: "a root-anchored globstar negation re-includes everything",
+    ignores: { ".gitignore": "*\n!/**\n" },
+    files: ["direct.txt", "dir/deep.txt", "dir/deeper/nested.txt"],
+  },
+  {
+    name: "non-space trailing whitespace and BOMs",
+    ignores: {
+      ".gitignore":
+        "\uFEFFroot.md\n*.env\n!PUBLIC.env\t\n!SECOND.env\u00A0\nliteral\t\n\uFEFF!THIRD.env\n",
+      "nested/.gitignore": "*.key\n\uFEFF!PUBLIC.key\n",
+    },
+    files: [
+      "root.md",
+      "PUBLIC.env",
+      "SECOND.env",
+      "THIRD.env",
+      "literal\t",
+      "literal",
+      "nested/PUBLIC.key",
+      "nested/other.md",
+    ],
   },
   {
     name: "repository metadata is excluded by both",
@@ -667,6 +459,9 @@ async function gitVisibleFiles(root: string): Promise<Set<string>> {
     [
       "-c",
       "core.excludesFile=/dev/null",
+      // The filter is pinned case-sensitive here, so Git must be too.
+      "-c",
+      "core.ignoreCase=false",
       "ls-files",
       "--others",
       "--exclude-standard",
@@ -701,40 +496,71 @@ async function filterVisibleFiles(root: string): Promise<Set<string>> {
   return visible;
 }
 
-/** Returns a human-readable list of divergences, empty when the two agree. */
-async function divergences(scenario: Scenario, parent: string): Promise<string[]> {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(parent, "case-")));
-  for (const file of scenario.files) {
-    const full = path.join(root, file);
-    await fs.mkdir(path.dirname(full), { recursive: true });
-    await fs.writeFile(full, "x");
-  }
-  for (const [relativePath, contents] of Object.entries(scenario.ignores)) {
+async function writeScenario(root: string, scenario: Scenario): Promise<void> {
+  const contents = [
+    ...scenario.files.map((file): [string, string] => [file, "x"]),
+    ...Object.entries(scenario.ignores),
+  ];
+  for (const [relativePath, content] of contents) {
     const full = path.join(root, relativePath);
     await fs.mkdir(path.dirname(full), { recursive: true });
-    await fs.writeFile(full, contents);
+    await fs.writeFile(full, content);
+  }
+}
+
+/** Returns a human-readable list of divergences, empty when the two agree. */
+function compare(
+  scenario: Scenario,
+  expected: Set<string>,
+  actual: Set<string>,
+): string[] {
+  const problems = [
+    ...[...expected]
+      .filter((file) => !actual.has(file))
+      .map((file) => `git indexes but the filter hides: ${file}`),
+    ...[...actual]
+      .filter((file) => !expected.has(file))
+      .map((file) => `git ignores but the filter shows: ${file}`),
+  ];
+  return problems.length > 0
+    ? [`--- ${scenario.name}: ${JSON.stringify(scenario.ignores)}`, ...problems]
+    : [];
+}
+
+/** Compares one scenario in a repository of its own. */
+async function divergences(scenario: Scenario, parent: string): Promise<string[]> {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(parent, "case-")));
+  await writeScenario(root, scenario);
+  await exec("git", ["init", "-q"], { cwd: root });
+  return compare(scenario, await gitVisibleFiles(root), await filterVisibleFiles(root));
+}
+
+/**
+ * Compares many scenarios in one repository, each in a subdirectory, so the
+ * whole batch needs two `git` processes. Git applies a subdirectory's
+ * `.gitignore` relative to that subdirectory, exactly as it does at the root.
+ */
+async function batchDivergences(
+  scenarios: Scenario[],
+  parent: string,
+): Promise<string[]> {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(parent, "batch-")));
+  for (const scenario of scenarios) {
+    await writeScenario(path.join(root, scenario.name), scenario);
   }
   await exec("git", ["init", "-q"], { cwd: root });
-  // The filter is pinned case-sensitive here, so Git must be too — otherwise
-  // the comparison would fail on case-insensitive volumes for the wrong reason.
-  await exec("git", ["config", "core.ignoreCase", "false"], { cwd: root });
-
-  const expected = await gitVisibleFiles(root);
-  const actual = await filterVisibleFiles(root);
+  const gitFiles = await gitVisibleFiles(root);
 
   const problems: string[] = [];
-  for (const file of expected) {
-    if (!actual.has(file)) {
-      problems.push(`git indexes but the filter hides: ${file}`);
-    }
-  }
-  for (const file of actual) {
-    if (!expected.has(file)) {
-      problems.push(`git ignores but the filter shows: ${file}`);
-    }
-  }
-  if (problems.length > 0) {
-    problems.unshift(`rules: ${JSON.stringify(scenario.ignores)}`);
+  for (const scenario of scenarios) {
+    const prefix = `${scenario.name}/`;
+    const expected = new Set(
+      [...gitFiles]
+        .filter((file) => file.startsWith(prefix))
+        .map((file) => file.slice(prefix.length)),
+    );
+    const actual = await filterVisibleFiles(path.join(root, scenario.name));
+    problems.push(...compare(scenario, expected, actual));
   }
   return problems;
 }
@@ -760,16 +586,11 @@ describe("GitignoreFilter matches git", async () => {
   it.skipIf(!gitAvailable)(
     `agrees across ${RANDOM_SCENARIO_COUNT} generated rule combinations`,
     async () => {
-      const failures: string[] = [];
-      for (let seed = 1; seed <= RANDOM_SCENARIO_COUNT; seed++) {
-        const scenario = randomScenario(seed);
-        const problems = await divergences(scenario, workspace);
-        if (problems.length > 0) {
-          failures.push(`--- ${scenario.name} ---\n${problems.join("\n")}`);
-        }
-      }
-      expect(failures.join("\n\n")).toEqual("");
+      const scenarios = Array.from({ length: RANDOM_SCENARIO_COUNT }, (_, index) =>
+        randomScenario(index + 1),
+      );
+      expect((await batchDivergences(scenarios, workspace)).join("\n")).toEqual("");
     },
-    120_000,
+    30_000,
   );
 });

@@ -1,36 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+// Pattern syntax (whitespace, BOM, globstars) is left to the `ignore` package,
+// pinned to one version because its patch releases change how patterns match.
+// The comparison with real `git` in `gitignore.test.ts` checks a version bump.
 import ignore from "ignore";
 
 type IgnoreMatcher = ReturnType<typeof ignore>;
-
-interface IgnoreContext {
-  matcher: IgnoreMatcher;
-  blocked: boolean;
-}
 
 interface GitignoreFilterOptions {
   ignoreCase?: boolean;
 }
 
-interface LoadedPatterns {
-  patterns: string | readonly string[];
-  ignoreCase: boolean;
-}
-
-const GITIGNORE_SPECIAL_CHARACTERS = new Set(["\\", "*", "?", "[", "]", "!", "#"]);
-
 /** Repository metadata directory, which Git never walks and never lets a pattern re-include. */
 const GIT_DIRECTORY = ".git";
-
-/**
- * Pattern syntax (whitespace, BOM, globstars) is left to the `ignore` package,
- * pinned to one version because its patch releases change how patterns match.
- * The comparison with real `git` in `gitignore.test.ts` checks a version bump.
- */
-function createMatcher(ignoreCase: boolean): IgnoreMatcher {
-  return ignore({ ignorecase: ignoreCase });
-}
 
 /**
  * Matches paths against `.gitignore` files from a local crawl root down to the
@@ -40,123 +22,84 @@ function createMatcher(ignoreCase: boolean): IgnoreMatcher {
 export class GitignoreFilter {
   private readonly rootDirectory: string;
   private readonly ignoreCaseOverride: boolean | undefined;
-  private readonly emptyContext: IgnoreContext;
-  private readonly contextCache = new Map<string, Promise<IgnoreContext>>();
+  /**
+   * The combined rules that apply inside each directory, or null for a
+   * directory inside an ignored one, whose whole content is ignored.
+   */
+  private readonly matcherCache = new Map<string, Promise<IgnoreMatcher | null>>();
 
   constructor(rootDirectory: string, options: GitignoreFilterOptions = {}) {
     this.rootDirectory = path.resolve(rootDirectory);
     this.ignoreCaseOverride = options.ignoreCase;
-    this.emptyContext = {
-      matcher: createMatcher(options.ignoreCase ?? false),
-      blocked: false,
-    };
   }
 
   /**
    * Returns whether a path is ignored by the applicable `.gitignore` cascade.
-   *
-   * Repository metadata (`.git` and everything under it) is always ignored:
-   * Git excludes it from traversal unconditionally, and no pattern — not even
-   * a negation — can bring it back.
+   * `.git` and everything under it is always ignored, as in Git.
    * @param targetPath Absolute filesystem path to test.
    * @param isDirectory Whether the target is a directory.
    * @returns True when the path should be skipped.
    */
   async isIgnored(targetPath: string, isDirectory: boolean): Promise<boolean> {
     const resolvedTarget = path.resolve(targetPath);
-    if (!this.isInsideRoot(resolvedTarget) || resolvedTarget === this.rootDirectory) {
+    const relativePath = path.relative(this.rootDirectory, resolvedTarget);
+    if (!relativePath || isOutsideDirectory(relativePath)) {
       return false;
     }
 
-    if (this.containsGitDirectory(resolvedTarget)) {
+    // Case-insensitive, because Git guards the `.GIT` spelling itself.
+    const segments = relativePath.split(path.sep);
+    if (segments.some((segment) => segment.toLowerCase() === GIT_DIRECTORY)) {
       return true;
     }
 
-    const context = await this.getContext(path.dirname(resolvedTarget));
-    if (context.blocked) {
-      return true;
-    }
-
-    return this.matches(context.matcher, resolvedTarget, isDirectory);
+    const matcher = await this.getMatcher(path.dirname(resolvedTarget));
+    return matcher === null || matches(matcher, segments, isDirectory);
   }
 
-  private getContext(directory: string): Promise<IgnoreContext> {
-    const resolvedDirectory = path.resolve(directory);
-    const cached = this.contextCache.get(resolvedDirectory);
-    if (cached) {
-      return cached;
+  private getMatcher(directory: string): Promise<IgnoreMatcher | null> {
+    let matcher = this.matcherCache.get(directory);
+    if (!matcher) {
+      matcher = this.buildMatcher(directory);
+      this.matcherCache.set(directory, matcher);
     }
-
-    const contextPromise = this.buildContext(resolvedDirectory);
-    this.contextCache.set(resolvedDirectory, contextPromise);
-    return contextPromise;
+    return matcher;
   }
 
-  private async buildContext(directory: string): Promise<IgnoreContext> {
-    if (!this.isInsideRoot(directory)) {
-      return this.emptyContext;
-    }
-
-    if (directory === this.rootDirectory) {
-      return {
-        matcher: await this.appendMatcher(this.emptyContext.matcher, directory),
-        blocked: false,
-      };
-    }
-
-    const parentContext = await this.getContext(path.dirname(directory));
-    if (parentContext.blocked || this.matches(parentContext.matcher, directory, true)) {
-      return { matcher: parentContext.matcher, blocked: true };
-    }
-
-    return {
-      matcher: await this.appendMatcher(parentContext.matcher, directory),
-      blocked: false,
-    };
-  }
-
-  private async appendMatcher(
-    parentMatcher: IgnoreMatcher,
-    directory: string,
-  ): Promise<IgnoreMatcher> {
-    const loaded = await this.loadPatterns(directory);
-    return loaded
-      ? createMatcher(loaded.ignoreCase).add(parentMatcher).add(loaded.patterns)
-      : parentMatcher;
-  }
-
-  private async loadPatterns(directory: string): Promise<LoadedPatterns | null> {
-    const ignorePath = path.join(directory, ".gitignore");
-    let stats: Awaited<ReturnType<typeof fs.lstat>>;
-
-    try {
-      stats = await fs.lstat(ignorePath);
-    } catch (error) {
-      if (isMissingPathError(error)) {
+  private async buildMatcher(directory: string): Promise<IgnoreMatcher | null> {
+    const relativeDirectory = path.relative(this.rootDirectory, directory);
+    let parent: IgnoreMatcher | null;
+    if (relativeDirectory) {
+      parent = await this.getMatcher(path.dirname(directory));
+      if (parent === null || matches(parent, relativeDirectory.split(path.sep), true)) {
         return null;
       }
-      throw error;
+    } else {
+      parent = ignore({ ignorecase: this.ignoreCaseOverride ?? false });
     }
 
-    if (!stats.isFile() || stats.isSymbolicLink()) {
-      return null;
-    }
+    const loaded = await this.loadPatterns(directory, relativeDirectory);
+    return loaded
+      ? ignore({ ignorecase: loaded.ignoreCase }).add(parent).add(loaded.patterns)
+      : parent;
+  }
 
+  /** Reads a directory's `.gitignore`, with nested rules rewritten relative to the root. */
+  private async loadPatterns(
+    directory: string,
+    relativeDirectory: string,
+  ): Promise<{ patterns: string[]; ignoreCase: boolean } | null> {
+    const ignorePath = path.join(directory, ".gitignore");
     try {
-      const patterns = (await fs.readFile(ignorePath, "utf8")).split(/\r?\n/);
-      const relativeDirectory = path.relative(this.rootDirectory, directory);
-      if (!relativeDirectory) {
-        return {
-          patterns,
-          ignoreCase: await this.resolveIgnoreCase(ignorePath, stats),
-        };
+      const stats = await fs.lstat(ignorePath);
+      if (!stats.isFile()) {
+        return null;
       }
 
-      const normalizedDirectory = relativeDirectory.split(path.sep).join("/");
+      const lines = (await fs.readFile(ignorePath, "utf8")).split(/\r?\n/);
+      const base = relativeDirectory.split(path.sep).join("/");
       return {
-        patterns: patterns.map((pattern) =>
-          scopePatternToRoot(pattern, normalizedDirectory),
-        ),
+        patterns: base ? lines.map((line) => scopePatternToRoot(line, base)) : lines,
         ignoreCase: await this.resolveIgnoreCase(ignorePath, stats),
       };
     } catch (error) {
@@ -167,6 +110,7 @@ export class GitignoreFilter {
     }
   }
 
+  /** Probes whether the volume is case-insensitive: `.GITIGNORE` then is the same file. */
   private async resolveIgnoreCase(
     ignorePath: string,
     stats: Awaited<ReturnType<typeof fs.lstat>>,
@@ -175,9 +119,10 @@ export class GitignoreFilter {
       return this.ignoreCaseOverride;
     }
 
-    const alternatePath = path.join(path.dirname(ignorePath), ".GITIGNORE");
     try {
-      const alternateStats = await fs.lstat(alternatePath);
+      const alternateStats = await fs.lstat(
+        path.join(path.dirname(ignorePath), ".GITIGNORE"),
+      );
       return alternateStats.dev === stats.dev && alternateStats.ino === stats.ino;
     } catch (error) {
       if (isMissingPathError(error)) {
@@ -186,55 +131,12 @@ export class GitignoreFilter {
       throw error;
     }
   }
-
-  private matches(
-    matcher: IgnoreMatcher,
-    targetPath: string,
-    isDirectory: boolean,
-  ): boolean {
-    const relativePath = path.relative(this.rootDirectory, targetPath);
-    if (!relativePath || isOutsideDirectory(relativePath)) {
-      return false;
-    }
-
-    const normalizedPath = relativePath.split(path.sep).join("/");
-    const candidate = isDirectory ? `${normalizedPath}/` : normalizedPath;
-    return matcher.test(candidate).ignored;
-  }
-
-  private isInsideRoot(targetPath: string): boolean {
-    const relativePath = path.relative(this.rootDirectory, targetPath);
-    return relativePath === "" || !isOutsideDirectory(relativePath);
-  }
-
-  /**
-   * Whether the path is, or lives under, a `.git` directory below the root.
-   *
-   * Matched case-insensitively: on a case-insensitive volume `.GIT` *is* the
-   * metadata directory, and Git guards that spelling itself rather than
-   * consulting `core.ignoreCase`. Git rejects further variants too (`git~1`,
-   * `.git.`, and other filesystem-specific spellings); this covers only the
-   * case dimension, which is the one a crawl realistically meets. On a
-   * case-sensitive volume it can skip an unrelated directory named `.GIT`, a
-   * far cheaper mistake than indexing a repository's internals.
-   */
-  private containsGitDirectory(targetPath: string): boolean {
-    return path
-      .relative(this.rootDirectory, targetPath)
-      .split(path.sep)
-      .some((segment) => segment.toLowerCase() === GIT_DIRECTORY);
-  }
 }
 
 /**
- * Finds the Git repository root containing `directory`, looking only at
- * *ancestor* directories.
- *
- * Used to warn that a crawl rooted below a repository root cannot see that
- * repository's ignore rules. Probes for the existence of `.git` (a directory
- * in a normal clone, a file in a worktree or submodule) and never reads
- * anything, so it stays within what the access policy allows for a path the
- * crawl will not touch.
+ * Finds the Git repository root above `directory`, to warn that a crawl rooted
+ * below it cannot see that repository's ignore rules. Only probes for a `.git`
+ * entry in ancestor directories and never reads anything.
  * @param directory Absolute path of the crawl root.
  * @returns The repository root above `directory`, or null when there is none.
  */
@@ -246,9 +148,7 @@ export async function findRepositoryRootAbove(directory: string): Promise<string
       await fs.lstat(path.join(current, GIT_DIRECTORY));
       return current;
     } catch {
-      // Absent, or an ancestor we may not read. Either way keep walking: a
-      // repository root can still sit above it, and a diagnostic must never
-      // fail the crawl.
+      // Absent or unreadable: keep walking, since a diagnostic must never fail the crawl.
     }
 
     const parent = path.dirname(current);
@@ -259,54 +159,50 @@ export async function findRepositoryRootAbove(directory: string): Promise<string
   }
 }
 
-function scopePatternToRoot(pattern: string, baseDirectory: string): string {
-  const normalizedPattern = pattern;
-  if (
-    !normalizedPattern ||
-    normalizedPattern.trim().length === 0 ||
-    normalizedPattern.startsWith("#")
-  ) {
-    return normalizedPattern;
+/**
+ * Whether a filesystem error means the path does not exist.
+ * @param error The error thrown by a `fs` call.
+ * @returns True for `ENOENT` and `ENOTDIR`.
+ */
+export function isMissingPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+function matches(
+  matcher: IgnoreMatcher,
+  segments: string[],
+  isDirectory: boolean,
+): boolean {
+  const candidate = segments.join("/");
+  return matcher.test(isDirectory ? `${candidate}/` : candidate).ignored;
+}
+
+/**
+ * Rewrites a rule from a nested `.gitignore` so it matches from the crawl root.
+ * The `ignore` package checks parent directories against the same rules, so
+ * nested files cannot get matchers of their own and must join the root's.
+ */
+function scopePatternToRoot(pattern: string, base: string): string {
+  if (!pattern.trim() || pattern.startsWith("#")) {
+    return pattern;
   }
 
-  const negative = normalizedPattern.startsWith("!");
-  const body = negative ? normalizedPattern.slice(1) : normalizedPattern;
-  if (!body || body.trim().length === 0) {
-    return normalizedPattern;
+  const negative = pattern.startsWith("!");
+  const body = negative ? pattern.slice(1) : pattern;
+  const significant = body.replace(/ +$/, "");
+  if (!significant.trim() || significant === "/") {
+    return pattern;
   }
 
-  let significantEnd = body.length - 1;
-  while (significantEnd >= 0 && body[significantEnd] === " ") {
-    significantEnd--;
-  }
-
-  const significantBody = body.slice(0, significantEnd + 1);
-  if (!significantBody || significantBody === "/") {
-    return normalizedPattern;
-  }
-
-  const escapedBase = escapeGitignorePath(baseDirectory);
   const marker = negative ? "!" : "";
+  const escapedBase = base.replace(/[\\*?[\]!#]/g, "\\$&");
   if (body.startsWith("/")) {
     return `${marker}${escapedBase}/${body.slice(1)}`;
   }
 
-  const pathBody = significantBody.endsWith("/")
-    ? significantBody.slice(0, -1)
-    : significantBody;
-  const separator = pathBody.includes("/") ? "/" : "/**/";
-  return `${marker}${escapedBase}${separator}${body}`;
-}
-
-function escapeGitignorePath(relativePath: string): string {
-  return Array.from(relativePath, (character) =>
-    GITIGNORE_SPECIAL_CHARACTERS.has(character) ? `\\${character}` : character,
-  ).join("");
-}
-
-function isMissingPathError(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === "ENOENT" || code === "ENOTDIR";
+  const pathBody = significant.endsWith("/") ? significant.slice(0, -1) : significant;
+  return `${marker}${escapedBase}${pathBody.includes("/") ? "/" : "/**/"}${body}`;
 }
 
 function isOutsideDirectory(relativePath: string): boolean {

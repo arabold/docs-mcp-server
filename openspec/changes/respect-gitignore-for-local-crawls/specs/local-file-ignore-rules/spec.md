@@ -70,17 +70,10 @@ The scraper SHALL prune ignored directories during traversal rather than descend
 
 The scraper SHALL treat `.git` and every path beneath it as ignored whenever `respectGitignore` is enabled, regardless of the configured hidden-file behavior. The name SHALL be matched case-insensitively, mirroring Git's own protection of the spelling. No `.gitignore` rule, including a negation, SHALL re-include it.
 
-#### Scenario: .git is skipped even when hidden files are indexed
+#### Scenario: .git is skipped even when hidden files are indexed and a rule re-includes it
 - **WHEN** a directory is crawled with `respectGitignore` enabled and hidden files included
-- **THEN** the system SHALL NOT index any path under `.git/`
-
-#### Scenario: A negation cannot re-include .git
-- **WHEN** the root `.gitignore` contains `!.git` and `!.git/**`
-- **THEN** the system SHALL still skip every path under `.git/`
-
-#### Scenario: Alternate spellings are also treated as metadata
-- **WHEN** the crawled directory contains `.GIT/`
-- **THEN** the system SHALL NOT index its contents
+- **AND** the root `.gitignore` contains `!.git` and `!.git/**`
+- **THEN** the system SHALL NOT index any path under `.git/` or `.GIT/`
 
 #### Scenario: Similarly named paths are unaffected
 - **WHEN** the crawled directory contains `.github/` and `not.git/`
@@ -88,7 +81,7 @@ The scraper SHALL treat `.git` and every path beneath it as ignored whenever `re
 
 ### Requirement: Symlinks match as paths, never as directories
 
-Git records a symlink as a blob and never as a directory, so a directory-only rule never matches one however it resolves. The scraper SHALL test a symlink against the path form of the rules only, which also means a gitignored link is skipped without its target being touched. The contents of a followed symlink to a directory SHALL still be pruned by a directory-only rule naming the link, because the enclosing directory is matched as a directory when its rule context is built.
+The scraper SHALL test a symlink against the path form of the rules only, as Git records symlinks as blobs. A gitignored link SHALL be skipped without resolving its target. The contents of a followed symlink to a directory SHALL still be pruned by a directory-only rule naming the link.
 
 #### Scenario: Path rule skips a link without resolving it
 - **WHEN** the root `.gitignore` contains `ignored-link`

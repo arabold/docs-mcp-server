@@ -214,9 +214,7 @@ export function ScrapeConfigPanel({
             {(options?.preserveHashes ?? version.preserveHashes) ? "yes" : "no"}
           </div>
 
-          {/* Local-only, so hidden for web sources — unless a value is stored
-              anyway (the CLI and MCP tool accept it for any URL), which must
-              stay visible rather than silently disappear. */}
+          {/* Local-only, but a value stored for a web source stays visible. */}
           {isLocalFileUrl(sourceUrl) || options?.respectGitignore ? (
             <>
               <div className="k">

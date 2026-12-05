@@ -298,10 +298,8 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
   }, [open, mode, stored]);
 
   const scopeHint = useMemo(() => scopeHintFor(url, scope), [url, scope]);
-  // Only the *visibility* of local-only controls keys off the scheme. Their
-  // values are still submitted for web URLs, matching every other option in
-  // this form, so editing a version never silently drops a setting that was
-  // stored by the CLI or MCP tool.
+  // Only visibility keys off the scheme; values are submitted for any URL, so
+  // editing never drops a setting the CLI or MCP tool stored.
   const isLocalFile = isLocalFileUrl(url);
 
   const addHeaderRow = useCallback(() => {
