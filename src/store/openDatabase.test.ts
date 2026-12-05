@@ -6,8 +6,9 @@
 
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import packageJson from "../../package.json";
 import { NativeModuleUnavailableError, NodeApiUnsupportedError } from "./errors";
-import { openDatabase } from "./openDatabase";
+import { openDatabase, REQUIRED_NODE_API } from "./openDatabase";
 
 vi.mock("better-sqlite3", () => ({ default: vi.fn() }));
 
@@ -92,5 +93,33 @@ describe("openDatabase", () => {
     MockDatabase.mockImplementation(throwing(cantOpen));
 
     expect(() => openDatabase("/missing/documents.db")).toThrow(cantOpen);
+  });
+});
+
+describe("Node floor consistency", () => {
+  /**
+   * The Node-API version a Node.js 22.x release provides. Node-API 10 arrived
+   * in 22.14; every earlier 22.x release provides Node-API 9.
+   *
+   * @param major - The Node.js major version
+   * @param minor - The Node.js minor version
+   * @returns The Node-API version that release provides
+   */
+  function nodeApiFor(major: number, minor: number): number {
+    if (major === 22) {
+      return minor >= 14 ? 10 : 9;
+    }
+    throw new Error(`No Node-API mapping recorded for Node ${major}.x; extend the table`);
+  }
+
+  it("consistency: the engines floor provides at least REQUIRED_NODE_API", () => {
+    const range = packageJson.engines.node;
+    const floor = />=\s*v?(\d+)(?:\.(\d+))?/.exec(range);
+    expect(floor, `engines.node "${range}" declares no >= floor to check`).not.toBeNull();
+    const [, major, minor] = floor ?? [];
+
+    expect(nodeApiFor(Number(major), Number(minor ?? 0))).toBeGreaterThanOrEqual(
+      REQUIRED_NODE_API,
+    );
   });
 });

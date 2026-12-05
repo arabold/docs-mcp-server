@@ -14,7 +14,7 @@ import {
 } from "./errors";
 
 /** The Node-API version better-sqlite3's binaries are built for. */
-const REQUIRED_NODE_API = 10;
+export const REQUIRED_NODE_API = 10;
 
 /**
  * Opens a better-sqlite3 database. Open databases only through this function,
