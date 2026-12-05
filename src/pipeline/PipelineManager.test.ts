@@ -187,12 +187,14 @@ describe("PipelineManager", () => {
   function holdPageWrite() {
     const writing = deferred();
     const gate = deferred();
-    const write = store.addScrapeResult.bind(store);
-    vi.spyOn(store, "addScrapeResult").mockImplementationOnce(async (...args) => {
-      writing.resolve();
-      await gate.promise;
-      return write(...args);
-    });
+    const write = store.addScrapeResultByVersionId.bind(store);
+    vi.spyOn(store, "addScrapeResultByVersionId").mockImplementationOnce(
+      async (...args) => {
+        writing.resolve();
+        await gate.promise;
+        return write(...args);
+      },
+    );
     scrape.mockImplementationOnce(async (_options, onProgress) => {
       await onProgress(storedPage());
     });
@@ -843,8 +845,8 @@ describe("PipelineManager", () => {
     });
 
     it.each([
-      ["storing content", "addScrapeResult", storedPage("/first")],
-      ["recording an empty page", "addEmptyPage", emptyPage("/first")],
+      ["storing content", "addScrapeResultByVersionId", storedPage("/first")],
+      ["recording an empty page", "addEmptyPageByVersionId", emptyPage("/first")],
     ] as const)(
       "reports a failure %s and continues the job",
       async (_label, method, failingPage) => {
@@ -897,8 +899,8 @@ describe("PipelineManager", () => {
       });
       const [page] = await store.getPagesByVersionId(versionId);
       const writes = [
-        vi.spyOn(store, "addScrapeResult"),
-        vi.spyOn(store, "addEmptyPage"),
+        vi.spyOn(store, "addScrapeResultByVersionId"),
+        vi.spyOn(store, "addEmptyPageByVersionId"),
         vi.spyOn(store, "deletePage"),
       ];
       scrapeReporting(
