@@ -175,12 +175,23 @@ export default function Jobs() {
       // incremental refresh, which assumes previously-indexed content): a
       // failed refresh's queue and refresh flag are left behind.
       const scrapeOptions = withoutRunOnlyOptions(job.scraperOptions);
+      const sourceUrl = job.sourceUrl ?? job.scraperOptions.url;
       // Jobs come back without their custom headers, which often carry
       // credentials. The version's stored options keep them, so the retry
       // authenticates the way the failed run did.
       const stored = job.versionId
         ? await utils.getScraperOptions.fetch({ versionId: job.versionId })
         : null;
+      // A later scrape of the same version replaces its stored options. If that
+      // scrape used another source, its headers belong to that source and must
+      // not be sent to this job's.
+      if (stored && stored.sourceUrl !== sourceUrl) {
+        toast.error(
+          "Can't retry automatically",
+          "This version was scraped from another source since — use Edit & retry instead.",
+        );
+        return;
+      }
       await enqueueScrapeJob.mutateAsync({
         library: job.library,
         version: job.version || undefined,
@@ -189,7 +200,7 @@ export default function Jobs() {
         options: {
           ...scrapeOptions,
           headers: stored?.options.headers,
-          url: job.sourceUrl ?? job.scraperOptions.url,
+          url: sourceUrl,
           library: job.library,
           version: job.version ?? "",
         },
