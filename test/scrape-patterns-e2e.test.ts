@@ -111,6 +111,19 @@ describe("Scrape patterns E2E", () => {
       );
     });
 
+    it("measures exclusions from the folder of a page the start URL redirects to", async () => {
+      site
+        .redirect("/test/", "/test/intro")
+        .page("/test/intro", page("Intro", ["/test/setup"]))
+        .page("/test/setup", page("Setup"));
+
+      await h.scrape({ url: site.url("/test/") });
+
+      expect(await h.storedUrls()).toEqual(
+        [site.url("/test/intro"), site.url("/test/setup")].sort(),
+      );
+    });
+
     it("keeps pages below a redirected root on a concurrent refresh", async () => {
       h.config.scraper.maxConcurrency = 4;
       // The root answers slowly, so the stored child is judged while the

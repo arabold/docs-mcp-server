@@ -516,8 +516,16 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         this.updateCanonicalBaseUrl(effectiveSource, options);
         // Patterns are measured from the folder of the URL the bytes came
         // from: `/old/guide.md` keeps `/old/`, which its identity `/old/guide`
-        // would not.
-        this.redirectedStartUrl = new URL(fetchedSource);
+        // would not. A redirect to a page, such as `/test/` to `/test/intro`,
+        // keeps the page's folder.
+        const startUrl = new URL(fetchedSource);
+        if (
+          startUrl.pathname !== new URL(url).pathname &&
+          !startUrl.pathname.endsWith("/")
+        ) {
+          startUrl.pathname = startUrl.pathname.replace(/\/[^/]*$/, "/");
+        }
+        this.redirectedStartUrl = startUrl;
       }
       const llmsTxtQueueItems = await this.consumePendingLlmsTxtQueueItems(item, options);
 
