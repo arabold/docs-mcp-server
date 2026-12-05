@@ -100,7 +100,10 @@ export class GitignoreFilter {
         return null;
       }
 
-      const lines = (await fs.readFile(ignorePath, "utf8")).split(/\r?\n/);
+      // Git skips a BOM only at the start of the file. The `ignore` package
+      // would too, but nested rules get a base prefix first, which hides it.
+      const content = (await fs.readFile(ignorePath, "utf8")).replace(/^\uFEFF/, "");
+      const lines = content.split(/\r?\n/);
       const base = relativeDirectory.split(path.sep).join("/");
       return {
         patterns: base ? lines.map((line) => scopePatternToRoot(line, base)) : lines,

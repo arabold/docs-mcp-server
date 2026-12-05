@@ -377,6 +377,7 @@ const SCENARIOS: Scenario[] = [
       ".gitignore":
         "\uFEFFroot.md\n*.env\n!PUBLIC.env\t\n!SECOND.env\u00A0\nliteral\t\n\uFEFF!THIRD.env\n",
       "nested/.gitignore": "*.key\n\uFEFF!PUBLIC.key\n",
+      "bom/.gitignore": "\uFEFF*.md\n",
     },
     files: [
       "root.md",
@@ -387,6 +388,7 @@ const SCENARIOS: Scenario[] = [
       "literal",
       "nested/PUBLIC.key",
       "nested/other.md",
+      "bom/guide.md",
     ],
   },
   {
