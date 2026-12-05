@@ -257,6 +257,18 @@ const COMMON_TEXT_FILES: readonly string[] = [
  * - Automatically discovers and scrapes both wiki and code content
  * - Graceful handling when wikis don't exist or are inaccessible
  */
+/**
+ * Decodes a repository path taken from a blob URL. Discovery builds those URLs
+ * from raw tree paths, so `docs/100%.md` arrives unescaped and is kept as it is.
+ */
+function decodeRepoPath(urlPath: string): string {
+  try {
+    return decodeURIComponent(urlPath);
+  } catch {
+    return urlPath;
+  }
+}
+
 export class GitHubScraperStrategy extends BaseScraperStrategy {
   private readonly httpFetcher: HttpFetcher;
   private readonly wikiProcessor: GitHubWikiProcessor;
@@ -595,7 +607,7 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       const subPath = this.parseGitHubUrl(options.url).subPath?.replace(/^\/+|\/+$/g, "");
       rootDirectory = subPath ? `/${subPath}/` : undefined;
     } catch {}
-    return this.getPatternRejection(decodeURIComponent(filePath), options, rootDirectory);
+    return this.getPatternRejection(decodeRepoPath(filePath), options, rootDirectory);
   }
 
   async processItem(

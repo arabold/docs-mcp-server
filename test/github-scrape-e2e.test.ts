@@ -198,6 +198,16 @@ describe("GitHub scraping E2E", () => {
     expect(await listedUrls()).toEqual([guide, `${REPO_URL}/blob/main/docs/new.md`]);
   });
 
+  it("indexes a file whose name holds a percent sign", async () => {
+    serveRepo(["docs/100%.md"]);
+    serveNoWiki();
+
+    const job = await h.scrape({ url: REPO_URL });
+
+    expect(job.status, job.errorMessage ?? undefined).toBe(PipelineJobStatus.COMPLETED);
+    expect(await listedUrls()).toEqual([`${REPO_URL}/blob/main/docs/100%.md`]);
+  });
+
   it("deletes a stored file that a new exclude pattern matches by its repository path", async () => {
     const guide = `${REPO_URL}/blob/main/docs/guide.md`;
     const secret = `${REPO_URL}/blob/main/docs/internal/secret.md`;

@@ -58,7 +58,7 @@ Stored pages enter the queue without passing the filters a crawl applies to the 
 - `GitHubScraperStrategy` matches the patterns against a repository file's path in the repository rather than against its blob URL, measuring `**/` exclude globs from the folder a `/tree/` start URL names.
 - `LocalFileStrategy` also excludes paths below the crawl root that have a hidden segment unless `scraper.security.fileAccess.includeHidden` is on, and paths that pass through a symlink below the crawl root unless `scraper.security.fileAccess.followSymlinks` is on.
 
-A page whose content came from another URL, such as a Markdown variant, is excluded only when the options admit neither that URL nor the page's own, because the crawl may have admitted it by either. The URL the scrape started from is never excluded. A refresh reuses the stored options, so a stored page becomes excluded when those options change, when the default exclusions change, or when a file-access setting is turned off.
+A page whose content came from another URL, such as a Markdown variant, is excluded only when the options admit neither that URL nor the page's own, because the crawl may have admitted it by either. The start page is never excluded, under the URL the scrape started from or the URL it redirected to. The root is processed first, and stored pages at depth 0 wait for it, so a redirect is known before they are judged. A refresh reuses the stored options, so a stored page becomes excluded when those options change, when the default exclusions change, or when a file-access setting is turned off.
 
 ## Discovering Pages
 
