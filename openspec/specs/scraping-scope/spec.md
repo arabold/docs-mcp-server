@@ -27,27 +27,30 @@ The user-provided URL SHALL be added to the queue and fetched at depth 0 regardl
 
 ### Requirement: Filter ordering for discovered links
 
-Discovered links SHALL be filtered in this order, with each filter able to reject before later filters run:
-1. URL parse — invalid URLs are rejected.
-2. Archive-extension filter — links ending in `.zip`, `.tar`, `.gz`, or `.tgz` (case-insensitive) are rejected during crawl.
-3. Unprocessable-media filter — a MIME type is detected from the link's pathname via `MimeTypeUtils.detectMimeTypeFromPath()`; the link is rejected only when that type names binary media (`image/*`, `video/*`, `audio/*`, `font/*`) that no configured pipeline can process. Any other detected type, and a null detection, proceed to the remaining filters.
-4. Depth check — a link whose resulting depth would exceed the effective `maxDepth` is rejected.
-5. Scope check — `isInScope(canonicalBaseUrl, target, scope)` must return true.
-6. Pattern check — `shouldIncludeUrl(target, includePatterns, excludePatterns)` must return true (default exclusion patterns apply when no user excludePatterns are provided).
-7. Optional `shouldFollowLink` callback — if configured, must return true.
+Discovered links SHALL be filtered in this order, each filter able to reject before later ones run: URL parse (rejects invalid URLs), archive extension, unprocessable media, depth, scope against the canonical scope base, include/exclude patterns, then the `shouldFollowLink` callback if configured, which must return true.
 
-Every filter SHALL be applied before the link is admitted to the queue. No link admitted to the queue may later be discarded on the basis of a condition that these filters could have evaluated, because admission advances the progress denominator.
-
-Steps 2 and 3 overlap: archive extensions also resolve to MIME types no pipeline claims. The archive filter is retained as a distinct step because archive roots have separate depth-0 handling and its intent does not depend on pipeline composition.
+All filters SHALL run before queue admission, which advances the progress denominator; no admitted link may later be discarded on a condition they could have evaluated.
 
 #### Scenario: Scope reject short-circuits pattern check
 - **WHEN** scope is `subpages` with base `https://example.com/api/`
 - **AND** a discovered link is `https://other.com/api/intro`
 - **THEN** the link is rejected by scope before patterns are evaluated
 
+#### Scenario: Default exclusions apply without user patterns
+- **WHEN** no user `excludePatterns` are given
+- **THEN** the pattern check applies the default exclusion patterns
+
+### Requirement: Archive-extension filter
+
+During a crawl, a discovered link ending in `.zip`, `.tar`, `.gz`, or `.tgz` (case-insensitive) SHALL be rejected. Archive extensions also resolve to MIME types no pipeline claims, but this filter stays a distinct step because archive roots have separate depth-0 handling and its intent does not depend on pipeline composition.
+
 #### Scenario: Archive link rejected before scope check
 - **WHEN** a discovered link is `https://example.com/api/dump.zip`
 - **THEN** the link is rejected by the archive-extension filter regardless of scope
+
+### Requirement: Unprocessable-media filter
+
+A MIME type SHALL be detected from a discovered link's pathname, and the link SHALL be rejected only when that type names binary media (`image/*`, `video/*`, `audio/*`, `font/*`) that no configured pipeline can process. Any other detected type, and no detection at all, SHALL proceed to the remaining filters.
 
 #### Scenario: Image link rejected before scope check
 - **WHEN** a discovered link is `https://other.com/assets/diagram.png`
@@ -65,6 +68,10 @@ Steps 2 and 3 overlap: archive extensions also resolve to MIME types no pipeline
 - **AND** `detectMimeTypeFromPath()` returns null for it
 - **THEN** the unprocessable-media filter does not reject it
 - **AND** the link proceeds to the depth check
+
+### Requirement: Depth check for discovered links
+
+A discovered link whose resulting depth would exceed the effective `maxDepth` SHALL be rejected before it is queued.
 
 #### Scenario: Over-depth link is rejected at enqueue
 - **GIVEN** `maxDepth` is 3
@@ -183,10 +190,10 @@ The base directory of a pathname for `scope=subpages` SHALL be computed as follo
 
 - Empty pathname or `/` → `/`.
 - Pathname ending in `/` → the pathname unchanged.
-- Pathname whose last segment matches `/^index(\.[a-z0-9]+)?$/i` (case-insensitive, extension optional) → the parent directory (the pathname with the last segment removed, ending in `/`).
+- Pathname whose last segment matches `/^index(\.[a-z0-9]+)?$/i` → the parent directory, ending in `/`.
 - All other pathnames → the pathname with `/` appended.
 
-This deliberately tight heuristic preserves the documented `/path/index.html`-as-start-URL behavior (sibling pages under `/path/` remain in scope), extends it consistently to extensionless `index` paths (clean-URL routing convention), and avoids misclassifying version-like or file-extension paths.
+The heuristic is deliberately tight, so version-like and file-extension paths are not misclassified.
 
 #### Scenario: Root path
 - **WHEN** pathname is `/`
@@ -203,6 +210,7 @@ This deliberately tight heuristic preserves the documented `/path/index.html`-as
 #### Scenario: Path with index.html last segment
 - **WHEN** pathname is `/api/index.html`
 - **THEN** base directory is `/api/`
+- **AND** sibling pages under `/api/` remain in scope for that start URL
 
 #### Scenario: Path with index.htm last segment
 - **WHEN** pathname is `/api/index.htm`
@@ -230,7 +238,7 @@ This deliberately tight heuristic preserves the documented `/path/index.html`-as
 
 #### Scenario: Extensionless index
 - **WHEN** pathname is `/api/index`
-- **THEN** base directory is `/api/`
+- **THEN** base directory is `/api/`, extending the `index.html` behavior to clean-URL routing
 
 #### Scenario: Extensionless Index with mixed case
 - **WHEN** pathname is `/api/Index`
@@ -258,11 +266,10 @@ For `scope=hostname`, after protocol equality is established, a target URL SHALL
 
 ### Requirement: Domain scope spans the primary domain including subdomains
 
-For `scope=domain`, after protocol equality is established, a target URL SHALL be considered in scope when its hostname's primary domain matches that of the scope base URL's hostname, regardless of pathname or port. The primary domain is extracted using the Public Suffix List with the following special cases:
+For `scope=domain`, after protocol equality is established, a target URL SHALL be in scope when its hostname's primary domain, extracted with the Public Suffix List, matches the scope base's, regardless of pathname or port. Exceptions:
 
-- IPv4 and IPv6 literals are returned as-is and compared verbatim.
-- Single-label hostnames (e.g. `localhost`) are returned as-is and compared verbatim.
-- GitHub Pages user/org subdomains (`<user>.github.io`) are treated as their own primary domain so different users' GitHub Pages do not collide.
+- IPv4 and IPv6 literals, and single-label hostnames (e.g. `localhost`), are compared verbatim.
+- GitHub Pages user/org subdomains (`<user>.github.io`) are their own primary domain, so different users' pages do not collide.
 
 #### Scenario: Different subdomain, same primary domain
 - **WHEN** scope base is `https://docs.example.com/`
@@ -318,7 +325,7 @@ When the depth-0 fetch follows a redirect, the scope base URL's protocol and hos
 
 ### Requirement: Depth-0 redirect keeps the user-provided path as scope anchor
 
-When the depth-0 fetch redirects, the scope base URL's pathname SHALL remain the user-provided pathname. The post-redirect URL is still used for the stored page URL and for resolving relative links from the fetched document, but discovered-link scope filtering uses the user-provided path together with the adopted protocol and host. This treats the user-provided URL as the crawl boundary and preserves intent for index URLs like `/docs` that redirect to a concrete first page while the caller expects to crawl the wider `/docs/` subtree.
+When the depth-0 fetch redirects, the scope base URL's pathname SHALL remain the user-provided pathname, so discovered-link scope filtering uses the user-provided path with the adopted protocol and host. The post-redirect URL is still used for the stored page URL and for resolving relative links from the fetched document. The user-provided URL is the crawl boundary, so an index URL like `/docs` that redirects to a first page still crawls the `/docs/` subtree.
 
 #### Scenario: Trailing slash redirect
 - **WHEN** the user-provided URL is `https://example.com/api`
@@ -369,9 +376,7 @@ When the depth-0 fetch redirects to a URL whose pathname is NOT a path-descendan
 
 ### Requirement: Hash fragments do not participate in scope filtering
 
-Scope filtering SHALL operate on `URL.protocol`, `URL.host`, and `URL.pathname`, all of which exclude the fragment by definition. Hash fragments are a client-side routing concern controlled by the `preserveHashes` option, which determines whether `URL.hash` participates in queue identity and dedup. Scope decisions are independent of hash values: two URLs with the same protocol/host/pathname but different hashes are equivalent under every scope mode. This is the mechanism by which hash-routed SPAs (issue #379) are crawlable — distinct hash routes share a pathname and therefore share a scope verdict.
-
-The depth-0 redirect adoption rules apply to the post-redirect URL as returned by the fetcher; if `preserveHashes` is enabled, the user-requested hash is restored to that URL by the URL-normalization layer when the pre- and post-redirect paths match (so `https://x/docs#/guide` → `https://x/docs/` yields `effectiveSource = https://x/docs/#/guide`). The scope-base pathname computed from `effectiveSource` is unaffected by this restoration.
+Scope filtering SHALL operate on `URL.protocol`, `URL.host`, and `URL.pathname`, which exclude the fragment. Whether `URL.hash` takes part in queue identity and dedup is a client-side routing concern of the `preserveHashes` option, not of scope: URLs with the same protocol, host and pathname but different hashes are equivalent under every scope mode. This is how hash-routed SPAs (issue #379) are crawlable: distinct hash routes share a pathname and so a scope verdict.
 
 #### Scenario: Hash-routed siblings on the same pathname all pass subpages scope
 - **WHEN** the user-provided URL is `https://docs.example.com/`
@@ -386,6 +391,16 @@ The depth-0 redirect adoption rules apply to the post-redirect URL as returned b
 - **AND** discovered URL is `https://example.com/bar#/section`
 - **AND** scope is `subpages`
 - **THEN** the URL is NOT in scope (pathname `/bar` does not start with `/foo/`; the hash does not rescue it)
+
+#### Scenario: Hash routes are equivalent under hostname and domain scope
+- **WHEN** scope base is `https://example.com/`
+- **AND** discovered URLs are `https://example.com/#/a` and `https://example.com/#/b`
+- **AND** scope is `hostname` (or `domain`)
+- **THEN** both URLs are in scope (host/domain check ignores pathname and therefore ignores hash)
+
+### Requirement: A restored hash does not move the depth-0 scope base
+
+The depth-0 redirect adoption rules SHALL apply to the post-redirect URL as returned by the fetcher. If `preserveHashes` is enabled, the user-requested hash is restored to that URL when the pre- and post-redirect paths match (so `https://x/docs#/guide` → `https://x/docs/` yields `effectiveSource = https://x/docs/#/guide`). The scope-base pathname computed from `effectiveSource` SHALL be unaffected by this restoration.
 
 #### Scenario: Descendant redirect with restored hash preserves the scope contract
 - **WHEN** the user-provided URL is `https://example.com/docs#/guide`
@@ -404,15 +419,9 @@ The depth-0 redirect adoption rules apply to the post-redirect URL as returned b
 - **AND** the siblingwise-redirect warning is logged
 - **AND** the scope base pathname remains `/foo`
 
-#### Scenario: Hash routes are equivalent under hostname and domain scope
-- **WHEN** scope base is `https://example.com/`
-- **AND** discovered URLs are `https://example.com/#/a` and `https://example.com/#/b`
-- **AND** scope is `hostname` (or `domain`)
-- **THEN** both URLs are in scope (host/domain check ignores pathname and therefore ignores hash)
-
 ### Requirement: Siblingwise depth-0 redirect emits a warning
 
-When the depth-0 redirect changes the path siblingwise (the redirected pathname is not a path-descendant of the user-provided pathname), the scraper SHALL log a warning that identifies the user-provided URL, the redirected URL, and the resulting scope anchor (user-provided path), and suggests resubmitting with the redirected URL if the new path is intended. The warning SHALL fire at most once per scrape and SHALL NOT fire when the redirected pathname is a descendant or equal to the user-provided pathname.
+When the depth-0 redirect changes the path siblingwise (the redirected pathname is not a path-descendant of the user-provided pathname), the scraper SHALL log a warning naming the user-provided URL, the redirected URL, and the resulting scope anchor (user-provided path), and suggesting resubmission with the redirected URL if the new path is intended. It SHALL fire at most once per scrape, and not when the redirected pathname equals or descends from the user-provided pathname.
 
 #### Scenario: Hash-suffix redirect surfaces warning
 - **WHEN** the user-provided URL is `https://help.example.com/foo`

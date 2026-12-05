@@ -20,11 +20,9 @@ The system SHALL group search result chunks by their source document URL before 
 - **THEN** the system SHALL create 3 separate URL groups with 1 chunk each
 
 ### Requirement: Distance-Based Clustering
-Within each URL group, the system SHALL split chunks into clusters based on their `sort_order` proximity. When the gap in `sort_order` between two consecutive chunks (sorted ascending) exceeds `assembly.maxChunkDistance` (default 3), the system SHALL start a new cluster. Each cluster SHALL produce a separate search result.
+Within each URL group, the system SHALL split chunks into clusters based on their `sort_order` proximity. When the gap in `sort_order` between two consecutive chunks exceeds `assembly.maxChunkDistance` (default 3), the system SHALL start a new cluster. Each cluster SHALL produce a separate search result.
 
 Chunks within a URL group SHALL be sorted by `sort_order` ascending, with `id` string comparison as a tiebreaker for deterministic ordering. The `maxChunkDistance` value SHALL be floored at 0.
-
-**Code reference:** `src/store/DocumentRetrieverService.ts:144-183`
 
 #### Scenario: Chunks within distance threshold
 - **WHEN** chunks have sort_order values `[0, 1, 2, 3]`
@@ -42,14 +40,10 @@ Chunks within a URL group SHALL be sorted by `sort_order` ascending, with `id` s
 - **THEN** the system SHALL produce 1 cluster containing that single chunk
 
 ### Requirement: Content-Type Strategy Routing
-The system SHALL select a content assembly strategy based on the processed MIME type of the search result chunks. A factory SHALL evaluate strategies in priority order, returning the first strategy that can handle the MIME type:
+The system SHALL select a content assembly strategy based on the search result chunks' processed MIME type. Strategies SHALL be evaluated in priority order, returning the first strategy that can handle the MIME type:
 
-1. **HierarchicalAssemblyStrategy** (checked first): Handles source code (all programming languages, shell scripts, Dockerfiles, Makefiles, SQL, etc.) and JSON content. YAML, TOML, and XML are also routed here because the source code detection path (`isSourceCode()` via `extractLanguageFromMimeType()`) classifies them as programming/config languages.
+1. **HierarchicalAssemblyStrategy** (checked first): Handles source code (all programming languages, shell scripts, Dockerfiles, Makefiles, SQL, etc.) and JSON content.
 2. **MarkdownAssemblyStrategy** (fallback): Handles markdown, HTML, plain text, and any unknown/null MIME type.
-
-When the MIME type is null or undefined, the system SHALL default to the MarkdownAssemblyStrategy.
-
-**Code reference:** `src/store/assembly/ContentAssemblyStrategyFactory.ts:13-36`
 
 #### Scenario: Source code uses hierarchical strategy
 - **WHEN** a search result has MIME type `text/x-typescript`
@@ -59,25 +53,27 @@ When the MIME type is null or undefined, the system SHALL default to the Markdow
 - **WHEN** a search result has MIME type `application/json`
 - **THEN** the system SHALL route to the HierarchicalAssemblyStrategy
 
+#### Scenario: YAML, TOML and XML use hierarchical strategy
+- **WHEN** a search result has a YAML, TOML or XML MIME type
+- **THEN** the system SHALL route to the HierarchicalAssemblyStrategy, because source code detection classifies these as programming/config languages
+
 #### Scenario: Markdown uses markdown strategy
 - **WHEN** a search result has MIME type `text/markdown`
 - **THEN** the system SHALL route to the MarkdownAssemblyStrategy
 
 #### Scenario: Unknown MIME type falls back to markdown strategy
-- **WHEN** a search result has a null or unrecognized MIME type
+- **WHEN** a search result has a null, undefined or unrecognized MIME type
 - **THEN** the system SHALL route to the MarkdownAssemblyStrategy
 
 ### Requirement: Markdown Context Expansion
-For markdown, HTML, and text content, the MarkdownAssemblyStrategy SHALL expand each matched chunk's context by retrieving related chunks from the database using hierarchical path relationships:
+For markdown, HTML, and text content, the MarkdownAssemblyStrategy SHALL expand each matched chunk's context by retrieving related chunks from the database using hierarchical path relationships: the parent chunk (limit 1) and, with configurable limits, preceding siblings (`assembly.precedingSiblingsLimit`, default 1), child chunks (`assembly.childLimit`, default 3), and subsequent siblings (`assembly.subsequentSiblingsLimit`, default 2).
 
-1. **Parent chunk** (limit 1): The chunk whose path is the current chunk's path with the last element removed, and whose `sort_order` is less than the current chunk's.
-2. **Preceding siblings** (configurable limit, default 1 via `assembly.precedingSiblingsLimit`): Chunks with the same path and lower `sort_order`, returned in document order.
-3. **Child chunks** (configurable limit, default 3 via `assembly.childLimit`): Chunks whose path extends the current chunk's path by one element, with higher `sort_order`.
-4. **Subsequent siblings** (configurable limit, default 2 via `assembly.subsequentSiblingsLimit`): Chunks with the same path and higher `sort_order`.
-
-All collected chunk IDs SHALL be deduplicated and fetched in a single batch query, ordered by `sort_order`.
-
-**Code reference:** `src/store/assembly/strategies/MarkdownAssemblyStrategy.ts:54-148`
+#### Scenario: Related chunks by path
+- **WHEN** a matched chunk has path `["Guide", "Installation"]`
+- **THEN** its parent SHALL be the chunk whose path is `["Guide"]` (the current path with the last element removed) and whose `sort_order` is less than the current chunk's
+- **AND** its preceding siblings SHALL be chunks with the same path and lower `sort_order`, returned in document order
+- **AND** its child chunks SHALL be chunks whose path extends the current chunk's path by one element, with higher `sort_order`
+- **AND** its subsequent siblings SHALL be chunks with the same path and higher `sort_order`
 
 #### Scenario: Full context expansion
 - **WHEN** a matched chunk has path `["Guide", "Installation", "Steps"]` at level 3
@@ -91,63 +87,48 @@ All collected chunk IDs SHALL be deduplicated and fetched in a single batch quer
 
 #### Scenario: Deduplicated expansion across multiple matches
 - **WHEN** two matched chunks share context (e.g., same parent)
-- **THEN** the system SHALL deduplicate chunk IDs before fetching
+- **THEN** the system SHALL deduplicate all collected chunk IDs before fetching
+- **AND** SHALL fetch them in a single batch query, ordered by `sort_order`
 - **AND** each chunk SHALL appear only once in the assembled result
 
 ### Requirement: Hierarchical Context Expansion
-For source code and JSON content, the HierarchicalAssemblyStrategy SHALL reconstruct complete structural subtrees rather than using fixed-limit context expansion:
+For source code and JSON content, the HierarchicalAssemblyStrategy SHALL reconstruct complete structural subtrees rather than using fixed-limit context expansion. For a single match in a document, it SHALL return the full subtree of the match's nearest structural ancestor, or of the container it is promoted to, inside the opening and closing chunks of the scopes that enclose it.
 
-**Single match in a document:**
-1. Find the nearest **structural ancestor**: the innermost scope around the match, the match's own path included, whose opening chunk has `"structural"` in its `metadata.types` array. Scopes open as described in step 4, so a field or statement between a declaration and the match SHALL NOT hide the declaration.
-2. If no structural ancestor is found in source code, attempt **top-level promotion**: use the first element of the chunk's path to find a container chunk. For JSON, the system SHALL NOT promote to the top level, which is the whole document; it SHALL use the object or array the match opens (a key whose value is an object or array, including an empty one, recognized by a chunk at the key's path that begins with the opening bracket: the bracket alone, or the whole value serialized as text past `splitter.json.maxNestingDepth`), otherwise the object or array that contains the match.
-3. Find the **full subtree** of the promoted ancestor: the ancestor, the chunks right before it that carry the same path (such as a JSON key and its bracket), and the chunks right after it whose path starts with the ancestor's path, up to the first chunk outside it. The subtree SHALL include the ancestor's closing chunk, which carries the ancestor's own path.
-4. For each scope that encloses the promoted ancestor (limited by `assembly.maxParentChainDepth`, default 10), add its **opening and closing chunks** (the chunks with its own path before its first and after its last nested member) but none of its other members. A scope SHALL open at the first chunk of the run of chunks inside its path that precedes the ancestor, so statements or members between the scope's declaration and the ancestor are not included. A scope with no chunk at its own path adds nothing.
-5. A match with an empty path (code at the page root) SHALL be returned on its own.
-
-**Multiple matches in the same document:**
-1. Include each match's **full subtree** (as in single-match step 3) and the **opening and closing chunks** of every scope that encloses it (as in single-match step 4), but none of those scopes' other members. A match that opens nothing, such as a field or statement that follows other members of its scope, SHALL come back on its own inside its scope's opening and closing chunks.
-2. Find the **common ancestor path** (longest common prefix of the matches' paths). Within the scope at that path, include the chunks at the path itself, such as fields or statements.
-3. When the matches share no path, step 2 adds nothing; each match still comes back inside its own scopes' opening and closing chunks.
-
-**Gap-aware ancestor search**: When a scope has no chunk at its own path (merged or absent), the strategy SHALL skip it and progressively shorten the path prefix to find the nearest available ancestor.
-
-**Fallback**: If any error occurs while loading the page's chunks, the strategy SHALL fall back to returning the initial chunks plus immediate parent and up to 3 children each.
-
-**Code reference:** `src/store/assembly/strategies/HierarchicalAssemblyStrategy.ts:47-615`
+A match with an empty path (code at the page root) SHALL be returned on its own.
 
 #### Scenario: Single match in code file
 - **WHEN** a search matches a single chunk inside a function body
 - **THEN** the system SHALL find the function's structural ancestor
 - **AND** reconstruct the complete function including its signature and body
 
-#### Scenario: Match inside a class method
-- **WHEN** a search matches a single method of a class
-- **THEN** the system SHALL return the class's opening line, all its methods and its closing brace
-- **AND** SHALL NOT include code that follows the class
+#### Scenario: Match in code at the page root
+- **WHEN** a search matches a chunk with an empty path, such as a top-level statement
+- **THEN** the system SHALL return that chunk alone
 
-#### Scenario: Class inside a namespace
-- **WHEN** a search matches a method of a class declared inside a namespace
-- **THEN** the system SHALL return the whole class and the namespace's opening and closing lines
-- **AND** SHALL NOT include the namespace's other members
+### Requirement: Structural Ancestor Detection
+The nearest structural ancestor of a match SHALL be the innermost scope around the match, the match's own path included, whose opening chunk has `"structural"` in its `metadata.types` array. Scopes open as described in Enclosing Scope Chunks, so a field or statement between a declaration and the match SHALL NOT hide the declaration.
 
-#### Scenario: Match on a class declaration inside a namespace
-- **WHEN** a search matches the declaration line of a class declared inside a namespace
-- **THEN** the system SHALL return the whole class and the namespace's opening and closing lines
-- **AND** SHALL NOT include the namespace's other members
+When a scope has no chunk at its own path, gap-aware ancestor search SHALL skip it and progressively shorten the path prefix to find the nearest available ancestor.
 
 #### Scenario: Field between a class's methods
 - **WHEN** a class declares a method, then a field, then a second method, and a search matches the second method
 - **THEN** the system SHALL return the whole class
 - **AND** SHALL NOT include members of the namespace around the class
 
-#### Scenario: Statement between a scope's declaration and the match
-- **WHEN** a namespace declares a class, then a statement, then a second class, and a search matches a method of the second class
-- **THEN** the system SHALL return the namespace's declaration line, the whole second class and the namespace's closing brace
-- **AND** SHALL NOT include the statement or the first class
+#### Scenario: Missing intermediate parent
+- **WHEN** the chunk's direct parent is missing from the database (merged during splitting, or absent)
+- **THEN** the system SHALL use gap-aware ancestor search to find the nearest available ancestor by progressively shortening the path
 
-#### Scenario: Match in code at the page root
-- **WHEN** a search matches a chunk with an empty path, such as a top-level statement
-- **THEN** the system SHALL return that chunk alone
+### Requirement: Top-Level Promotion
+If no structural ancestor is found in source code, the strategy SHALL attempt top-level promotion: use the first element of the chunk's path to find a container chunk.
+
+#### Scenario: Source code match without a structural ancestor
+- **WHEN** a search matches a source code chunk with no structural ancestor
+- **THEN** the system SHALL use the first element of the chunk's path to find a container chunk
+- **AND** SHALL expand context from that container
+
+### Requirement: JSON Match Scope
+For JSON, the system SHALL NOT promote to the top level, which is the whole document; it SHALL use the object or array the match opens, otherwise the object or array that contains the match. A match opens an object or array when it is a key whose value is an object or array, including an empty one, recognized by a chunk at the key's path that begins with the opening bracket: the bracket alone, or the whole value serialized as text past `splitter.json.maxNestingDepth`.
 
 #### Scenario: Match on a JSON value
 - **WHEN** a search matches `"timeout": 30` inside the `server` object of a JSON document
@@ -169,6 +150,39 @@ For source code and JSON content, the HierarchicalAssemblyStrategy SHALL reconst
 - **THEN** the system SHALL return that key and its empty object or array
 - **AND** SHALL NOT include the document's other properties
 
+### Requirement: Full Subtree Reconstruction
+The **full subtree** of the promoted ancestor SHALL be the ancestor, the chunks right before it that carry the same path (such as a JSON key and its bracket), and the chunks right after it whose path starts with the ancestor's path, up to the first chunk outside it. The subtree SHALL include the ancestor's closing chunk, which carries the ancestor's own path.
+
+#### Scenario: Match inside a class method
+- **WHEN** a search matches a single method of a class
+- **THEN** the system SHALL return the class's opening line, all its methods and its closing brace
+- **AND** SHALL NOT include code that follows the class
+
+### Requirement: Enclosing Scope Chunks
+For each scope that encloses the promoted ancestor (limited by `assembly.maxParentChainDepth`, default 10), the strategy SHALL add its **opening and closing chunks** (the chunks with its own path before its first and after its last nested member) but none of its other members. A scope SHALL open at the first chunk of the run of chunks inside its path that precedes the ancestor, so statements or members between the scope's declaration and the ancestor are not included.
+
+#### Scenario: Class inside a namespace
+- **WHEN** a search matches a method of a class declared inside a namespace
+- **THEN** the system SHALL return the whole class and the namespace's opening and closing lines
+- **AND** SHALL NOT include the namespace's other members
+
+#### Scenario: Match on a class declaration inside a namespace
+- **WHEN** a search matches the declaration line of a class declared inside a namespace
+- **THEN** the system SHALL return the whole class and the namespace's opening and closing lines
+- **AND** SHALL NOT include the namespace's other members
+
+#### Scenario: Statement between a scope's declaration and the match
+- **WHEN** a namespace declares a class, then a statement, then a second class, and a search matches a method of the second class
+- **THEN** the system SHALL return the namespace's declaration line, the whole second class and the namespace's closing brace
+- **AND** SHALL NOT include the statement or the first class
+
+#### Scenario: Enclosing scope without its own chunk
+- **WHEN** a scope that encloses the promoted ancestor has no chunk at its own path
+- **THEN** that scope SHALL add nothing to the result
+
+### Requirement: Multiple Match Expansion
+For multiple matches in the same document, the strategy SHALL include each match's **full subtree** and the **opening and closing chunks** of every scope that encloses it, as for a single match, but none of those scopes' other members. A match that opens nothing, such as a field or statement that follows other members of its scope, SHALL come back on its own inside its scope's opening and closing chunks.
+
 #### Scenario: Multiple matches in same code file
 - **WHEN** a search matches two chunks in different functions within the same class
 - **THEN** the system SHALL return both functions inside the class's opening and closing lines
@@ -184,14 +198,16 @@ For source code and JSON content, the HierarchicalAssemblyStrategy SHALL reconst
 - **THEN** the system SHALL return the field inside the class's opening and closing lines, and the function
 - **AND** SHALL NOT include the class's methods
 
+### Requirement: Common Ancestor Members
+For multiple matches in the same document, the strategy SHALL find the **common ancestor path** (longest common prefix of the matches' paths) and, within the scope at that path, include the chunks at the path itself, such as fields or statements. When the matches share no path, this adds nothing; each match still comes back inside its own scopes' opening and closing chunks.
+
 #### Scenario: Multiple matches without a common path
 - **WHEN** a search matches a method of one top-level class and a method of another
 - **THEN** the system SHALL return each method inside its own class's opening and closing lines
 - **AND** SHALL NOT include the code between the two classes
 
-#### Scenario: Missing intermediate parent
-- **WHEN** the chunk's direct parent is missing from the database (merged during splitting)
-- **THEN** the system SHALL use gap-aware ancestor search to find the nearest available ancestor by progressively shortening the path
+### Requirement: Hierarchical Assembly Fallback
+If any error occurs while loading the page's chunks, the HierarchicalAssemblyStrategy SHALL fall back to returning the initial chunks plus immediate parent and up to 3 children each.
 
 #### Scenario: Hierarchical traversal error fallback
 - **WHEN** an error occurs while loading the page's chunks for ancestor detection or subtree reconstruction
@@ -202,8 +218,6 @@ The system SHALL join assembled chunks using content-type-appropriate separators
 
 - **MarkdownAssemblyStrategy**: Chunks SHALL be joined with double newlines (`\n\n`) to preserve prose readability and markdown formatting.
 - **HierarchicalAssemblyStrategy**: Chunks SHALL be joined with no separator (empty string), relying on the splitter's concatenation guarantees that chunks reconstruct seamlessly.
-
-**Code reference:** `src/store/assembly/strategies/MarkdownAssemblyStrategy.ts:86-88`, `src/store/assembly/strategies/HierarchicalAssemblyStrategy.ts:177-189`
 
 #### Scenario: Markdown content joining
 - **WHEN** assembling 3 markdown chunks with content `"# Title"`, `"Paragraph 1"`, `"Paragraph 2"`
@@ -218,8 +232,6 @@ The system SHALL join assembled chunks using content-type-appropriate separators
 Each assembled search result SHALL retain the highest relevance score from all its constituent chunks. When multiple chunks are assembled into a single result (after URL grouping, clustering, and context expansion), the maximum score among the original search-matched chunks SHALL be used as the result's score.
 
 Final results across all URLs and clusters SHALL be sorted in descending order by score, so the most relevant assembled result appears first.
-
-**Code reference:** `src/store/DocumentRetrieverService.ts:53-61, 67-69, 113`
 
 #### Scenario: Multiple chunks with different scores
 - **WHEN** a URL group contains chunks with scores 0.9, 0.7, and 0.5

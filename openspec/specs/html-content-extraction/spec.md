@@ -9,20 +9,12 @@ Defines what the HTML extractor stage discards from a fetched page and what it g
 
 Extraction SHALL be governed by exactly one user-facing configuration key, `scraper.htmlExtractor`, accepting the values `cheerio` and `defuddle` and defaulting to `cheerio`. No other configuration key SHALL select or blend backends.
 
-A value outside the accepted set SHALL NOT result in an unrecognised extractor running. How it is refused depends on the source the value came from, which is a property of configuration loading rather than of this capability: a file-borne value is reset to the default with a warning, while an environment override fails loading outright.
-
-The default backend carries this capability's contract: every requirement below describes it. The `defuddle` value selects an alternate heuristic extractor kept for head-to-head evaluation against that contract, and is NOT held to the requirements below — its purpose is to be measured against them, so pinning its behavior would defeat the comparison. Selecting it SHALL change only which parts of a page survive extraction; every downstream stage, and the caller-supplied exclusions described below, SHALL behave identically under either value.
+A value outside the accepted set SHALL NOT result in an unrecognised extractor running. How it is refused depends on the source the value came from, which is a property of configuration loading rather than of this capability.
 
 #### Scenario: Default backend is used when unconfigured
 - **GIVEN** `scraper.htmlExtractor` is not set
 - **WHEN** an HTML page is extracted
 - **THEN** the contract-bearing backend is used
-
-#### Scenario: Selecting the evaluation backend changes only extraction
-- **GIVEN** `scraper.htmlExtractor` is set to `defuddle`
-- **WHEN** an HTML page is scraped
-- **THEN** the alternate extractor decides what survives
-- **AND** title extraction, link discovery, Markdown conversion, and chunking behave as they do under the default
 
 #### Scenario: Unrecognised value in the configuration file falls back to the default
 - **GIVEN** the configuration file sets `scraper.htmlExtractor` to a value other than `cheerio` or `defuddle`
@@ -36,17 +28,36 @@ The default backend carries this capability's contract: every requirement below 
 - **THEN** loading fails with a validation error
 - **AND** no extraction runs
 
+### Requirement: Alternate evaluation backend
+
+The default backend carries this capability's contract: every requirement below describes it. The `defuddle` value selects an alternate heuristic extractor kept for head-to-head evaluation against that contract; it is NOT held to the requirements below, since pinning its behavior would defeat the comparison. Selecting it SHALL change only which parts of a page survive extraction; every downstream stage, and the caller-supplied exclusions, SHALL behave identically under either value.
+
+#### Scenario: Selecting the evaluation backend changes only extraction
+- **GIVEN** `scraper.htmlExtractor` is set to `defuddle`
+- **WHEN** an HTML page is scraped
+- **THEN** the alternate extractor decides what survives
+- **AND** title extraction, link discovery, Markdown conversion, and chunking behave as they do under the default
+
 ### Requirement: Site chrome removal
 
-The extractor SHALL remove site chrome from the document before Markdown conversion, covering at least these categories: structural landmarks that frame content rather than carry it (navigation, banners, sidebars, footers, headers); interactive and non-rendering elements that carry no readable text (scripts, styles, form controls, modals, overlays); elements identified as non-content by ARIA landmark roles; skip links and breadcrumb trails; advertising and content-recommendation network markup; and third-party search widgets embedded outside navigation.
-
-Chrome removal SHALL be resilient to an unmatched or malformed category entry: an entry that matches nothing, or that cannot be evaluated, SHALL NOT prevent the remaining categories from being applied.
+The extractor SHALL remove site chrome from the document before Markdown conversion, covering at least these categories: structural landmarks that frame content rather than carry it; interactive and non-rendering elements that carry no readable text; elements identified as non-content by ARIA landmark roles; skip links and breadcrumb trails; advertising and content-recommendation network markup; and third-party search widgets embedded outside navigation.
 
 #### Scenario: Navigation and footer are removed
 - **GIVEN** a page whose body contains a navigation landmark, a content region, and a footer
 - **WHEN** the page is extracted
 - **THEN** the extracted text contains the content region's text
 - **AND** the extracted text contains neither the navigation text nor the footer text
+
+#### Scenario: Framing landmarks are removed
+- **GIVEN** a page whose content region is framed by navigation, banners, sidebars, footers, and headers
+- **WHEN** the page is extracted
+- **THEN** the extracted text contains none of their text
+
+#### Scenario: Non-rendering and interactive elements are removed
+- **GIVEN** a page containing scripts, styles, form controls, modals, and overlays alongside its prose
+- **WHEN** the page is extracted
+- **THEN** the extracted text contains the prose
+- **AND** none of those elements appears in the extracted text
 
 #### Scenario: Ad network markup is removed
 - **GIVEN** a documentation page carrying an advertising network's rendered markup alongside its prose
@@ -59,6 +70,10 @@ Chrome removal SHALL be resilient to an unmatched or malformed category entry: a
 - **WHEN** the page is extracted
 - **THEN** the widget's controls and result placeholders do not appear in the extracted text
 
+### Requirement: Chrome removal resilience
+
+Chrome removal SHALL be resilient to an unmatched or malformed category entry: an entry that matches nothing, or that cannot be evaluated, SHALL NOT prevent the remaining categories from being applied.
+
 #### Scenario: A category that matches nothing is harmless
 - **GIVEN** a page containing no advertising markup
 - **WHEN** the page is extracted
@@ -69,9 +84,7 @@ Chrome removal SHALL be resilient to an unmatched or malformed category entry: a
 
 When a page declares a main content region — a `<main>` element, or an element carrying `role="main"` when no `<main>` is present — the extractor SHALL discard everything outside that region. This SHALL be applied after chrome removal, so the decision is made against a document whose navigation, footers, and advertising have already been discarded.
 
-The extractor SHALL apply this scoping only when the declared region holds at least a minimum share of the document's remaining visible text. Below that floor the document SHALL be left unscoped, on the assumption that the page mislabelled its region and its content lies outside it. The floor's value is a tuning concern and is not part of this contract.
-
-When a page declares more than one candidate region, the extractor SHALL scope to the one holding the most text. When a page declares no region at all, the document SHALL be left unscoped.
+When a page declares no region at all, the document SHALL be left unscoped.
 
 #### Scenario: Promotional banner outside the content region is discarded
 - **GIVEN** a page whose body contains a promotional link-and-image block matching no chrome category, followed by a `<main>` element holding the page's prose
@@ -85,16 +98,25 @@ When a page declares more than one candidate region, the extractor SHALL scope t
 - **THEN** the extracted text contains the prose
 - **AND** the site-ribbon link does not appear in the extracted text
 
-#### Scenario: Content outside a small declared region is preserved
-- **GIVEN** a page whose `<main>` element holds only a short placeholder, while the page's prose sits beside it
+#### Scenario: Several candidate regions scope to the largest
+- **GIVEN** a page declaring more than one candidate content region
 - **WHEN** the page is extracted
-- **THEN** the extracted text contains the prose
-- **AND** the page is not scoped to the placeholder region
+- **THEN** the extractor scopes to the region holding the most text
 
 #### Scenario: Page declaring no region is unaffected
 - **GIVEN** a page with neither a `<main>` element nor a `role="main"` element
 - **WHEN** the page is extracted
 - **THEN** the extracted text contains every part of the document that chrome removal left in place
+
+### Requirement: Minimum share for region scoping
+
+The extractor SHALL apply scoping to a declared content region only when the declared region holds at least a minimum share of the document's remaining visible text. Below that floor the document SHALL be left unscoped, on the assumption that the page mislabelled its region and its content lies outside it. The floor's value is a tuning concern and is not part of this contract.
+
+#### Scenario: Content outside a small declared region is preserved
+- **GIVEN** a page whose `<main>` element holds only a short placeholder, while the page's prose sits beside it
+- **WHEN** the page is extracted
+- **THEN** the extracted text contains the prose
+- **AND** the page is not scoped to the placeholder region
 
 ### Requirement: Caller-supplied exclusions
 
@@ -129,8 +151,6 @@ A selector the extractor cannot evaluate SHALL be recorded as a non-fatal error 
 
 Chrome removal SHALL target rendered chrome, never text that merely refers to it. Prose, headings, tables, and code blocks SHALL survive extraction even when they mention, quote, or link to a hostname or identifier that also appears in a chrome category.
 
-Advertising markup SHALL be discarded after the page has rendered rather than prevented from loading, so that pages which detect blocked advertising requests still serve their content. Network-level filtering of third-party sub-resources is governed separately by the `subresource-blocklist` capability.
-
 #### Scenario: Code block naming an ad network survives
 - **GIVEN** a page whose prose and fenced code block reference an advertising network's hostname as an example
 - **WHEN** the page is extracted
@@ -140,6 +160,10 @@ Advertising markup SHALL be discarded after the page has rendered rather than pr
 - **GIVEN** a page whose prose links to an advertising network's public website
 - **WHEN** the page is extracted
 - **THEN** the link and its text appear in the extracted text
+
+### Requirement: Advertising removed after render
+
+Advertising markup SHALL be discarded after the page has rendered rather than prevented from loading, so that pages which detect blocked advertising requests still serve their content. Network-level filtering of third-party sub-resources is governed separately by the `subresource-blocklist` capability.
 
 #### Scenario: Advertising is removed after render, not blocked
 - **GIVEN** a page that serves its content only when its advertising requests are allowed to complete
@@ -151,7 +175,7 @@ Advertising markup SHALL be discarded after the page has rendered rather than pr
 
 Extraction SHALL NOT turn a page that carried visible text into an empty document. If applying the built-in categories, caller-supplied exclusions, and region scoping would leave no text, the extractor SHALL fall back to a less aggressive result for that page.
 
-An unexpected failure during extraction SHALL be recorded as a non-fatal error on the page's result and SHALL leave the page to be processed by the remaining pipeline rather than discarded. Under the heuristic backend, a result that retains substantially none of the page's visible text SHALL be treated the same way as an empty result.
+Under the heuristic backend, a result that retains substantially none of the page's visible text SHALL be treated the same way as an empty result.
 
 #### Scenario: Over-aggressive removal falls back
 - **GIVEN** a page whose entire visible text would be discarded by the applicable exclusions
@@ -164,6 +188,10 @@ An unexpected failure during extraction SHALL be recorded as a non-fatal error o
 - **WHEN** the page is extracted
 - **THEN** the page is processed from the pre-extraction document instead
 - **AND** a warning records the retention that triggered the fallback
+
+### Requirement: Extraction failure does not drop a page
+
+An unexpected failure during extraction SHALL be recorded as a non-fatal error on the page's result and SHALL leave the page to be processed by the remaining pipeline rather than discarded.
 
 #### Scenario: Unexpected failure does not drop the page
 - **GIVEN** extraction of a page fails unexpectedly

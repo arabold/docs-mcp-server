@@ -14,14 +14,6 @@ reports the job as finished. A completed or cancelled job SHALL end the wait suc
 SHALL end it with an error that carries the worker's failure message. This applies to every process
 that can use a remote worker, including CLI commands and the MCP server over stdio.
 
-The wait SHALL finish whether or not live updates from the worker reach the process, including for a
-job that finished before the wait began. Once the worker reports the outcome, the wait SHALL end within
-a bounded delay.
-
-The wait SHALL end with an error, rather than continue indefinitely, when the worker no longer knows the
-job (for example, because finished jobs were cleared or the worker restarted) and when the worker stays
-unreachable beyond a bounded period.
-
 #### Scenario: Remote scrape returns when the worker finishes
 
 - **GIVEN** a worker started with `docs-mcp-server worker --port 6391`
@@ -37,11 +29,23 @@ unreachable beyond a bounded period.
 - **THEN** the command exits with a non-zero status
 - **AND** its error output contains "is outside the configured allowed roots"
 
+### Requirement: A wait for a remote job does not depend on live updates
+
+A wait for a remote job SHALL finish whether or not live updates from the worker reach the process,
+including for a job that finished before the wait began. Once the worker reports the outcome, the wait SHALL end within
+a bounded delay.
+
 #### Scenario: Job finished before the wait began
 
 - **GIVEN** a job the worker has already completed
 - **WHEN** a process starts waiting for it
 - **THEN** the wait ends successfully without waiting for a further update
+
+### Requirement: A wait for a remote job does not continue indefinitely
+
+A wait for a remote job SHALL end with an error, rather than continue indefinitely, when the worker no longer knows the
+job (for example, because finished jobs were cleared or the worker restarted) and when the worker stays
+unreachable beyond a bounded period.
 
 #### Scenario: Worker no longer knows the job
 
@@ -63,17 +67,6 @@ for jobs it runs itself:
 - A CLI command SHALL show the same status and progress lines for a remote job as for a local one,
   under the diagnostic rules of `cli-output` (shown in an interactive run or with diagnostics enabled).
   A job's first updates SHALL NOT be lost because the job started immediately after it was submitted.
-- The web UI SHALL update its job and library views as the worker's jobs change. After the connection
-  to the worker drops and returns, it SHALL catch up without a page reload.
-- The web server's health status SHALL report the connection to the worker as down while live updates
-  cannot reach it, and as up once they can again. This corrects today's behavior, which keeps
-  reporting a dropped connection as up.
-
-When the worker answers requests but its live updates cannot be received (for example, a reverse proxy
-blocks WebSockets), the process SHALL keep working. A CLI command SHALL warn once that live progress is
-unavailable, under the same diagnostic rules, SHALL show no progress lines, and SHALL still finish with
-the job's outcome.
-
 #### Scenario: Remote scrape shows the same progress as a local scrape
 
 - **GIVEN** an interactive terminal
@@ -88,12 +81,29 @@ the job's outcome.
 - **WHEN** a `scrape --server-url` command submits the job in an interactive terminal
 - **THEN** the command shows the status line for the job starting
 
+### Requirement: The web UI and health status follow a remote worker's jobs
+
+When a web server uses a remote worker, the web UI SHALL update its job and library views as the
+worker's jobs change. After the connection to the worker drops and returns, it SHALL catch up without a
+page reload.
+
+The web server's health status SHALL report the connection to the worker as down while live updates
+cannot reach it, and as up once they can again.
+
+
 #### Scenario: The web UI catches up after the worker connection returns
 
 - **GIVEN** a web server using a remote worker, with the web UI open on the jobs page
 - **WHEN** the connection to the worker drops, a job finishes on the worker in the meantime, and the connection returns
 - **THEN** the web UI shows the job as finished without a reload
 - **AND** the health status reports the worker as disconnected during the drop and as connected afterwards
+
+### Requirement: A remote worker without live updates stays usable
+
+When the worker answers requests but its live updates cannot be received (for example, a reverse proxy
+blocks WebSockets), the process SHALL keep working. A CLI command SHALL warn once that live progress is
+unavailable, under the diagnostic rules of `cli-output`, SHALL show no progress lines, and SHALL still finish with
+the job's outcome.
 
 #### Scenario: Live updates blocked
 
