@@ -29,7 +29,9 @@ Every queue item reaches exactly one outcome (`PageOutcome` in [src/scraper/type
 
 ```mermaid
 flowchart TD
-    Q[Stored page from the queue] --> F[Fetch with the stored ETag]
+    Q[Stored page from the queue] --> A{Admitted by the current options?}
+    A -->|No| X[Excluded: delete the page and its chunks without fetching it]
+    A -->|Yes| F[Fetch with the stored ETag]
     F -->|304 or same modification time| U[Unchanged: keep the page and follow no links]
     F -->|200 with text| S[Stored: replace chunks and metadata, then follow links]
     F -->|200 without text| E[Empty: delete chunks and keep the page row]
@@ -43,9 +45,20 @@ flowchart TD
 - Stored: the store embeds the new chunks, then in one transaction deletes the page's old chunks, updates the page row with the new ETag, and inserts the new chunks (`DocumentStore.addDocuments`). When a redirect moved the page, the same transaction removes the row under the old URL.
 - Empty: the page exists and holds nothing, so its chunks are deleted and its new ETag is stored. When the pipeline failed rather than finding no text, the stored page stays as it was, old ETag included, so the next refresh fetches it again.
 - Absent: the page row and its chunks are deleted (`DocumentStore.deletePage`). A `404` for a stored page is a deletion, not a failure, so it does not count toward `scraper.abortOnFailureRate`. A failed deletion fails the job. When the stored content came from another URL than the page's own, such as a Markdown file recorded under its HTML page, the refresh asks the page's own URL before it deletes anything.
+- Excluded: the crawl's current options no longer admit the page, so it is deleted like an absent page, without being fetched. Like a `404`, it does not count toward `scraper.abortOnFailureRate`. See [Admission](#admission).
 - Skipped, or failed under `ignoreErrors`: nothing changes, and the stored page stays.
 
-Only a `404` removes a page. Other errors leave stored content alone.
+Only a `404` or an exclusion removes a page. Other errors leave stored content alone.
+
+## Admission
+
+Stored pages enter the queue without passing the filters a crawl applies to the links it discovers. Before a stored page is fetched, the crawl asks the strategy's admission hook, `isExcluded`, whether the options of this run still admit it. The same hook filters discovered links when they are queued, so a page is admitted by one rule whether a scrape finds it or a refresh replays it:
+
+- The base strategy applies the include and exclude patterns, including the default exclusions. Scope is left out: it is measured from the root after its redirects, which a refresh only knows once the root has been fetched.
+- `GitHubScraperStrategy` matches the patterns against a repository file's path in the repository, as discovery does, rather than against its blob URL.
+- `LocalFileStrategy` also excludes paths below the crawl root that have a hidden segment unless `scraper.security.fileAccess.includeHidden` is on, and paths that pass through a symlink below the crawl root unless `scraper.security.fileAccess.followSymlinks` is on.
+
+A page whose content came from another URL, such as a Markdown variant, is excluded only when the options admit neither that URL nor the page's own, because the crawl may have admitted it by either. A link that redirects is stored under its target, so a crawl judges the target by the same rule before storing it; otherwise the next refresh would delete what the crawl stored. The start page is never excluded, under the URL the scrape started from or the URL it redirected to. The root is processed first, and other pages wait for it before they are judged, so a redirect is known by then. A refresh reuses the stored options, so a stored page becomes excluded when those options change, when the default exclusions change, or when a file-access setting is turned off.
 
 ## Discovering Pages
 
@@ -64,6 +77,7 @@ A page that still exists but that nothing links to any more stays indexed, since
 ## Design Decisions
 
 - The queue starts with every stored page. Unchanged pages yield no links, so a crawl from the root alone would stop at the first unchanged page. Checking each stored page with a conditional request costs one small request per unchanged page and finds every deletion.
+- Exclusion is a named outcome, not a fake `404`. Strategies report a page they would no longer admit through the admission hook, and the crawl skips the fetch and does not count it as a failure.
 - Deletion is immediate and complete. A `404` removes the page row and its chunks at once, so deleted content leaves search results right away. No history of deleted pages is kept.
 - The ETag lives on the page row ([Data Storage](data-storage.md) has the schema) and is written in the same transaction as the page's chunks. A stored ETag therefore always describes the content the store holds, and a page whose processing failed keeps the ETag of the content that is still stored.
 

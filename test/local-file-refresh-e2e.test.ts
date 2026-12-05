@@ -8,9 +8,11 @@
  * so no test waits for the clock to move.
  */
 
+import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { ZipArchive } from "archiver";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PipelineJobStatus } from "../src/pipeline/types";
 import { PageOutcome } from "../src/scraper/types";
@@ -44,6 +46,21 @@ describe("Local file refresh E2E", () => {
   }
 
   const fileUrl = (name: string) => `file://${root}/${name}`;
+
+  /** Writes a ZIP archive into the directory with the given members. */
+  async function writeZip(name: string, members: Record<string, string>) {
+    const output = createWriteStream(path.join(root, name));
+    const archive = new ZipArchive();
+    await new Promise<void>((resolve, reject) => {
+      output.on("close", resolve);
+      archive.on("error", reject);
+      archive.pipe(output);
+      for (const [member, content] of Object.entries(members)) {
+        archive.append(content, { name: member });
+      }
+      archive.finalize();
+    });
+  }
 
   it("picks up new, modified and deleted files", async () => {
     await writeDoc("index.md", "# Home\n\nWelcome to the docs");
@@ -86,5 +103,63 @@ describe("Local file refresh E2E", () => {
     expect(h.outcomeOf(fileUrl("doc2.md"))).toBe(PageOutcome.Unchanged);
     expect(await h.storedUrls()).toEqual([fileUrl("doc1.md"), fileUrl("doc2.md")]);
     expect(await h.contentOf(fileUrl("doc1.md"))).toContain("Stable content");
+  });
+
+  it("leaves out hidden files, symlinks and hidden archive entries by default", async () => {
+    await fs.mkdir(path.join(root, ".notes"));
+    await writeDoc("index.md", "# Home\n\nWelcome to the docs");
+    await writeDoc(".draft.md", "# Draft\n\nHidden draft");
+    await writeDoc(".notes/todo.md", "# Todo\n\nInside a hidden folder");
+    await fs.symlink(path.join(root, "index.md"), path.join(root, "alias.md"));
+    await writeZip("bundle.zip", {
+      "guide.md": "# Guide\n\nIn the archive",
+      ".secret.md": "# Secret\n\nHidden in the archive",
+      ".config/notes.md": "# Notes\n\nIn a hidden archive folder",
+    });
+
+    const job = await h.scrape({ url: `file://${root}` });
+
+    expect(job.status, job.errorMessage ?? undefined).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.storedUrls()).toEqual([fileUrl("bundle.zip/guide.md"), fileUrl("index.md")]);
+  });
+
+  it("deletes hidden files once hidden files are no longer included", async () => {
+    await fs.mkdir(path.join(root, ".notes"));
+    await writeDoc("index.md", "# Home\n\nWelcome to the docs");
+    await writeDoc(".draft.md", "# Draft\n\nHidden draft");
+    await writeDoc(".notes/todo.md", "# Todo\n\nInside a hidden folder");
+    h.config.scraper.security.fileAccess.includeHidden = true;
+    await h.scrape({ url: `file://${root}` });
+    expect(await h.storedUrls()).toEqual(
+      [fileUrl(".draft.md"), fileUrl(".notes/todo.md"), fileUrl("index.md")].sort(),
+    );
+
+    h.config.scraper.security.fileAccess.includeHidden = false;
+    const refresh = await h.refresh();
+
+    expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(h.outcomeOf(fileUrl(".draft.md"))).toBe(PageOutcome.Excluded);
+    expect(h.outcomeOf(fileUrl(".notes/todo.md"))).toBe(PageOutcome.Excluded);
+    expect(await h.storedUrls()).toEqual([fileUrl("index.md")]);
+  });
+
+  it("deletes files reached through a symlink once symlinks are no longer followed", async () => {
+    await fs.mkdir(path.join(root, "real"));
+    await writeDoc("real/guide.md", "# Guide\n\nThe real file");
+    await fs.symlink(path.join(root, "real"), path.join(root, "linked"));
+    await fs.symlink(path.join(root, "real", "guide.md"), path.join(root, "alias.md"));
+    h.config.scraper.security.fileAccess.followSymlinks = true;
+    await h.scrape({ url: `file://${root}` });
+    expect(await h.storedUrls()).toEqual(
+      [fileUrl("alias.md"), fileUrl("linked/guide.md"), fileUrl("real/guide.md")].sort(),
+    );
+
+    h.config.scraper.security.fileAccess.followSymlinks = false;
+    const refresh = await h.refresh();
+
+    expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(h.outcomeOf(fileUrl("alias.md"))).toBe(PageOutcome.Excluded);
+    expect(h.outcomeOf(fileUrl("linked/guide.md"))).toBe(PageOutcome.Excluded);
+    expect(await h.storedUrls()).toEqual([fileUrl("real/guide.md")]);
   });
 });
