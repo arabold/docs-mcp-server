@@ -111,6 +111,40 @@ describe("Scrape patterns E2E", () => {
       );
     });
 
+    it("keeps pages below a redirected root on a concurrent refresh", async () => {
+      h.config.scraper.maxConcurrency = 4;
+      // The root answers slowly, so the stored child is judged while the
+      // redirect is still unknown.
+      site
+        .redirect("/docs/", "/docs/test/")
+        .respond("/docs/test/", async () => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return new Response(page("Test docs", ["/docs/test/page"]), {
+            headers: { "content-type": "text/html" },
+          });
+        })
+        .page("/docs/test/page", page("Page"));
+      await h.scrape({ url: site.url("/docs/") });
+      const stored = [site.url("/docs/test"), site.url("/docs/test/page")].sort();
+      expect(await h.storedUrls()).toEqual(stored);
+
+      await h.refresh();
+
+      expect(await h.storedUrls()).toEqual(stored);
+    });
+
+    it("measures exclusions from the folder of a Markdown start page", async () => {
+      site
+        .page("/old/guide.md", "# Guide\n\nSee [setup](/old/setup.md).", {
+          type: "text/markdown",
+        })
+        .page("/old/setup.md", "# Setup\n\nInstall it.", { type: "text/markdown" });
+
+      await h.scrape({ url: site.url("/old/guide.md"), scope: "hostname" });
+
+      expect(await h.storedUrls()).toEqual([site.url("/old/guide"), site.url("/old/setup")]);
+    });
+
     it("judges links outside the root by their whole path", async () => {
       site
         .page("/docs/", page("Docs", ["/docs/guide", "/archive/2019"]))

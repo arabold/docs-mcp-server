@@ -461,7 +461,6 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       );
       this.siblingwiseRedirectWarned = true;
     }
-    this.redirectedStartUrl = new URL(effectiveSource);
     final.pathname = userPath;
     this.canonicalBaseUrl = final;
   }
@@ -515,6 +514,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       const effectiveSource = this.resolvePageIdentity(fetchedSource, rawContent);
       if (this.isRequestedRoot(item, options)) {
         this.updateCanonicalBaseUrl(effectiveSource, options);
+        // Patterns are measured from the folder of the URL the bytes came
+        // from: `/old/guide.md` keeps `/old/`, which its identity `/old/guide`
+        // would not.
+        this.redirectedStartUrl = new URL(fetchedSource);
       }
       const llmsTxtQueueItems = await this.consumePendingLlmsTxtQueueItems(item, options);
 

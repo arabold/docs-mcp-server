@@ -411,15 +411,23 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       return false;
     }
     const context = { internalAllowedFileRoots: item.internalAllowedFileRoots };
-    let rejection: LinkRejection | null = null;
-    for (const url of urls) {
-      rejection = await this.getExclusion(url, options, context);
-      if (!rejection) {
-        return false;
+    // The rejection of the last URL, or null as soon as one is admitted.
+    const judge = async (): Promise<LinkRejection | null> => {
+      let rejection: LinkRejection | null = null;
+      for (const url of urls) {
+        rejection = await this.getExclusion(url, options, context);
+        if (!rejection) {
+          return null;
+        }
       }
+      return rejection;
+    };
+    if (!(await judge())) {
+      return false;
     }
     // Only a page about to be excluded waits for the root, so pages the
-    // options admit are fetched alongside it as before.
+    // options admit are fetched alongside it as before. The root's redirect
+    // may move the directory patterns are measured from, so judge again.
     await this.startPage.settled;
     const normalizerOptions = this.getUrlNormalizerOptions(options);
     if (
@@ -427,9 +435,11 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     ) {
       return false;
     }
-    if (rejection) {
-      this.recordRejection(rejection, "Excluding stored page", urls[0]);
+    const rejection = await judge();
+    if (!rejection) {
+      return false;
     }
+    this.recordRejection(rejection, "Excluding stored page", urls[0]);
     return true;
   }
 
