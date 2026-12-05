@@ -23,6 +23,11 @@ const GITIGNORE_SPECIAL_CHARACTERS = new Set(["\\", "*", "?", "[", "]", "!", "#"
 /** Repository metadata directory, which Git never walks and never lets a pattern re-include. */
 const GIT_DIRECTORY = ".git";
 
+/**
+ * Pattern syntax (whitespace, BOM, globstars) is left to the `ignore` package,
+ * pinned to one version because its patch releases change how patterns match.
+ * The comparison with real `git` in `gitignore.test.ts` checks a version bump.
+ */
 function createMatcher(ignoreCase: boolean): IgnoreMatcher {
   return ignore({ ignorecase: ignoreCase });
 }
@@ -138,16 +143,11 @@ export class GitignoreFilter {
     }
 
     try {
-      const patterns = (await fs.readFile(ignorePath, "utf8"))
-        .replace(/^\uFEFF/, "")
-        .split(/\r?\n/)
-        .map(preserveLeadingBom)
-        .map(normalizeTrailingWhitespace)
-        .map(preserveTrailingNonSpaceWhitespace);
+      const patterns = (await fs.readFile(ignorePath, "utf8")).split(/\r?\n/);
       const relativeDirectory = path.relative(this.rootDirectory, directory);
       if (!relativeDirectory) {
         return {
-          patterns: patterns.map(normalizeRootAnchoredGlobstar),
+          patterns,
           ignoreCase: await this.resolveIgnoreCase(ignorePath, stats),
         };
       }
@@ -296,56 +296,6 @@ function scopePatternToRoot(pattern: string, baseDirectory: string): string {
     : significantBody;
   const separator = pathBody.includes("/") ? "/" : "/**/";
   return `${marker}${escapedBase}${separator}${body}`;
-}
-
-function preserveLeadingBom(pattern: string): string {
-  return pattern.startsWith("\uFEFF") ? `[\uFEFF]${pattern.slice(1)}` : pattern;
-}
-
-function normalizeTrailingWhitespace(pattern: string): string {
-  let end = pattern.length;
-  while (end > 0 && pattern[end - 1] === " ") {
-    let precedingBackslashes = 0;
-    for (let index = end - 2; index >= 0 && pattern[index] === "\\"; index--) {
-      precedingBackslashes++;
-    }
-
-    if (precedingBackslashes % 2 === 1) {
-      break;
-    }
-    end--;
-  }
-
-  return pattern.slice(0, end);
-}
-
-function preserveTrailingNonSpaceWhitespace(pattern: string): string {
-  let start = pattern.length;
-  while (start > 0 && pattern[start - 1] !== " " && /\s/u.test(pattern[start - 1])) {
-    start--;
-  }
-
-  if (start === pattern.length) {
-    return pattern;
-  }
-
-  let precedingBackslashes = 0;
-  for (let index = start - 1; index >= 0 && pattern[index] === "\\"; index--) {
-    precedingBackslashes++;
-  }
-  const prefixEnd = precedingBackslashes % 2 === 1 ? start - 1 : start;
-  const literalWhitespace = Array.from(
-    pattern.slice(start),
-    (character) => `[${character}]`,
-  ).join("");
-  return `${pattern.slice(0, prefixEnd)}${literalWhitespace}`;
-}
-
-function normalizeRootAnchoredGlobstar(pattern: string): string {
-  const negative = pattern.startsWith("!");
-  const marker = negative ? "!" : "";
-  const body = negative ? pattern.slice(1) : pattern;
-  return body === "/**" ? `${marker}**` : pattern;
 }
 
 function escapeGitignorePath(relativePath: string): string {
