@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  evaluateUrlPatterns,
   matchesAnyHostPattern,
   matchesAnyPattern,
   patternToRegExp,
@@ -326,6 +327,93 @@ describe("patternMatcher", () => {
         )
         .toBe(expected);
     }
+  });
+
+  it("matches match-anywhere exclude globs only below the scrape root", () => {
+    const cases: Array<{
+      url: string;
+      root: string;
+      exclude?: string[];
+      expected: boolean;
+    }> = [
+      // Issue #624: a root folder named like a default exclusion is indexed.
+      {
+        url: "file:///docs-inbox/test/page.md",
+        root: "/docs-inbox/test/",
+        expected: true,
+      },
+      {
+        url: "https://example.com/legacy/docs/intro",
+        root: "/legacy/docs/",
+        expected: true,
+      },
+      // The same folder names below the root are still excluded.
+      {
+        url: "file:///docs-inbox/test/archive/old.md",
+        root: "/docs-inbox/test/",
+        expected: false,
+      },
+      {
+        url: "file:///docs-inbox/test/test/x.md",
+        root: "/docs-inbox/test/",
+        expected: false,
+      },
+      // A link outside the root is matched on its whole path.
+      { url: "https://example.com/archive/2019.html", root: "/docs/", expected: false },
+      // File patterns still match the file name.
+      {
+        url: "file:///docs-inbox/test/CHANGELOG.md",
+        root: "/docs-inbox/test/",
+        expected: false,
+      },
+      // User globs of the same form behave the same way.
+      {
+        url: "https://example.com/blog/post-1",
+        root: "/blog/",
+        exclude: ["**/blog/**"],
+        expected: true,
+      },
+      // Anchored user patterns still match the absolute path and full URL.
+      {
+        url: "https://example.com/blog/post-1",
+        root: "/blog/",
+        exclude: ["/blog/**"],
+        expected: false,
+      },
+      {
+        url: "https://example.com/blog/post-1",
+        root: "/blog/",
+        exclude: ["https://example.com/blog/**"],
+        expected: false,
+      },
+      {
+        url: "https://example.com/blog/post-1",
+        root: "/blog/",
+        exclude: ["/\\/blog\\//"],
+        expected: false,
+      },
+    ];
+
+    for (const { url, root, exclude, expected } of cases) {
+      expect
+        .soft(
+          shouldIncludeUrl(url, undefined, exclude, root),
+          `${url} under ${root} (exclude: ${JSON.stringify(exclude)})`,
+        )
+        .toBe(expected);
+    }
+  });
+
+  it("evaluateUrlPatterns names the exclude pattern that rejected a link", () => {
+    expect(
+      evaluateUrlPatterns("file:///docs/test/page.md", { rootDirectory: "/docs/" }),
+    ).toEqual({ included: false, reason: "excluded", pattern: "**/test/**" });
+    expect(
+      evaluateUrlPatterns("https://example.com/other", { includePatterns: ["/docs/**"] }),
+    ).toEqual({ included: false, reason: "not-included" });
+    expect(evaluateUrlPatterns("https://example.com/docs/a", {})).toEqual({
+      included: true,
+    });
   });
 
   it("should match regex patterns anchored on a full URL", () => {

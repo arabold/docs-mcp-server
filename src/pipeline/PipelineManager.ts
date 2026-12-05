@@ -110,6 +110,7 @@ export class PipelineManager implements IPipeline {
       status: job.status,
       progress: job.progress ? { ...job.progress, result: null } : null,
       error: job.error ? { message: job.error.message } : null,
+      warning: job.warning ?? null,
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
@@ -882,7 +883,7 @@ export class PipelineManager implements IPipeline {
     try {
       // Delegate the actual work to the worker
       // The worker works with InternalPipelineJob, we convert to public when needed
-      await worker.executeJob(job, {
+      const warning = await worker.executeJob(job, {
         onJobProgress: async (internalJob, progress) => {
           await this.updateJobProgress(internalJob, progress);
         },
@@ -900,12 +901,17 @@ export class PipelineManager implements IPipeline {
         throw new CancellationError("Job cancelled just before completion");
       }
 
-      // Mark as completed
+      // Set before the status change, so whoever the change wakes sees it.
+      job.warning = warning;
       await this.updateJobStatus(job, PipelineJobStatus.COMPLETED);
       job.finishedAt = new Date();
       job.resolveCompletion();
 
-      logger.info(`✅ Job completed: ${jobId}`);
+      if (warning) {
+        logger.warn(`⚠️  Job completed with a warning: ${jobId}: ${warning}`);
+      } else {
+        logger.info(`✅ Job completed: ${jobId}`);
+      }
     } catch (error) {
       // Handle errors thrown by the worker, including CancellationError
       if (error instanceof CancellationError || signal.aborted) {

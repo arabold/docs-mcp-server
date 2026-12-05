@@ -23,7 +23,12 @@ import {
 } from "../pipelines/capability";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
 import type { ContentPipeline, PipelineResult } from "../pipelines/types";
-import type { QueueItem, ScraperOptions, ScraperProgressEvent } from "../types";
+import type {
+  QueueItem,
+  ScraperOptions,
+  ScraperProgressEvent,
+  ScrapeSummary,
+} from "../types";
 import { convertToString } from "../utils/buffer";
 import {
   isLlmsTxtCompanionUrl,
@@ -389,10 +394,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     return null;
   }
 
-  private createLlmsTxtQueueItems(
+  private async createLlmsTxtQueueItems(
     options: ScraperOptions,
     probe: LlmsTxtProbeResult,
-  ): QueueItem[] {
+  ): Promise<QueueItem[]> {
     const items: QueueItem[] = [];
 
     for (const link of probe.result.links) {
@@ -410,7 +415,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         if (!this.canProcessDiscoveredLink(targetUrl)) {
           continue;
         }
-        if (!this.shouldProcessUrl(targetUrl.href, options)) {
+        if (!(await this.admitLink(targetUrl.href, options))) {
           continue;
         }
         if (this.shouldFollowLinkFn) {
@@ -426,10 +431,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     return items;
   }
 
-  private consumePendingLlmsTxtQueueItems(
+  private async consumePendingLlmsTxtQueueItems(
     item: QueueItem,
     options: ScraperOptions,
-  ): QueueItem[] {
+  ): Promise<QueueItem[]> {
     if (item.depth !== 0) {
       return [];
     }
@@ -510,7 +515,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       if (this.isRequestedRoot(item, options)) {
         this.updateCanonicalBaseUrl(effectiveSource, options);
       }
-      const llmsTxtQueueItems = this.consumePendingLlmsTxtQueueItems(item, options);
+      const llmsTxtQueueItems = await this.consumePendingLlmsTxtQueueItems(item, options);
 
       logger.debug(
         `Fetch result for ${url}: status=${rawContent.status}, etag=${rawContent.etag || "none"}`,
@@ -626,10 +631,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
               return [];
             }
 
-            // Use the base class's shouldProcessUrl which handles scope + include/exclude patterns
-            if (!this.shouldProcessUrl(targetUrl.href, options)) {
-              return [];
-            }
+            // Scope and patterns are applied when the base admits the links.
             // Apply optional custom filter function if provided
             if (this.shouldFollowLinkFn) {
               const baseUrl = this.canonicalBaseUrl ?? new URL(options.url);
@@ -668,7 +670,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<ScrapeSummary> {
     this.pendingLlmsTxtProbe = null;
     this.pendingLlmsTxtProbe = await this.probeLlmsTxt(
       options.url,
@@ -677,7 +679,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       signal,
     );
 
-    await super.scrape(options, progressCallback, signal);
+    return super.scrape(options, progressCallback, signal);
   }
 
   private async processRootArchive(

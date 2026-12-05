@@ -10,7 +10,13 @@ import { FileFetcher } from "../fetcher";
 import { FetchStatus, type RawContent } from "../fetcher/types";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
 import type { ContentPipeline, PipelineResult } from "../pipelines/types";
-import type { QueueItem, ScraperOptions, ScraperProgressEvent } from "../types";
+import type {
+  LinkRejection,
+  QueueItem,
+  ScraperOptions,
+  ScraperProgressEvent,
+  ScrapeSummary,
+} from "../types";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 
 /**
@@ -117,7 +123,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         // every platform.
         const contents = (await fs.readdir(filePath)).sort(compareCodePoints);
         // Hidden entries and symlinks are left out when the crawl admits links,
-        // by `isExcluded`, so a refresh applies the same rule to stored pages.
+        // by `getExclusion`, so a refresh applies the same rule to stored pages.
         const links = contents.map((name) => {
           const entryPath = path.join(filePath, name);
           // Construct valid file URL using URL class to ensure proper encoding and structure
@@ -275,27 +281,28 @@ export class LocalFileStrategy extends BaseScraperStrategy {
    * @param url The `file://` URL to judge.
    * @param options Scraper options for this crawl.
    * @param context Internal allowlist roots the item carries.
-   * @returns True when the crawl must not admit the URL.
+   * @returns Why the crawl must not admit the URL, or null when it may.
    */
-  protected override async isExcluded(
+  protected override async getExclusion(
     url: string,
     options: ScraperOptions,
     context: { internalAllowedFileRoots?: string[] },
-  ): Promise<boolean> {
-    if (await super.isExcluded(url, options, context)) {
-      return true;
+  ): Promise<LinkRejection | null> {
+    const patternRejection = await super.getExclusion(url, options, context);
+    if (patternRejection) {
+      return patternRejection;
     }
 
     const { includeHidden, followSymlinks } = this.config.scraper.security.fileAccess;
     if (includeHidden && followSymlinks) {
-      return false;
+      return null;
     }
 
     let targetPath: string;
     try {
       targetPath = path.resolve(fileUrlToPathLoose(url));
     } catch {
-      return false;
+      return null;
     }
     let root = path.resolve(fileUrlToPathLoose(options.url));
     let segments = relativeSegments(root, targetPath);
@@ -310,22 +317,22 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       }
     }
     if (!segments) {
-      return false;
+      return null;
     }
 
     if (!includeHidden && segments.some((segment) => segment.startsWith("."))) {
-      return true;
+      return { check: "hidden" };
     }
 
     if (!followSymlinks && !isInternal) {
       let current = root;
       for (const segment of segments) {
         current = path.join(current, segment);
-        if (await this.isSymlink(current)) return true;
+        if (await this.isSymlink(current)) return { check: "symlink" };
       }
     }
 
-    return false;
+    return null;
   }
 
   /**
@@ -351,15 +358,16 @@ export class LocalFileStrategy extends BaseScraperStrategy {
    * @param options Scraper options for this crawl.
    * @param progressCallback Receives each item's outcome.
    * @param signal Cancels the crawl.
+   * @returns Why discovered links were rejected.
    */
   override async scrape(
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<ScrapeSummary> {
     this.symlinkLookups.clear();
     try {
-      await super.scrape(options, progressCallback, signal);
+      return await super.scrape(options, progressCallback, signal);
     } finally {
       this.symlinkLookups.clear();
     }

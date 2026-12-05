@@ -170,11 +170,13 @@ describe("PipelineManager", () => {
       release = resolve;
     });
     scrape.mockImplementation(async (_options, _onProgress, signal) => {
-      if (signal?.aborted) return;
-      await new Promise<void>((resolve) => {
-        void released.then(resolve);
-        signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
+      if (!signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          void released.then(resolve);
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return { rejections: [] };
     });
     return release;
   }
@@ -197,6 +199,7 @@ describe("PipelineManager", () => {
     );
     scrape.mockImplementationOnce(async (_options, onProgress) => {
       await onProgress(storedPage());
+      return { rejections: [] };
     });
     return { writing: writing.promise, release: gate.resolve };
   }
@@ -267,7 +270,9 @@ describe("PipelineManager", () => {
     store = new DocumentManagementService(eventBus, appConfig);
     await store.initialize();
 
-    scrape = vi.spyOn(ScraperService.prototype, "scrape").mockResolvedValue(undefined);
+    scrape = vi
+      .spyOn(ScraperService.prototype, "scrape")
+      .mockResolvedValue({ rejections: [] });
     statusEvents = [];
     eventBus.on(EventType.JOB_STATUS_CHANGE, (job) => {
       statusEvents.push(job);
@@ -757,6 +762,7 @@ describe("PipelineManager", () => {
         for (const event of events) {
           await onProgress(event);
         }
+        return { rejections: [] };
       });
     }
 
@@ -825,6 +831,7 @@ describe("PipelineManager", () => {
         for (const event of events) {
           await onProgress(event);
         }
+        return { rejections: [] };
       });
     }
 
@@ -926,6 +933,7 @@ describe("PipelineManager", () => {
         const [job] = await manager.getJobs();
         if (job) await manager.cancelJob(job.id);
         await onProgress(storedPage());
+        return { rejections: [] };
       });
       await manager.start();
 

@@ -185,27 +185,6 @@ describe("GitHubScraperStrategy", () => {
     ]);
   });
 
-  it("applies include and exclude patterns to repository paths", async () => {
-    serveRepo([
-      "README.md",
-      "src/index.js",
-      "src/index.test.js",
-      "package.json",
-      "node_modules/package/index.js",
-    ]);
-
-    const result = await discover({
-      includePatterns: ["*.md", "src/**", "node_modules/**"],
-      excludePatterns: ["**/*.test.js", "node_modules/**"],
-    });
-
-    expect(result.links).toEqual([
-      `${REPO_URL}/wiki`,
-      blobUrl("README.md"),
-      blobUrl("src/index.js"),
-    ]);
-  });
-
   it("rejects an invalid repository URL", async () => {
     await expect(discover({ url: "https://github.com/invalid" })).rejects.toThrow(
       "Invalid GitHub repository URL",

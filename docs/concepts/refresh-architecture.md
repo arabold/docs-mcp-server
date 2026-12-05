@@ -52,10 +52,10 @@ Only a `404` or an exclusion removes a page. Other errors leave stored content a
 
 ## Admission
 
-Stored pages enter the queue without passing the filters a crawl applies to the links it discovers. Before a stored page is fetched, the crawl asks the strategy's admission hook, `isExcluded`, whether the options of this run still admit it. The same hook filters discovered links when they are queued, so a page is admitted by one rule whether a scrape finds it or a refresh replays it:
+Stored pages enter the queue without passing the filters a crawl applies to the links it discovers. Before a stored page is fetched, the crawl asks the strategy's admission hook, `getExclusion`, whether the options of this run still admit it. The same hook filters discovered links when they are queued, after the scope check, and it is the only place the patterns apply, so a page is admitted by one rule whether a scrape finds it or a refresh replays it. The hook returns the reason it rejects a page, which the debug log and the empty-job warning report:
 
-- The base strategy applies the include and exclude patterns, including the default exclusions. Scope is left out: it is measured from the root after its redirects, which a refresh only knows once the root has been fetched.
-- `GitHubScraperStrategy` matches the patterns against a repository file's path in the repository, as discovery does, rather than against its blob URL.
+- The base strategy applies the include and exclude patterns, including the default exclusions. Exclude globs that start with `**/` are measured from the scrape root. Scope is left out: it is measured from the root after its redirects, which a refresh only knows once the root has been fetched.
+- `GitHubScraperStrategy` matches the patterns against a repository file's path in the repository rather than against its blob URL, measuring `**/` exclude globs from the folder a `/tree/` start URL names.
 - `LocalFileStrategy` also excludes paths below the crawl root that have a hidden segment unless `scraper.security.fileAccess.includeHidden` is on, and paths that pass through a symlink below the crawl root unless `scraper.security.fileAccess.followSymlinks` is on.
 
 A page whose content came from another URL, such as a Markdown variant, is excluded only when the options admit neither that URL nor the page's own, because the crawl may have admitted it by either. The URL the scrape started from is never excluded. A refresh reuses the stored options, so a stored page becomes excluded when those options change, when the default exclusions change, or when a file-access setting is turned off.

@@ -52,6 +52,11 @@ export interface PipelineJob {
   progress: PublicScraperProgressEvent | null;
   /** Error information if the job failed. */
   error: { message: string } | null;
+  /**
+   * Set when the job completed but left its version without searchable
+   * content, saying so and why links were rejected. Null otherwise.
+   */
+  warning?: string | null;
   /** Timestamp when the job was created. */
   createdAt: Date;
   /** Timestamp when the job started running. */
