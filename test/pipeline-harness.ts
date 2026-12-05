@@ -83,6 +83,11 @@ export interface PipelineHarness {
   scrape(request?: ScrapeRequest, enqueue?: EnqueueScrapeOptions): Promise<PipelineJob>;
   /** Runs a refresh of the version to its end and returns the job record. */
   refresh(): Promise<PipelineJob>;
+  /**
+   * Changes the scrape options stored with the version, as if it had been
+   * indexed with them, so the next refresh runs with `changes` applied.
+   */
+  updateStoredOptions(changes: ScrapeRequest): Promise<void>;
   /** URLs of the stored pages, sorted. */
   storedUrls(): Promise<string[]>;
   /** The stored record for `url`, or undefined. */
@@ -232,6 +237,18 @@ export function usePipelineHarness(options: PipelineHarnessOptions): PipelineHar
         await active().pipelineManager.enqueueRefreshJob(library, version),
       );
       return harness.finish(jobId);
+    },
+    async updateStoredOptions(changes) {
+      const { docService } = active();
+      const { versionId } = await docService.requireVersion({ library, version });
+      const stored = await docService.getScraperOptions(versionId);
+      await docService.storeScraperOptions(versionId, {
+        ...stored?.options,
+        url: stored?.sourceUrl ?? "",
+        ...changes,
+        library,
+        version,
+      });
     },
     async storedUrls() {
       return (await pages()).map((page) => page.url).sort();

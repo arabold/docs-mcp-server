@@ -736,22 +736,14 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       signal,
     );
 
-    // We need to fix up the links to point back to something meaningful?
-    // If we process a zip, we get file:///tmp/.../file.txt
-    // These links are only useful if we continue to treat them as local files for this session.
-    // But `WebScraper` expects http links usually?
-    // Actually, if we return file:// links, the queue might try to fetch them.
-    // `WebScraperStrategy` handles http/https. `LocalFileStrategy` handles file://.
-    // If we return file:// links, the scraper will need to route them to `LocalFileStrategy`.
-    // The `ScraperService` uses `ScraperRegistry` to pick strategy.
-    // So file:// links will work!
-
+    // The members are `file://` URLs inside the temporary copy. This crawl
+    // fetches every queued URL through this strategy, which cannot read them,
+    // so none is queued: the archive yields no pages over HTTP(S) until the
+    // crawl routes its members to `LocalFileStrategy`.
     return {
       ...result,
       url: item.url, // Keep original URL as the source of this item
-      links: result.links,
-      internalAllowedFileRoots: [tempFile],
-      // links are file://...
+      links: [],
     };
   }
 
