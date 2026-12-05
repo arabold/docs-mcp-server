@@ -304,37 +304,32 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   }
 
   /**
-   * Decides whether a refresh item — a stored page — is no longer admitted.
+   * Decides whether a page stored under `urls` is one the options do not admit.
    *
    * A stored page has two URLs when its content came from a representation:
    * the one it is fetched from (`/guide/index.html.md`) and the identity it is
-   * recorded under (`/guide`). The crawl admitted it by one of them, and which
-   * one is not recorded, so the page is excluded only when the options admit
-   * neither. Likewise, it is never excluded when either names the requested
-   * root.
+   * recorded under (`/guide`). The crawl may have admitted it by either, so the
+   * page is excluded only when the options admit neither. The start page is
+   * never excluded, under the URL the scrape started from or wherever that URL
+   * redirected; the latter is only known once the root has been processed, so
+   * a page about to be excluded waits for it.
    *
-   * @param item The refresh item.
+   * A refresh asks this of every stored page before fetching it, and a crawl
+   * asks it of every page stored under another URL than the one it queued, so
+   * a scrape and a refresh store the same pages.
+   *
+   * @param urls The URLs the page is stored under.
+   * @param item The queue item the page came from.
    * @param options Scraper options for this crawl.
-   * @returns True when the stored page is to be deleted unfetched.
+   * @returns True when the page is not to be stored, or is to be deleted.
    */
   private async isStoredPageExcluded(
+    urls: string[],
     item: QueueItem,
     options: ScraperOptions,
   ): Promise<boolean> {
-    const urls = [item.url, ...(item.identityUrl ? [item.identityUrl] : [])];
     if (urls.some((url) => this.isRequestedRoot({ ...item, url }, options))) {
       return false;
-    }
-    // The start page is stored at depth 0, under wherever the start URL
-    // redirected, which is only known once the root has been processed.
-    if (item.depth === 0) {
-      await this.startPage.settled;
-      const normalizerOptions = this.getUrlNormalizerOptions(options);
-      if (
-        urls.some((url) => this.startPage.urls.has(normalizeUrl(url, normalizerOptions)))
-      ) {
-        return false;
-      }
     }
     const context = { internalAllowedFileRoots: item.internalAllowedFileRoots };
     for (const url of urls) {
@@ -342,7 +337,13 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         return false;
       }
     }
-    return true;
+    // Only a page about to be excluded waits for the root, so pages the
+    // options admit are fetched alongside it as before.
+    await this.startPage.settled;
+    const normalizerOptions = this.getUrlNormalizerOptions(options);
+    return !urls.some((url) =>
+      this.startPage.urls.has(normalizeUrl(url, normalizerOptions)),
+    );
   }
 
   /**
@@ -561,7 +562,14 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       // A stored page reaches the queue without passing any filter, so it is
       // judged here, against the options of this run, before anything is
       // fetched. One the run would not admit is deleted from the index.
-      if (item.pageId !== undefined && (await this.isStoredPageExcluded(item, options))) {
+      if (
+        item.pageId !== undefined &&
+        (await this.isStoredPageExcluded(
+          [item.url, ...(item.identityUrl ? [item.identityUrl] : [])],
+          item,
+          options,
+        ))
+      ) {
         throwIfCrawlAborted();
         logger.debug(`Page excluded by the scrape options: ${item.url}`);
         await report(PageOutcome.Excluded, { deleted: true });
@@ -691,6 +699,36 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         this.startPage.urls.add(
           normalizeUrl(finalUrl, this.getUrlNormalizerOptions(options)),
         );
+      }
+
+      // The patterns judged the URL that was queued, but a redirect stores the
+      // page under another one. Judged here by the same rule a refresh applies
+      // to stored pages, so the next refresh does not delete what this run
+      // stores. A page that only moved to its canonical spelling, or that
+      // records where its bytes came from, keeps the queued URL among its own
+      // and passes unchanged.
+      const contentUrl =
+        result.contentUrl ??
+        (result.url && result.url !== finalUrl ? result.url : undefined);
+      const storedUrls = [contentUrl ?? finalUrl, finalUrl];
+      const normalizerOptions = this.getUrlNormalizerOptions(options);
+      const queuedUrl = normalizeUrl(item.url, normalizerOptions);
+      // The root is the start page wherever it lands, and judging it here
+      // would also wait on its own settling.
+      if (
+        !this.isRequestedRoot(item, options) &&
+        !storedUrls.some((url) => normalizeUrl(url, normalizerOptions) === queuedUrl) &&
+        (await this.isStoredPageExcluded(storedUrls, item, options))
+      ) {
+        throwIfCrawlAborted();
+        logger.debug(`Redirect target excluded by the scrape options: ${finalUrl}`);
+        await report(
+          PageOutcome.Excluded,
+          item.pageId !== undefined
+            ? { currentUrl: finalUrl, deleted: true }
+            : { currentUrl: finalUrl },
+        );
+        return [];
       }
 
       // A result carrying no text is not a stored page. `WebScraperStrategy`

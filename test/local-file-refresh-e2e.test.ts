@@ -8,9 +8,11 @@
  * so no test waits for the clock to move.
  */
 
+import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { ZipArchive } from "archiver";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PipelineJobStatus } from "../src/pipeline/types";
 import { PageOutcome } from "../src/scraper/types";
@@ -44,6 +46,21 @@ describe("Local file refresh E2E", () => {
   }
 
   const fileUrl = (name: string) => `file://${root}/${name}`;
+
+  /** Writes a ZIP archive into the directory with the given members. */
+  async function writeZip(name: string, members: Record<string, string>) {
+    const output = createWriteStream(path.join(root, name));
+    const archive = new ZipArchive();
+    await new Promise<void>((resolve, reject) => {
+      output.on("close", resolve);
+      archive.on("error", reject);
+      archive.pipe(output);
+      for (const [member, content] of Object.entries(members)) {
+        archive.append(content, { name: member });
+      }
+      archive.finalize();
+    });
+  }
 
   it("picks up new, modified and deleted files", async () => {
     await writeDoc("index.md", "# Home\n\nWelcome to the docs");
@@ -86,6 +103,24 @@ describe("Local file refresh E2E", () => {
     expect(h.outcomeOf(fileUrl("doc2.md"))).toBe(PageOutcome.Unchanged);
     expect(await h.storedUrls()).toEqual([fileUrl("doc1.md"), fileUrl("doc2.md")]);
     expect(await h.contentOf(fileUrl("doc1.md"))).toContain("Stable content");
+  });
+
+  it("leaves out hidden files, symlinks and hidden archive entries by default", async () => {
+    await fs.mkdir(path.join(root, ".notes"));
+    await writeDoc("index.md", "# Home\n\nWelcome to the docs");
+    await writeDoc(".draft.md", "# Draft\n\nHidden draft");
+    await writeDoc(".notes/todo.md", "# Todo\n\nInside a hidden folder");
+    await fs.symlink(path.join(root, "index.md"), path.join(root, "alias.md"));
+    await writeZip("bundle.zip", {
+      "guide.md": "# Guide\n\nIn the archive",
+      ".secret.md": "# Secret\n\nHidden in the archive",
+      ".config/notes.md": "# Notes\n\nIn a hidden archive folder",
+    });
+
+    const job = await h.scrape({ url: `file://${root}` });
+
+    expect(job.status, job.errorMessage ?? undefined).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.storedUrls()).toEqual([fileUrl("bundle.zip/guide.md"), fileUrl("index.md")]);
   });
 
   it("deletes hidden files once hidden files are no longer included", async () => {

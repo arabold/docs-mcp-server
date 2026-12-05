@@ -269,12 +269,10 @@ export class LocalFileStrategy extends BaseScraperStrategy {
    *
    * Segments at or above the crawl root are the user's own choice and are not
    * judged; the access policy decides whether that root may be read at all.
-   * Archive members expanded under an internal root are judged from that root,
-   * and their symlinks are not, matching the access policy's bypass for them.
    *
    * @param url The `file://` URL to judge.
    * @param options Scraper options for this crawl.
-   * @param context Internal allowlist roots the item carries.
+   * @param context Internal allowlist roots the item carries, for the base.
    * @returns True when the crawl must not admit the URL.
    */
   protected override async isExcluded(
@@ -297,18 +295,8 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     } catch {
       return false;
     }
-    let root = path.resolve(fileUrlToPathLoose(options.url));
-    let segments = relativeSegments(root, targetPath);
-    let isInternal = false;
-    for (const internalRoot of context.internalAllowedFileRoots ?? []) {
-      const internalSegments = relativeSegments(path.resolve(internalRoot), targetPath);
-      if (internalSegments) {
-        root = path.resolve(internalRoot);
-        segments = internalSegments;
-        isInternal = true;
-        break;
-      }
-    }
+    const root = path.resolve(fileUrlToPathLoose(options.url));
+    const segments = relativeSegments(root, targetPath);
     if (!segments) {
       return false;
     }
@@ -317,7 +305,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       return true;
     }
 
-    if (!followSymlinks && !isInternal) {
+    if (!followSymlinks) {
       let current = root;
       for (const segment of segments) {
         current = path.join(current, segment);
