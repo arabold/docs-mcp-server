@@ -7,9 +7,7 @@ Keeps the crawler from spending requests, storage, and failure budget on content
 
 ### Requirement: Pipeline capability predicate is the single source of truth
 
-The system SHALL expose a single predicate that answers whether any configured content pipeline can process a given MIME type. The predicate SHALL be derived from the pipeline set produced by `PipelineFactory.createStandardPipelines()` by consulting each pipeline's own `canProcess()` with the MIME type and no content argument. Every gate that filters on content type SHALL consult this predicate. No gate SHALL maintain its own list of processable or unprocessable MIME types, and no gate SHALL hardcode individual extensions or MIME strings.
-
-Because the predicate is evaluated without content, it SHALL be at least as permissive as the pipeline-selection loop that runs later with content available. A resource the predicate accepts MAY still be refused by a pipeline; a resource the predicate rejects SHALL NOT have been accepted by any pipeline.
+The system SHALL expose a single predicate that answers whether any configured content pipeline can process a given MIME type. The predicate SHALL be derived from the pipeline set produced by `PipelineFactory.createStandardPipelines()` by consulting each pipeline's own `canProcess()`. Every gate that filters on content type SHALL consult this predicate. No gate SHALL maintain its own list of processable or unprocessable MIME types, or hardcode individual extensions or MIME strings.
 
 #### Scenario: HTML is processable
 - **WHEN** the predicate is evaluated for `text/html`
@@ -42,18 +40,20 @@ Because the predicate is evaluated without content, it SHALL be at least as perm
 - **THEN** it returns true
 - **AND** both the queue-time and fetch-time gates admit SVG resources with no further change
 
+### Requirement: Predicate is at least as permissive as pipeline selection
+
+The predicate SHALL consult each pipeline with the MIME type and no content argument. Because the predicate is evaluated without content, it SHALL be at least as permissive as the pipeline-selection loop that runs later with content available. A resource the predicate accepts MAY still be refused by a pipeline; a resource the predicate rejects SHALL NOT have been accepted by any pipeline.
+
+#### Scenario: A rejected type was never accepted by a pipeline
+- **GIVEN** the predicate returns false for a MIME type
+- **WHEN** the pipelines are later offered a resource of that type with its content
+- **THEN** no pipeline accepts it
+
 ### Requirement: Queue-time rejection of links naming unprocessable binary media
 
-When filtering a discovered link, the scraper SHALL detect a MIME type from the link's **pathname** using `MimeTypeUtils.detectMimeTypeFromPath()`. The link SHALL be rejected and SHALL NOT be enqueued only when **both** of the following hold:
+When filtering a discovered link, the scraper SHALL detect a MIME type from the link's **pathname**. The link SHALL be rejected and SHALL NOT be enqueued only when **both** the detected type names binary media (an `image/*`, `video/*`, `audio/*`, or `font/*` type) **and** the capability predicate returns false for it.
 
-1. the detected type names binary media — an `image/*`, `video/*`, `audio/*`, or `font/*` type; and
-2. the capability predicate returns false for it.
-
-When detection returns null, or the detected type is not binary media, the link SHALL proceed to the remaining filters unchanged and the decision is deferred to the fetch-time gate.
-
-The two conditions answer different questions and SHALL remain separate. The binary-media check decides how far a file extension may be trusted before a request is made; the capability predicate decides what can be processed. In particular, `application/*` types SHALL NOT be treated as binary media, because the `mime` package resolves plain-text scripts such as `.csh`, `.tcl`, `.bat`, `.scm` and `.ps` to `application/*` types that pipelines read without difficulty.
-
-Query strings and fragments SHALL NOT participate in detection, so a URL whose query mentions a file extension is not rejected on that basis. A dot appearing only within a directory segment SHALL NOT be read as a file extension.
+When detection returns null, or the detected type is not binary media, the link SHALL proceed to the remaining filters unchanged, deferring the decision to the fetch-time gate.
 
 #### Scenario: Image link is rejected before any request
 - **WHEN** a discovered link is `https://example.com/docs/diagram.png`
@@ -65,22 +65,11 @@ Query strings and fragments SHALL NOT participate in detection, so a URL whose q
 - **WHEN** a discovered link is `https://example.com/docs/guide.pdf`
 - **THEN** the link is not rejected by this gate
 
-#### Scenario: Script extensions the mime package misclassifies are admitted
-- **WHEN** a discovered link ends in `.csh`, `.tcl`, `.bat`, `.scm`, or `.ps`
-- **AND** detection resolves it to an `application/*` type no pipeline claims
-- **THEN** the link is not rejected by this gate, because the type is not binary media
-- **AND** the decision is deferred to the fetch-time gate, which sees the served `Content-Type`
-
 #### Scenario: Unprocessable non-media type is deferred, not rejected
 - **WHEN** a discovered link is `https://example.com/tool.jar`
 - **AND** detection resolves it to an `application/*` type no pipeline claims
 - **THEN** the link is not rejected by this gate
 - **AND** the fetch-time gate aborts it once the response headers arrive
-
-#### Scenario: A dot inside a directory segment is not an extension
-- **WHEN** a discovered link is `https://example.com/docs/v1.0/guide`
-- **THEN** detection returns null
-- **AND** the link is not rejected by this gate
 
 #### Scenario: Extensionless link is admitted
 - **WHEN** a discovered link is `https://example.com/docs/getting-started`
@@ -93,20 +82,37 @@ Query strings and fragments SHALL NOT participate in detection, so a URL whose q
 - **AND** `detectMimeTypeFromPath()` returns null for it
 - **THEN** the link is not rejected by this gate
 
+#### Scenario: Rejected links do not enter discovery counts
+- **WHEN** a link is rejected by this gate
+- **THEN** it is not counted toward `totalDiscovered` or `effectiveTotal`
+
+### Requirement: Binary-media check and capability predicate stay separate
+
+The two conditions answer different questions and SHALL remain separate. The binary-media check decides how far a file extension may be trusted before a request is made; the capability predicate decides what can be processed. In particular, `application/*` types SHALL NOT be treated as binary media, because the `mime` package resolves plain-text scripts such as `.csh`, `.tcl`, `.bat`, `.scm` and `.ps` to `application/*` types that pipelines read without difficulty.
+
+#### Scenario: Script extensions the mime package misclassifies are admitted
+- **WHEN** a discovered link ends in `.csh`, `.tcl`, `.bat`, `.scm`, or `.ps`
+- **AND** detection resolves it to an `application/*` type no pipeline claims
+- **THEN** the link is not rejected by this gate, because the type is not binary media
+- **AND** the decision is deferred to the fetch-time gate, which sees the served `Content-Type`
+
+### Requirement: Queue-time detection reads the pathname only
+
+Query strings and fragments SHALL NOT participate in detection, so a URL whose query mentions a file extension is not rejected on that basis. A dot appearing only within a directory segment SHALL NOT be read as a file extension.
+
+#### Scenario: A dot inside a directory segment is not an extension
+- **WHEN** a discovered link is `https://example.com/docs/v1.0/guide`
+- **THEN** detection returns null
+- **AND** the link is not rejected by this gate
+
 #### Scenario: Query string does not trigger rejection
 - **WHEN** a discovered link is `https://example.com/download?file=diagram.png`
 - **THEN** detection operates on the pathname `/download` only
 - **AND** the link is not rejected by this gate
 
-#### Scenario: Rejected links do not enter discovery counts
-- **WHEN** a link is rejected by this gate
-- **THEN** it is not counted toward `totalDiscovered` or `effectiveTotal`
-
 ### Requirement: Fetch-time abort on unprocessable response content type
 
 For HTTP responses with a success status, the fetcher SHALL evaluate the resolved MIME type against the capability predicate after redirect resolution and after the outbound access-policy check for the final URL, and before the response body is consumed. When the predicate returns false, the fetcher SHALL abort the response without reading the body to completion and SHALL report the resource with a status distinct from success, not-modified, and not-found.
-
-The gate SHALL NOT be consulted for `304 Not Modified` or `404 Not Found` responses, whose reported MIME types do not describe stored content.
 
 #### Scenario: Image response is aborted at the headers
 - **GIVEN** a queued URL with no extension
@@ -137,6 +143,10 @@ The gate SHALL NOT be consulted for `304 Not Modified` or `404 Not Found` respon
 - **THEN** the access policy is asserted for the redirect target as it is today
 - **AND** the gate is evaluated against the final response's `Content-Type`
 - **AND** the response is aborted
+
+### Requirement: Not-modified and not-found responses bypass the fetch-time gate
+
+The gate SHALL NOT be consulted for `304 Not Modified` or `404 Not Found` responses, whose reported MIME types do not describe stored content.
 
 #### Scenario: Conditional request is exempt
 - **GIVEN** a refresh request carrying an `If-None-Match` header
@@ -169,7 +179,16 @@ The fetcher SHALL NOT depend on the pipeline layer. The capability predicate SHA
 
 ### Requirement: Skipped resources are neither content nor failures
 
-A resource rejected by either gate SHALL have its URL and the MIME type that caused the rejection recorded at `debug` level. Such a rejection SHALL NOT produce `info`, `warn`, or `error` log output, and SHALL NOT produce any `console.*` output. A skipped resource SHALL NOT produce a stored page, and SHALL NOT be recorded as a page failure.
+A skipped resource SHALL NOT produce a stored page, and SHALL NOT be recorded as a page failure.
+
+#### Scenario: Skipped resource produces no page
+- **WHEN** a resource is skipped
+- **THEN** no document is stored for it
+- **AND** no progress event reports content for it
+
+### Requirement: Skipped resources are logged at debug level only
+
+A resource rejected by either gate SHALL have its URL and the MIME type that caused the rejection recorded at `debug` level. Such a rejection SHALL NOT produce `info`, `warn`, or `error` log output, and SHALL NOT produce any `console.*` output.
 
 Skipping is routine on a documentation site, which links to images and downloads as a matter of course. Surfacing it above `debug` would train operators to ignore the level that reports real problems.
 
@@ -182,11 +201,6 @@ Skipping is routine on a documentation site, which links to images and downloads
 - **GIVEN** the logger level is `info` or higher
 - **WHEN** a resource is rejected by either gate
 - **THEN** no log entry is emitted for that rejection
-
-#### Scenario: Skipped resource produces no page
-- **WHEN** a resource is skipped
-- **THEN** no document is stored for it
-- **AND** no progress event reports content for it
 
 ### Requirement: The gates are unconditional
 

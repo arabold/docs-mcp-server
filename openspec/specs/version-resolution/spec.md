@@ -52,10 +52,7 @@ because a version label is not guaranteed to be a semantic version.
 The system SHALL classify each stored label as either a semantic version or an opaque tag. A semantic
 version is either a full `X.Y.Z` semver string — optionally `v`-prefixed, and optionally carrying
 prerelease or build metadata — or a bare `major` / `major.minor` prefix, optionally `v`-prefixed. Every
-other label is an opaque tag, including a partial version that carries a prerelease or build suffix such
-as `1.20-beta`, because completing it would require guessing the patch level it is a prerelease of.
-Semantic versions participate in ordering and range matching; opaque tags SHALL be matched only literally
-and SHALL NEVER be coerced into a version, ordered against versions, or selected by a range.
+other label is an opaque tag, including a partial version that carries a prerelease or build suffix.
 
 #### Scenario: Full semantic versions are versions
 - **WHEN** the labels `1.2.3`, `2.0.0-beta`, `1.0.0+build`, `v2.0.0-beta.1` are classified
@@ -87,8 +84,19 @@ and SHALL NEVER be coerced into a version, ordered against versions, or selected
 
 #### Scenario: Partial versions carrying a suffix are tags
 - **WHEN** the labels `1.20-beta`, `v2+docs` are classified
-- **THEN** each SHALL be classified as an opaque tag
+- **THEN** each SHALL be classified as an opaque tag, because completing it would require guessing the
+  patch level it is a prerelease of
 - **AND** each SHALL remain reachable by its own name through literal matching
+
+### Requirement: Opaque Tags Are Matched Only Literally
+
+Semantic versions participate in ordering and range matching; opaque tags SHALL be matched only literally
+and SHALL NEVER be coerced into a version, ordered against versions, or selected by a range.
+
+#### Scenario: A range does not select a tag
+- **GIVEN** a library with the stored labels `1.0.0` and `stable-2024`
+- **WHEN** a caller requests version `2024.x`
+- **THEN** the resolver SHALL NOT return `stable-2024`
 
 ### Requirement: Literal Label Resolution
 
@@ -133,9 +141,8 @@ by the name it was indexed under.
 When no stored label matches literally, the system SHALL resolve the request against the library's
 semantic versions. A request MAY be a full version, a `major` or `major.minor` prefix, an X-range such as
 `5.x` or `5.2.x`, the word `latest`, or absent. When a request names a specific version, the system SHALL
-select the highest available version at or below it, preferring a match over no match because older
-documentation remains useful. Prereleases SHALL be ranked as ordinary versions and SHALL be eligible for
-selection whenever they are the closest available match.
+select the highest available version at or below it. Prereleases SHALL be ranked as ordinary versions and
+SHALL be eligible for selection whenever they are the closest available match.
 
 #### Scenario: A prerelease is selected when it is the only version indexed
 - **GIVEN** a library whose only stored version is `2.0.0-beta`
@@ -171,6 +178,7 @@ selection whenever they are the closest available match.
 - **GIVEN** a library with the stored versions `1.0.0` and `2.0.0-beta`
 - **WHEN** a caller requests version `3.0.0`
 - **THEN** the resolver SHALL return `2.0.0-beta` as the highest version at or below the request
+- **AND** it SHALL prefer this match over no match, because older documentation remains useful
 
 #### Scenario: A newer prerelease is not selected for an older request
 - **GIVEN** a library with the stored versions `1.0.0` and `1.0.1-beta`
@@ -205,7 +213,7 @@ When a caller requests no specific version and the library has no semantic versi
 resolve to the library's single opaque tag when exactly one exists. When more than one tag exists there is
 no defensible newest, so no tag resolves; the request then falls through to the unversioned bucket, and
 raises a version-not-found error listing the available labels only when no unversioned documentation
-exists either. Returning documentation the library actually holds is preferred over failing.
+exists either.
 
 #### Scenario: A single tag resolves without an explicit request
 - **GIVEN** a library whose only stored label is `latest`
@@ -289,10 +297,6 @@ unversioned documentation first, then semantic versions from newest to oldest, t
 alphabetical order. Every surface that lists versions SHALL use this order, so the newest semantic version
 is always the first version shown.
 
-Display order is not the resolver's default. A library holding unversioned documentation lists it first,
-while a request naming no version resolves to the newest semantic version — the two answer different
-questions, and a listing surface that selects its first entry by default selects unversioned deliberately.
-
 #### Scenario: Semantic versions sort newest first
 - **GIVEN** a library with the stored versions `1.9.0`, `1.10.0` and `2.0.0`
 - **WHEN** its versions are listed
@@ -317,6 +321,12 @@ questions, and a listing surface that selects its first entry by default selects
 - **GIVEN** a library with the stored versions `1.9.0` and `1.10.0`
 - **WHEN** its versions are listed in the web UI and resolved with no requested version
 - **THEN** both SHALL identify `1.10.0` as the newest
+
+### Requirement: Listing Order Is Not the Resolver's Default
+
+Display order SHALL NOT be the resolver's default. A library holding unversioned documentation lists it first,
+while a request naming no version resolves to the newest semantic version — the two answer different
+questions, and a listing surface that selects its first entry by default selects unversioned deliberately.
 
 #### Scenario: Unversioned leads the listing without becoming the resolver's default
 - **GIVEN** a library with unversioned documentation and the stored version `1.0.0`

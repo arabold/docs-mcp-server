@@ -10,12 +10,7 @@ connections.
 ### Requirement: Outbound Network Targets Must Respect Access Policy
 The system SHALL enforce a shared outbound network access policy for one-shot URL fetches and scrape workflows before establishing HTTP(S) connections. Redirect-target validation and DNS-resolved IP validation SHALL always be applied during HTTP(S) access.
 
-The network policy SHALL operate in one of two modes selected by `scraper.security.network.mode`:
-
-- `open` (default): public internet targets are permitted; private, loopback, link-local, and other special-use network targets are denied unless `allowPrivateNetworks` is `true` or the target matches `allowedHosts` or `allowedCidrs`.
-- `allowlist`: a request is permitted only when its hostname matches `allowedHosts` or its target/resolved IP falls within `allowedCidrs`. In allowlist mode `allowPrivateNetworks` SHALL be ignored.
-
-Hostname matching SHALL use the same pattern syntax as scraper include/exclude patterns: a literal hostname is an exact-match entry; glob wildcards such as `*.example.com` and `docs.*` are supported via minimatch; an entry wrapped in `/.../` is treated as a JavaScript regular expression. Hostname matching SHALL be case-insensitive. Glob and regex patterns SHALL be matched against the bare hostname only, without scheme or path. CIDR allowlist entries SHALL be matched against the connecting IP, not against patterns.
+The network policy SHALL operate in one of two modes selected by `scraper.security.network.mode`: `open` (the default) or `allowlist`.
 
 #### Scenario: Block loopback target by default
 - **WHEN** a user attempts to fetch `http://127.0.0.1:9999/test`
@@ -31,6 +26,10 @@ Hostname matching SHALL use the same pattern syntax as scraper include/exclude p
 - **WHEN** a user attempts to fetch a URL whose resolved address is loopback, link-local, or another blocked special-use address
 - **THEN** the system SHALL reject the request before performing the fetch
 - **AND** the error SHALL identify that the target is blocked by network security policy
+
+### Requirement: Open network mode denies private targets unless allowed
+
+In `open` mode, public internet targets SHALL be permitted, and private, loopback, link-local, and other special-use network targets SHALL be denied unless `allowPrivateNetworks` is `true` or the target matches `allowedHosts` or `allowedCidrs`.
 
 #### Scenario: Allow configured internal target
 - **GIVEN** the configuration explicitly allows the target hostname or CIDR range
@@ -70,6 +69,18 @@ Hostname matching SHALL use the same pattern syntax as scraper include/exclude p
 - **WHEN** the request redirects to `wiki.internal.example`
 - **THEN** the redirected request SHALL be rejected unless the new target also matches `allowedHosts`, `allowedCidrs`, or `allowPrivateNetworks`
 
+#### Scenario: Mixed DNS answers are rejected for non-allowlisted hostnames in open mode
+- **GIVEN** `network.mode` is `open`
+- **AND** `allowPrivateNetworks` is `false`
+- **AND** a hostname does not match `allowedHosts`
+- **AND** DNS returns both public and private or special-use addresses for that hostname
+- **WHEN** the system evaluates the access policy
+- **THEN** the system SHALL reject the request unless every blocked special-use address is also covered by `allowedCidrs`
+
+### Requirement: Host allowlist entries use the scraper pattern syntax
+
+Host allowlist entries SHALL use the scraper include/exclude pattern syntax: a literal hostname is an exact-match entry; glob wildcards such as `*.example.com` and `docs.*` are supported; an entry wrapped in `/.../` is treated as a JavaScript regular expression. Hostname matching SHALL be case-insensitive. Glob and regex patterns SHALL be matched against the bare hostname only, without scheme or path. CIDR allowlist entries SHALL be matched against the connecting IP, not against patterns.
+
 #### Scenario: Glob host pattern matches subdomains
 - **GIVEN** `allowedHosts` contains `*.internal.example`
 - **WHEN** a user fetches `https://docs.internal.example/guide` or `https://wiki.team.internal.example/page`
@@ -80,6 +91,10 @@ Hostname matching SHALL use the same pattern syntax as scraper include/exclude p
 - **GIVEN** `allowedHosts` contains `/^docs\d+\.example\.com$/`
 - **WHEN** a user fetches `https://docs42.example.com/path`
 - **THEN** the system SHALL permit the request
+
+### Requirement: Allowlist network mode permits only explicit matches
+
+In `allowlist` mode, a request SHALL be permitted only when its hostname matches `allowedHosts` or its target/resolved IP falls within `allowedCidrs`. In allowlist mode `allowPrivateNetworks` SHALL be ignored.
 
 #### Scenario: Allowlist mode requires explicit match for every target
 - **GIVEN** `network.mode` is `allowlist`
@@ -106,14 +121,6 @@ Hostname matching SHALL use the same pattern syntax as scraper include/exclude p
 - **AND** `allowPrivateNetworks` is `true`
 - **WHEN** a user fetches a private or special-use target that does not match `allowedHosts` or `allowedCidrs`
 - **THEN** the system SHALL reject the request
-
-#### Scenario: Mixed DNS answers are rejected for non-allowlisted hostnames in open mode
-- **GIVEN** `network.mode` is `open`
-- **AND** `allowPrivateNetworks` is `false`
-- **AND** a hostname does not match `allowedHosts`
-- **AND** DNS returns both public and private or special-use addresses for that hostname
-- **WHEN** the system evaluates the access policy
-- **THEN** the system SHALL reject the request unless every blocked special-use address is also covered by `allowedCidrs`
 
 #### Scenario: CIDR-authorized hostname in allowlist mode requires every resolved address to be allowed
 - **GIVEN** `network.mode` is `allowlist`
