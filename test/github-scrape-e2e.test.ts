@@ -143,6 +143,32 @@ describe("GitHub scraping E2E", () => {
     }
   });
 
+  it("brings a refreshed repository to what a new scrape stores", async () => {
+    const guide = `${REPO_URL}/blob/main/docs/guide.md`;
+    serveRepo(["docs/guide.md"]);
+    serveNoWiki();
+    await h.scrape({ url: REPO_URL });
+    // Rows older versions stored: the repository URL, the wiki URL appended to
+    // a tree URL, and the repository page under the wiki URL with that page's
+    // ETag, which the refresh sends through the redirect.
+    await storeLegacyEmptyPage(REPO_URL, 0);
+    await storeLegacyEmptyPage(`${REPO_URL}/tree/main/wiki`, 1);
+    await storeLegacyEmptyPage(WIKI_URL, 1, '"repo"');
+    expect(await listedUrls()).toEqual([
+      REPO_URL,
+      guide,
+      `${REPO_URL}/tree/main/wiki`,
+      WIKI_URL,
+    ]);
+    serveRepo(["docs/guide.md", "docs/new.md"]);
+
+    const job = await h.refresh();
+
+    expect(job.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(web.requestsTo("/owner/repo").at(-1)?.ifNoneMatch).toBe('"repo"');
+    expect(await listedUrls()).toEqual([guide, `${REPO_URL}/blob/main/docs/new.md`]);
+  });
+
   it("applies include and exclude patterns to repository paths", async () => {
     serveRepo([
       "README.md",
@@ -172,30 +198,20 @@ describe("GitHub scraping E2E", () => {
     expect(await listedUrls()).toEqual([`${REPO_URL}/blob/main/test/fixtures.md`]);
   });
 
-  it("brings a refreshed repository to what a new scrape stores", async () => {
+  it("deletes a stored file that a new exclude pattern names by its blob URL", async () => {
     const guide = `${REPO_URL}/blob/main/docs/guide.md`;
-    serveRepo(["docs/guide.md"]);
+    const secret = `${REPO_URL}/blob/main/docs/secret.md`;
+    serveRepo(["docs/guide.md", "docs/secret.md"]);
     serveNoWiki();
     await h.scrape({ url: REPO_URL });
-    // Rows older versions stored: the repository URL, the wiki URL appended to
-    // a tree URL, and the repository page under the wiki URL with that page's
-    // ETag, which the refresh sends through the redirect.
-    await storeLegacyEmptyPage(REPO_URL, 0);
-    await storeLegacyEmptyPage(`${REPO_URL}/tree/main/wiki`, 1);
-    await storeLegacyEmptyPage(WIKI_URL, 1, '"repo"');
-    expect(await listedUrls()).toEqual([
-      REPO_URL,
-      guide,
-      `${REPO_URL}/tree/main/wiki`,
-      WIKI_URL,
-    ]);
-    serveRepo(["docs/guide.md", "docs/new.md"]);
+    expect(await listedUrls()).toEqual([guide, secret]);
 
+    await h.updateStoredOptions({ excludePatterns: [secret] });
     const job = await h.refresh();
 
     expect(job.status).toBe(PipelineJobStatus.COMPLETED);
-    expect(web.requestsTo("/owner/repo").at(-1)?.ifNoneMatch).toBe('"repo"');
-    expect(await listedUrls()).toEqual([guide, `${REPO_URL}/blob/main/docs/new.md`]);
+    expect(h.outcomeOf(secret)).toBe(PageOutcome.Excluded);
+    expect(await listedUrls()).toEqual([guide]);
   });
 
   it("indexes a file whose name holds a percent sign", async () => {

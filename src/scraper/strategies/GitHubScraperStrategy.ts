@@ -575,8 +575,9 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
    * Judges repository files by their path in the repository, as discovery
    * does, rather than by their blob URL: a pattern such as `docs/internal/**`
    * names `docs/internal/guide.md`, not
-   * `https://github.com/owner/repo/blob/main/docs/internal/guide.md`. Other
-   * URLs, such as wiki pages, are judged by the base patterns.
+   * `https://github.com/owner/repo/blob/main/docs/internal/guide.md`. An
+   * exclude pattern that names the blob URL excludes the file too. Other URLs,
+   * such as wiki pages, are judged by the base patterns.
    *
    * Match-anywhere exclude globs are measured from the folder a `/tree/`
    * start URL names, so scraping `tree/main/test` is not emptied by `**\/test/**`.
@@ -599,11 +600,24 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     if (filePath === undefined) {
       return super.getExclusion(url, options, context);
     }
-    return evaluateUrlPatterns(decodeRepoPath(filePath), {
-      includePatterns: options.includePatterns,
-      excludePatterns: options.excludePatterns,
-      rootDirectory: this.treeRootDirectory,
-    });
+    // Exclude patterns may also name the blob URL, as a crawl checks the URL
+    // of every link it queues. Include patterns name repository paths only.
+    // Match-anywhere globs are measured from the blob URL of the tree root.
+    const { pathname } = new URL(url);
+    const blobRoot = pathname.endsWith(filePath)
+      ? `${pathname.slice(0, pathname.length - filePath.length)}${this.treeRootDirectory?.slice(1) ?? ""}`
+      : undefined;
+    return (
+      evaluateUrlPatterns(decodeRepoPath(filePath), {
+        includePatterns: options.includePatterns,
+        excludePatterns: options.excludePatterns,
+        rootDirectory: this.treeRootDirectory,
+      }) ??
+      evaluateUrlPatterns(url, {
+        excludePatterns: options.excludePatterns,
+        rootDirectory: blobRoot,
+      })
+    );
   }
 
   async processItem(

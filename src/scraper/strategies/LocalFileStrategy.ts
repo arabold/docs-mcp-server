@@ -17,6 +17,7 @@ import type {
   ScraperProgressEvent,
   ScrapeSummary,
 } from "../types";
+import { evaluateUrlPatterns } from "../utils/patternMatcher";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 
 /**
@@ -25,6 +26,20 @@ import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrate
  */
 function compareCodePoints(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+/**
+ * Returns the `file:///` URL the crawl records for a local path.
+ */
+function toFileUrl(filePath: string): string {
+  // Constructed with the URL class for proper encoding, then forced to an
+  // empty host so the URL always reads `file:///...`.
+  const url = new URL(`file://${filePath.replace(/\\/g, "/")}`);
+  if (url.hostname !== "") {
+    url.pathname = `/${url.hostname}${url.pathname}`;
+    url.hostname = "";
+  }
+  return url.href;
 }
 
 /**
@@ -125,15 +140,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         // Hidden entries and symlinks are left out when the crawl admits links,
         // by `getExclusion`, so a refresh applies the same rule to stored pages.
         const links = contents.map((name) => {
-          const entryPath = path.join(filePath, name);
-          // Construct valid file URL using URL class to ensure proper encoding and structure
-          const url = new URL(`file://${entryPath.replace(/\\/g, "/")}`);
-          // Ensure we always have file:/// format (empty host)
-          if (url.hostname !== "") {
-            url.pathname = `/${url.hostname}${url.pathname}`;
-            url.hostname = "";
-          }
-          return url.href;
+          return toFileUrl(path.join(filePath, name));
         });
 
         logger.debug(`Found ${links.length} entries in ${filePath}`);
@@ -160,13 +167,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
 
               // Normalize windows separators if any in entry path (rare in standard zips but possible in display)
               const fullVirtualPath = path.join(filePath, entryPath).replace(/\\/g, "/");
-              const virtualUrl = new URL(`file://${fullVirtualPath}`);
-              if (virtualUrl.hostname !== "") {
-                virtualUrl.pathname = `/${virtualUrl.hostname}${virtualUrl.pathname}`;
-                virtualUrl.hostname = "";
-              }
-
-              links.push(virtualUrl.href);
+              links.push(toFileUrl(fullVirtualPath));
             }
             logger.debug(`Found ${links.length} entries in archive ${filePath}`);
             return {
@@ -268,10 +269,11 @@ export class LocalFileStrategy extends BaseScraperStrategy {
 
   /**
    * Excludes, besides what the patterns exclude, the files the crawl would not
-   * reach under the current file-access settings: anything below the crawl root
-   * with a hidden path segment unless `includeHidden` is on, and anything
-   * reached through a symlink below the crawl root unless `followSymlinks` is
-   * on. Archive members count their path inside the archive as segments.
+   * reach: anything inside a folder or archive below the crawl root that an
+   * exclude pattern names, anything below the crawl root with a hidden path
+   * segment unless `includeHidden` is on, and anything reached through a
+   * symlink below the crawl root unless `followSymlinks` is on. Archive members
+   * count their path inside the archive as segments.
    *
    * Segments at or above the crawl root are the user's own choice and are not
    * judged; the access policy decides whether that root may be read at all.
@@ -291,11 +293,6 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       return patternRejection;
     }
 
-    const { includeHidden, followSymlinks } = this.config.scraper.security.fileAccess;
-    if (includeHidden && followSymlinks) {
-      return null;
-    }
-
     let targetPath: string;
     try {
       targetPath = path.resolve(fileUrlToPathLoose(url));
@@ -308,6 +305,22 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       return null;
     }
 
+    // A crawl reaches the file through each folder or archive below the root
+    // and does not enter one an exclude pattern names, such as `**/private`.
+    let ancestor = root;
+    for (const segment of segments.slice(0, -1)) {
+      ancestor = path.join(ancestor, segment);
+      const ancestorUrl = toFileUrl(ancestor);
+      const rejection = evaluateUrlPatterns(ancestorUrl, {
+        excludePatterns: options.excludePatterns,
+        rootDirectory: this.getPatternRootDirectory(ancestorUrl, options, context),
+      });
+      if (rejection) {
+        return rejection;
+      }
+    }
+
+    const { includeHidden, followSymlinks } = this.config.scraper.security.fileAccess;
     if (!includeHidden && segments.some((segment) => segment.startsWith("."))) {
       return { check: "hidden" };
     }

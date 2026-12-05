@@ -123,6 +123,22 @@ describe("Local file refresh E2E", () => {
     expect(await h.storedUrls()).toEqual([fileUrl("bundle.zip/guide.md"), fileUrl("index.md")]);
   });
 
+  it("deletes files inside a folder that a new exclude pattern names", async () => {
+    await fs.mkdir(path.join(root, "private"));
+    await writeDoc("index.md", "# Home\n\nWelcome to the docs");
+    await writeDoc("private/guide.md", "# Guide\n\nPrivate notes");
+    await h.scrape({ url: `file://${root}` });
+    expect(await h.storedUrls()).toEqual([fileUrl("index.md"), fileUrl("private/guide.md")]);
+
+    // The pattern names the folder, not the file: a crawl never enters it.
+    await h.updateStoredOptions({ excludePatterns: ["**/private"] });
+    const refresh = await h.refresh();
+
+    expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(h.outcomeOf(fileUrl("private/guide.md"))).toBe(PageOutcome.Excluded);
+    expect(await h.storedUrls()).toEqual([fileUrl("index.md")]);
+  });
+
   it("deletes hidden files once hidden files are no longer included", async () => {
     await fs.mkdir(path.join(root, ".notes"));
     await writeDoc("index.md", "# Home\n\nWelcome to the docs");

@@ -301,6 +301,22 @@ describe("Refresh pipeline E2E", () => {
       expect(await h.storedUrls()).toEqual([site.url("/"), site.url("/docs/guide")]);
     });
 
+    it("judges a redirect that only drops a trailing slash", async () => {
+      // Normalization treats `/docs/` and `/docs` as one URL, but a regex
+      // pattern can tell them apart, and a refresh judges the stored `/docs`.
+      site
+        .page("/", hubPage(["/docs/"]), { etag: '"home-v1"' })
+        .redirect("/docs/", "/docs")
+        .page("/docs", leafPage("Docs"), { etag: '"docs-v1"' });
+      await h.scrape({ includePatterns: ["/\\/docs\\/$/"] });
+
+      expect(h.outcomeOf(site.url("/docs"))).toBe(PageOutcome.Excluded);
+      expect(await h.storedUrls()).toEqual([site.url("/")]);
+
+      expect((await h.refresh()).status).toBe(PipelineJobStatus.COMPLETED);
+      expect(await h.storedUrls()).toEqual([site.url("/")]);
+    });
+
     it("keeps a stored child page once the start URL redirects to it", async () => {
       site
         .page("/start", hubPage(["/landing"]), { etag: '"start-v1"' })

@@ -317,14 +317,32 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     options: ScraperOptions,
     context: { internalAllowedFileRoots?: string[] },
   ): Promise<LinkRejection | null> {
-    const archiveRoot = findContainingFileRoot(url, context.internalAllowedFileRoots);
     return evaluateUrlPatterns(url, {
       includePatterns: options.includePatterns,
       excludePatterns: options.excludePatterns,
-      rootDirectory: archiveRoot
-        ? pathToFileURL(`${archiveRoot}/`).pathname
-        : patternRootDirectory(this.redirectedStartUrl ?? this.getScopeBaseUrl(options)),
+      rootDirectory: this.getPatternRootDirectory(url, options, context),
     });
+  }
+
+  /**
+   * Returns the directory match-anywhere exclude globs are measured from for
+   * `url`: the internal root holding it, for an archive member, or else the
+   * directory of the start URL after any depth-0 redirect.
+   *
+   * @param url The URL to judge.
+   * @param options Scraper options for this crawl.
+   * @param context Internal allowlist roots the item carries.
+   * @returns An absolute path ending in `/`.
+   */
+  protected getPatternRootDirectory(
+    url: string,
+    options: ScraperOptions,
+    context: { internalAllowedFileRoots?: string[] },
+  ): string {
+    const archiveRoot = findContainingFileRoot(url, context.internalAllowedFileRoots);
+    return archiveRoot
+      ? pathToFileURL(`${archiveRoot}/`).pathname
+      : patternRootDirectory(this.redirectedStartUrl ?? this.getScopeBaseUrl(options));
   }
 
   /**
@@ -773,20 +791,18 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       // The patterns judged the URL that was queued, but a redirect stores the
       // page under another one. Judged here by the same rule a refresh applies
       // to stored pages, so the next refresh does not delete what this run
-      // stores. A page that only moved to its canonical spelling, or that
-      // records where its bytes came from, keeps the queued URL among its own
-      // and passes unchanged.
+      // stores. A page that keeps the queued URL among its own, as the URL its
+      // bytes came from, passes unchanged. The comparison is exact: patterns
+      // can tell `/docs/` from `/docs` even where normalization cannot.
       const contentUrl =
         result.contentUrl ??
         (result.url && result.url !== finalUrl ? result.url : undefined);
       const storedUrls = [contentUrl ?? finalUrl, finalUrl];
-      const normalizerOptions = this.getUrlNormalizerOptions(options);
-      const queuedUrl = normalizeUrl(item.url, normalizerOptions);
       // The root is the start page wherever it lands, and judging it here
       // would also wait on its own settling.
       if (
         !this.isRequestedRoot(item, options) &&
-        !storedUrls.some((url) => normalizeUrl(url, normalizerOptions) === queuedUrl) &&
+        !storedUrls.includes(item.url) &&
         (await this.isStoredPageExcluded(storedUrls, item, options))
       ) {
         throwIfCrawlAborted();
