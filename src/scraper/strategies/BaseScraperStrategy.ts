@@ -126,6 +126,16 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   /** URLs admitted to the queue, clamped at where the crawl will stop. */
   protected effectiveTotal = 0;
   protected canonicalBaseUrl?: URL; // Final URL after initial redirect (depth 0)
+  /**
+   * The start page as this crawl resolved it: normalized URLs the requested
+   * root was stored under, and a promise that settles once the root has been
+   * processed. A start URL that redirects is stored under its target, which
+   * the patterns must not judge either.
+   */
+  private startPage: { urls: Set<string>; settled: Promise<void> } = {
+    urls: new Set(),
+    settled: Promise.resolve(),
+  };
   protected completedChildPageAttempts = 0;
   protected failedChildPages = 0;
 
@@ -314,6 +324,17 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     const urls = [item.url, ...(item.identityUrl ? [item.identityUrl] : [])];
     if (urls.some((url) => this.isRequestedRoot({ ...item, url }, options))) {
       return false;
+    }
+    // The start page is stored at depth 0, under wherever the start URL
+    // redirected, which is only known once the root has been processed.
+    if (item.depth === 0) {
+      await this.startPage.settled;
+      const normalizerOptions = this.getUrlNormalizerOptions(options);
+      if (
+        urls.some((url) => this.startPage.urls.has(normalizeUrl(url, normalizerOptions)))
+      ) {
+        return false;
+      }
     }
     const context = { internalAllowedFileRoots: item.internalAllowedFileRoots };
     for (const url of urls) {
@@ -666,6 +687,11 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       // recognised as already seen. The identity is only known after the
       // response, which is why it cannot be settled when the URL is queued.
       this.visited.add(normalizeUrl(finalUrl, this.getUrlNormalizerOptions(options)));
+      if (this.isRequestedRoot(item, options)) {
+        this.startPage.urls.add(
+          normalizeUrl(finalUrl, this.getUrlNormalizerOptions(options)),
+        );
+      }
 
       // A result carrying no text is not a stored page. `WebScraperStrategy`
       // already gates on this, but the local-file and GitHub processors pass
@@ -899,11 +925,27 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       }
     }
 
-    // If root URL wasn't in initialQueue, add it now at depth 0
-    if (!this.visited.has(normalizedRootUrl)) {
+    // The root goes first: stored pages at depth 0 wait for it to settle (see
+    // `isStoredPageExcluded`), so it must start before any of them. A stored
+    // root keeps its etag and pageId for the conditional fetch.
+    const storedRootIndex = queue.findIndex(
+      (item) =>
+        normalizeUrl(item.url, this.getUrlNormalizerOptions(options)) ===
+        normalizedRootUrl,
+    );
+    if (storedRootIndex > 0) {
+      queue.unshift(...queue.splice(storedRootIndex, 1));
+    } else if (storedRootIndex === -1) {
       this.visited.add(normalizedRootUrl);
       queue.unshift({ url: options.url, depth: 0 } satisfies QueueItem);
     }
+    let settleStartPage = (): void => {};
+    this.startPage = {
+      urls: new Set(),
+      settled: new Promise((resolve) => {
+        settleStartPage = resolve;
+      }),
+    };
 
     // Resolve optional values to defaults using temporary config lookup
     // (We'll replace this with proper config merging later)
@@ -967,16 +1009,20 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
           const seq = nextSeq++;
           // Always use latest canonical base (may have been updated after first fetch)
           baseUrl = this.canonicalBaseUrl ?? baseUrl;
+          const processing = this.processQueueItem(
+            item,
+            baseUrl,
+            options,
+            progressCallback,
+            crawl,
+            items.signal,
+          );
+          if (seq === 0) {
+            processing.then(settleStartPage, settleStartPage);
+          }
           running.set(
             seq,
-            this.processQueueItem(
-              item,
-              baseUrl,
-              options,
-              progressCallback,
-              crawl,
-              items.signal,
-            ).then((offered) => {
+            processing.then((offered) => {
               finished.set(seq, offered);
               return seq;
             }),

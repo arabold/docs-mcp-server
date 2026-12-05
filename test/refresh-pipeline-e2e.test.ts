@@ -260,6 +260,30 @@ describe("Refresh pipeline E2E", () => {
       expect(await h.contentOf(site.url("/new-url"))).toContain("Redirected content");
     });
 
+    it.each([1, 4])("keeps a start page that redirected outside the include patterns (concurrency %i)", async (concurrency) => {
+      // The start URL is always indexed, under the URL it redirects to. That
+      // URL is the start page too, so the patterns never judge it.
+      site
+        .redirect("/start", "/landing", 302)
+        .page("/landing", hubPage(["/docs/guide"]), { etag: '"landing-v1"' })
+        .page("/docs/guide", leafPage("Guide"), { etag: '"guide-v1"' });
+      await h.scrape({
+        url: site.url("/start"),
+        scope: "hostname",
+        includePatterns: ["/docs/**"],
+      });
+      expect(await h.storedUrls()).toEqual([site.url("/docs/guide"), site.url("/landing")]);
+
+      // With several slots, the stored start page may be dequeued while the
+      // root is still being fetched.
+      h.config.scraper.maxConcurrency = concurrency;
+      const refresh = await h.refresh();
+
+      expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+      expect(h.events.map((event) => event.outcome)).not.toContain(PageOutcome.Excluded);
+      expect(await h.storedUrls()).toEqual([site.url("/docs/guide"), site.url("/landing")]);
+    });
+
     it("moves a page to the end of a redirect chain on refresh", async () => {
       site
         .page("/", hubPage(["/page1"]), { etag: '"home-v1"' })
