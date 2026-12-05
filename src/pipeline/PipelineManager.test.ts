@@ -1144,17 +1144,6 @@ describe("PipelineManager", () => {
       );
     });
 
-    it("keeps stored respectGitignore", async () => {
-      await seedVersion("libA", "1.0", VersionStatus.COMPLETED, {
-        pages: [{ url: `${SOURCE_URL}/page`, depth: 0, etag: null }],
-        options: { respectGitignore: true },
-      });
-
-      const jobId = await manager.enqueueRefreshJob("libA", "1.0");
-
-      expect((await manager.getJob(jobId))?.scraperOptions?.respectGitignore).toBe(true);
-    });
-
     it("defaults scrapeMode to auto when the stored options predate it", async () => {
       // The seeded options carry no scrapeMode, like those written before it was stored.
       await seedVersion("libA", "1.0", VersionStatus.COMPLETED, {

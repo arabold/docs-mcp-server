@@ -1,251 +1,190 @@
+/**
+ * End-to-end tests for `respectGitignore` on a local directory crawl.
+ *
+ * The files are real, in a temporary directory, and every scrape and refresh
+ * runs through the pipeline into the store, so the tests check what ends up
+ * indexed. The pattern syntax itself is checked against `git` in
+ * `src/scraper/utils/gitignore.test.ts`.
+ */
+
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LocalFileStrategy } from "../src/scraper/strategies/LocalFileStrategy";
-import {
-  PageOutcome,
-  type ScraperOptions,
-  type ScraperProgressEvent,
-} from "../src/scraper/types";
-import type { ProgressCallback } from "../src/types";
-import { loadConfig } from "../src/utils/config";
 import { logger } from "../src/utils/logger";
+import { usePipelineHarness } from "./pipeline-harness";
 
-const FIXTURE_ARCHIVE = path.join(process.cwd(), "test", "fixtures", "archive.zip");
+const FIXTURE_ARCHIVE = path.join(import.meta.dirname, "fixtures", "archive.zip");
 
-describe("LocalFileStrategy - .gitignore integration (issue #438)", () => {
-  let rootDirectory: string;
+describe("Local .gitignore filtering E2E", () => {
+  const h = usePipelineHarness({ library: "gitignore-lib", version: "1.0.0" });
+  let root: string;
 
   beforeEach(async () => {
-    // realpath so the crawl root matches the resolved paths the strategy sees
-    // (macOS puts the temp dir behind a /var -> /private/var symlink).
-    rootDirectory = await fs.realpath(
-      await fs.mkdtemp(path.join(os.tmpdir(), "gitignore-e2e-")),
-    );
+    // Resolved, because on macOS the temp directory sits behind a symlink and
+    // the file access policy compares resolved paths.
+    root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "gitignore-e2e-")));
+    h.config.scraper.security.fileAccess.allowedRoots = [root];
+    h.config.scraper.security.fileAccess.followSymlinks = true;
   });
 
   afterEach(async () => {
-    await fs.rm(rootDirectory, { recursive: true, force: true });
+    await fs.rm(root, { recursive: true, force: true });
   });
 
-  async function write(relativePath: string, content: string): Promise<void> {
-    const filePath = path.join(rootDirectory, relativePath);
+  async function write(relativePath: string, content = "# Doc\n"): Promise<void> {
+    const filePath = path.join(root, relativePath);
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, content);
   }
 
+  async function symlinkDirectory(target: string, link: string): Promise<string> {
+    const linkPath = path.join(root, link);
+    await fs.symlink(
+      path.join(root, target),
+      linkPath,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    return linkPath;
+  }
+
   function fileUrl(...segments: string[]): string {
-    return pathToFileURL(path.join(rootDirectory, ...segments)).href;
+    return pathToFileURL(path.join(root, ...segments)).href;
   }
 
-  /** URLs of the items that produced a document; directories and skipped files report other outcomes. */
-  function storedUrls(events: ScraperProgressEvent[]): string[] {
-    return events
-      .filter((event) => event.outcome === PageOutcome.Stored)
-      .map((event) => event.currentUrl);
+  function scrape(request: { respectGitignore?: boolean; url?: string } = {}) {
+    return h.scrape({ url: fileUrl(), ...request });
   }
 
-  /** Asserts that a refresh reported an already indexed page as deleted. */
-  function expectDeleted(events: ScraperProgressEvent[], url: string, pageId: number) {
-    expect(events).toContainEqual(
-      expect.objectContaining({ currentUrl: url, pageId, result: null, deleted: true }),
-    );
-  }
-
-  async function scrape(
-    options: Partial<ScraperOptions>,
-    fileAccess: { includeHidden?: boolean } = {},
-  ): Promise<ScraperProgressEvent[]> {
-    const appConfig = loadConfig();
-    appConfig.scraper.security.fileAccess.allowedRoots = [rootDirectory];
-    appConfig.scraper.security.fileAccess.followSymlinks = true;
-    appConfig.scraper.security.fileAccess.includeHidden =
-      fileAccess.includeHidden ?? false;
-
-    const strategy = new LocalFileStrategy(appConfig);
-    const events: ScraperProgressEvent[] = [];
-    const progressCallback: ProgressCallback<ScraperProgressEvent> = async (event) => {
-      events.push(event);
-    };
-
-    try {
-      await strategy.scrape(
-        {
-          url: pathToFileURL(rootDirectory).href,
-          library: "gitignore-e2e",
-          version: "1.0.0",
-          maxPages: 20,
-          maxDepth: 3,
-          maxConcurrency: 2,
-          ignoreErrors: false,
-          ...options,
-        },
-        progressCallback,
-      );
-      return events;
-    } finally {
-      await strategy.cleanup();
-    }
-  }
-
-  it("keeps ignored files when the option is disabled", async () => {
+  it("indexes ignored files when the option is off", async () => {
     await write(".gitignore", "ignored.md\n");
-    await write("ignored.md", "# Indexed by default\n");
+    await write("ignored.md");
 
-    const events = await scrape({});
+    await scrape();
 
-    expect(storedUrls(events)).toContain(
-      fileUrl("ignored.md"),
-    );
+    expect(await h.storedUrls()).toEqual([fileUrl("ignored.md")]);
   });
 
-  it("applies root and nested rules when the option is enabled", async () => {
-    await write(
-      ".gitignore",
-      "ignored.md\nbuild/\n*.generated.md\nnested/reincluded/\n",
-    );
-    await write("keep.md", "# Keep\n");
-    await write("ignored.md", "# Ignore\n");
-    await write(path.join("build", "secret.md"), "# Ignore directory\n");
-    await write(
-      path.join("nested", ".gitignore"),
-      "!keep.generated.md\n!reincluded/\n",
-    );
-    await write(path.join("nested", "drop.generated.md"), "# Ignore\n");
-    await write(path.join("nested", "keep.generated.md"), "# Keep\n");
-    await write(path.join("nested", "reincluded", "keep.md"), "# Keep\n");
+  it("applies root and nested rules when the option is on", async () => {
+    await write(".gitignore", "ignored.md\nbuild/\n*.generated.md\nnested/reincluded/\n");
+    await write(path.join("nested", ".gitignore"), "!keep.generated.md\n!reincluded/\n");
+    for (const file of [
+      "keep.md",
+      "ignored.md",
+      "build/secret.md",
+      "nested/drop.generated.md",
+      "nested/keep.generated.md",
+      "nested/reincluded/keep.md",
+    ]) {
+      await write(file);
+    }
 
-    const events = await scrape({ respectGitignore: true });
-    const processedUrls = new Set(storedUrls(events));
+    await scrape({ respectGitignore: true });
 
-    expect(processedUrls).toEqual(
-      new Set([
+    expect(await h.storedUrls()).toEqual(
+      [
         fileUrl("keep.md"),
         fileUrl("nested", "keep.generated.md"),
         fileUrl("nested", "reincluded", "keep.md"),
-      ]),
+      ].sort(),
     );
   });
 
-  it("reports a previously indexed file as deleted after it becomes ignored", async () => {
-    await write(".gitignore", "secret.md\n");
-    await write("secret.md", "# Secret\n");
-    const secretUrl = fileUrl("secret.md");
+  it("never indexes repository metadata, even with hidden files on", async () => {
+    h.config.scraper.security.fileAccess.includeHidden = true;
+    await write(".gitignore", "!.git\n");
+    await write("keep.md");
+    await write(path.join(".git", "config.md"));
+    await write(path.join(".git", "objects", "info", "packs.md"));
 
-    const events = await scrape({
-      respectGitignore: true,
-      initialQueue: [{ url: secretUrl, depth: 1, pageId: 438 }],
-    });
+    await scrape({ respectGitignore: true });
 
-    expectDeleted(events, secretUrl, 438);
-  });
-
-  it("does not resolve a symlink ignored by a path rule before reporting a refresh deletion", async () => {
-    await write(".gitignore", "ignored-link\n");
-    await write(path.join(".target", "secret.md"), "# Must not be reached\n");
-    const linkPath = path.join(rootDirectory, "ignored-link");
-    await fs.symlink(
-      path.join(rootDirectory, ".target"),
-      linkPath,
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    const linkUrl = pathToFileURL(linkPath).href;
-    const statSpy = vi.spyOn(fs, "stat");
-
-    try {
-      const events = await scrape({
-        respectGitignore: true,
-        initialQueue: [{ url: linkUrl, depth: 1, pageId: 440 }],
-      });
-
-      expect(statSpy).not.toHaveBeenCalledWith(linkPath);
-      expectDeleted(events, linkUrl, 440);
-    } finally {
-      statSpy.mockRestore();
-    }
-  });
-
-  // Git records a symlink as a blob, never a directory, so a directory-only
-  // rule does not match one. Confirmed against `git check-ignore`: with
-  // `notes.md/` in .gitignore, a `notes.md` symlink is reported as NOT
-  // ignored whether it points at a file or at a real directory.
-  it("keeps a symlink to a file that only a directory-only rule matches", async () => {
-    await write(".gitignore", "notes.md/\n");
-    await write("target.md", "# Keep\n");
-    const linkPath = path.join(rootDirectory, "notes.md");
-    await fs.symlink(path.join(rootDirectory, "target.md"), linkPath, "file");
-
-    const events = await scrape({ respectGitignore: true });
-
-    expect(storedUrls(events)).toContain(
-      pathToFileURL(linkPath).href,
-    );
-  });
-
-  it("prunes the contents of a symlinked directory matched by a directory-only rule", async () => {
-    await write(".gitignore", "linkdir/\n");
-    await write(path.join(".target", "inner.md"), "# Must not be indexed\n");
-    const linkPath = path.join(rootDirectory, "linkdir");
-    await fs.symlink(
-      path.join(rootDirectory, ".target"),
-      linkPath,
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    const readdirSpy = vi.spyOn(fs, "readdir");
-
-    try {
-      const events = await scrape({ respectGitignore: true });
-
-      // The link is not matched — Git would list it — so the crawler still
-      // descends. Reading it is what distinguishes "kept, then pruned from
-      // within" from "skipped as ignored"; neither indexes anything, so the
-      // event list alone cannot tell them apart.
-      expect(readdirSpy).toHaveBeenCalledWith(linkPath);
-      expect(storedUrls(events)).not.toContain(
-        pathToFileURL(path.join(linkPath, "inner.md")).href,
-      );
-    } finally {
-      readdirSpy.mockRestore();
-    }
+    expect(await h.storedUrls()).toEqual([fileUrl("keep.md")]);
   });
 
   it("warns that rules above the indexed folder are not applied", async () => {
-    await fs.mkdir(path.join(rootDirectory, ".git"));
-    await write(path.join("docs", "keep.md"), "# Keep\n");
+    await fs.mkdir(path.join(root, ".git"));
+    await write(path.join("docs", "keep.md"));
     vi.mocked(logger.warn).mockClear();
 
     await scrape({ url: fileUrl("docs"), respectGitignore: true });
 
     expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining(`is inside the Git repository at ${rootDirectory}.`),
+      expect.stringContaining(`is inside the Git repository at ${root}.`),
     );
   });
 
-  it("never indexes repository metadata under .git", async () => {
-    await write(".gitignore", "ignored.md\n");
-    await write("keep.md", "# Keep\n");
-    await write(path.join(".git", "config.md"), "# Must not be indexed\n");
-    await write(path.join(".git", "objects", "info", "packs.md"), "# Nor this\n");
+  // Git records a symlink as a blob, so a directory-only rule never matches one.
+  it("keeps a symlink that only a directory-only rule names", async () => {
+    await write(".gitignore", "notes.md/\n");
+    await write("target.md");
+    await fs.symlink(path.join(root, "target.md"), path.join(root, "notes.md"), "file");
 
-    const events = await scrape({ respectGitignore: true }, { includeHidden: true });
+    await scrape({ respectGitignore: true });
 
-    expect(storedUrls(events)).toEqual([
-      fileUrl("keep.md"),
-    ]);
+    expect(await h.storedUrls()).toContain(fileUrl("notes.md"));
   });
 
-  it("reports archived pages as deleted after their physical archive becomes ignored", async () => {
-    await write(".gitignore", "archive.zip\n");
-    await fs.copyFile(FIXTURE_ARCHIVE, path.join(rootDirectory, "archive.zip"));
-    const memberUrl = fileUrl("archive.zip", "archive-note.txt");
+  it("prunes the contents of a symlinked directory a directory-only rule names", async () => {
+    await write(".gitignore", "linkdir/\n");
+    await write(path.join(".target", "inner.md"));
+    const linkPath = await symlinkDirectory(".target", "linkdir");
+    const readdirSpy = vi.spyOn(fs, "readdir");
 
-    const events = await scrape({
-      respectGitignore: true,
-      initialQueue: [{ url: memberUrl, depth: 1, pageId: 439 }],
+    try {
+      await scrape({ respectGitignore: true });
+
+      // Git lists the link and never descends; the crawler descends and
+      // indexes nothing, so only the read tells the two apart.
+      expect(readdirSpy).toHaveBeenCalledWith(linkPath);
+      expect(await h.storedUrls()).toEqual([]);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  describe("on refresh", () => {
+    it("removes a file that has since become ignored", async () => {
+      await write("keep.md");
+      await write("secret.md");
+      await scrape({ respectGitignore: true });
+      expect(await h.storedUrls()).toEqual([fileUrl("keep.md"), fileUrl("secret.md")]);
+
+      await write(".gitignore", "secret.md\n");
+      await h.refresh();
+
+      expect(await h.storedUrls()).toEqual([fileUrl("keep.md")]);
     });
 
-    expectDeleted(events, memberUrl, 439);
+    it("removes pages under a symlink a path rule now names, without resolving it", async () => {
+      await write(path.join(".target", "secret.md"));
+      const linkPath = await symlinkDirectory(".target", "linked");
+      await scrape({ respectGitignore: true });
+      expect(await h.storedUrls()).toEqual([fileUrl("linked", "secret.md")]);
+
+      await write(".gitignore", "linked\n");
+      const statSpy = vi.spyOn(fs, "stat");
+      try {
+        await h.refresh();
+
+        expect(statSpy).not.toHaveBeenCalledWith(linkPath);
+        expect(await h.storedUrls()).toEqual([]);
+      } finally {
+        statSpy.mockRestore();
+      }
+    });
+
+    it("removes the members of an archive that has since become ignored", async () => {
+      await write("keep.md");
+      await fs.copyFile(FIXTURE_ARCHIVE, path.join(root, "archive.zip"));
+      await scrape({ respectGitignore: true });
+      expect(await h.storedUrls()).toContain(fileUrl("archive.zip", "html.html"));
+
+      await write(".gitignore", "archive.zip\n");
+      await h.refresh();
+
+      expect(await h.storedUrls()).toEqual([fileUrl("keep.md")]);
+    });
   });
 });
