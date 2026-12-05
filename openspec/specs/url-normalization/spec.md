@@ -111,12 +111,12 @@ The exemption SHALL be decided per URL, from the URL carrying a route fragment, 
 
 An identity may be derived rather than observed. Deriving it SHALL NOT discard the location the content was retrieved from, which remains recorded alongside.
 
-The identity asserts where a page lives; the retrieval location records where its bytes came from and is known to resolve. A refetch SHALL use the retrieval location, because it produced the stored content, and a stored validator SHALL be returned only to the resource that issued it.
+The identity asserts where a page lives but, being derived, is not guaranteed to resolve; the retrieval location records where its bytes came from and is known to. A refetch SHALL use the retrieval location, because it produced the stored content, and a stored validator SHALL be returned only to the resource that issued it.
 
 #### Scenario: An identity is derived from what was retrieved
 - **GIVEN** content retrieved from a representation of a page, or from a spelling that differs from the page's only by a trailing slash or fragment
 - **WHEN** the page is recorded
-- **THEN** its identity resolves to the one page represented
+- **THEN** its identity names the one page represented, whether or not that URL is served
 - **AND** the location the content was retrieved from is recorded alongside
 
 #### Scenario: Refetching uses the retrieval location

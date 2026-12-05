@@ -208,13 +208,13 @@ Otherwise, the system SHALL probe by embedding the string `"test"` with the conf
 
 #### Scenario: Known model with an override is not probed
 - **WHEN** the configured model is `openai:text-embedding-3-small`
-- **AND** `embeddings.vectorDimension` is explicitly configured as 768
+- **AND** `embeddings.vectorDimension` is explicitly configured as 3072
 - **THEN** the system SHALL NOT make a startup probe request
 
 #### Scenario: Matching stored metadata with an override is not probed
 - **WHEN** stored metadata contains `embedding_model = "openai:custom-embedding-v1"` and `embedding_dimension = "1024"`
 - **AND** the configured model is `openai:custom-embedding-v1`
-- **AND** `embeddings.vectorDimension` is explicitly configured as 768
+- **AND** `embeddings.vectorDimension` is explicitly configured as 1536
 - **THEN** the system SHALL NOT make a startup probe request
 
 ### Requirement: Session Dimension Consistency
@@ -223,10 +223,10 @@ The system SHALL use the detected or stored length consistently for vector table
 #### Scenario: Unknown model with an override is still probed
 - **WHEN** the configured model is `openai:custom-embedding-v1`
 - **AND** no stored metadata exists for that model
-- **AND** `embeddings.vectorDimension` is explicitly configured as 768
+- **AND** `embeddings.vectorDimension` is explicitly configured as 1536
 - **AND** the provider returns a 1024-dimensional vector for `"test"`
 - **THEN** the system SHALL make the startup probe request
-- **AND** the stored database dimension SHALL be 768
+- **AND** the stored database dimension SHALL be 1536
 - **AND** the native dimension 1024 SHALL be used for validation
 
 #### Scenario: Detected dimension used throughout the session
