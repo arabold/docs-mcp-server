@@ -284,6 +284,43 @@ describe("Refresh pipeline E2E", () => {
       expect(await h.storedUrls()).toEqual([site.url("/docs/guide"), site.url("/landing")]);
     });
 
+    it("leaves out a page whose redirect lands outside the include patterns", async () => {
+      // The patterns judge where a page is stored, not only the link that led
+      // there, so a scrape and a refresh agree on what is indexed.
+      site
+        .page("/", hubPage(["/docs/guide", "/docs/old"]), { etag: '"home-v1"' })
+        .page("/docs/guide", leafPage("Guide"), { etag: '"guide-v1"' })
+        .redirect("/docs/old", "/guides/new")
+        .page("/guides/new", leafPage("Moved"), { etag: '"new-v1"' });
+      await h.scrape({ includePatterns: ["/docs/**"] });
+
+      expect(h.outcomeOf(site.url("/guides/new"))).toBe(PageOutcome.Excluded);
+      expect(await h.storedUrls()).toEqual([site.url("/"), site.url("/docs/guide")]);
+
+      expect((await h.refresh()).status).toBe(PipelineJobStatus.COMPLETED);
+      expect(await h.storedUrls()).toEqual([site.url("/"), site.url("/docs/guide")]);
+    });
+
+    it("keeps a stored child page once the start URL redirects to it", async () => {
+      site
+        .page("/start", hubPage(["/landing"]), { etag: '"start-v1"' })
+        .page("/landing", hubPage(["/docs/guide"]), { etag: '"landing-v1"' })
+        .page("/docs/guide", leafPage("Guide"), { etag: '"guide-v1"' });
+      await h.scrape({ url: site.url("/start"), scope: "hostname" });
+      expect(await h.storedUrls()).toEqual(
+        [site.url("/docs/guide"), site.url("/landing"), site.url("/start")].sort(),
+      );
+
+      // In one refresh the start URL starts redirecting to the stored child
+      // page, and the options change to exclude that page.
+      site.redirect("/start", "/landing", 302);
+      await h.updateStoredOptions({ includePatterns: ["/docs/**"] });
+      const refresh = await h.refresh();
+
+      expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+      expect(await h.storedUrls()).toEqual([site.url("/docs/guide"), site.url("/landing")]);
+    });
+
     it("moves a page to the end of a redirect chain on refresh", async () => {
       site
         .page("/", hubPage(["/page1"]), { etag: '"home-v1"' })
