@@ -4,14 +4,17 @@
 
 import type { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
-import { type PipelineJob, PipelineJobStatus } from "../pipeline/types";
-import type { ScraperProgressEvent } from "../scraper/types";
+import {
+  type PipelineJob,
+  PipelineJobStatus,
+  type PublicScraperProgressEvent,
+} from "../pipeline/types";
 import { logger } from "../utils/logger";
 
 /** What a command does with the events of its own job. */
 export interface JobOutputHandlers {
   onStatus(job: PipelineJob): void;
-  onProgress(job: PipelineJob, progress: ScraperProgressEvent): void;
+  onProgress(job: PipelineJob, progress: PublicScraperProgressEvent): void;
 }
 
 /**
