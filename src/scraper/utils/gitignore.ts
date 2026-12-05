@@ -143,8 +143,7 @@ export class GitignoreFilter {
         .split(/\r?\n/)
         .map(preserveLeadingBom)
         .map(normalizeTrailingWhitespace)
-        .map(preserveTrailingNonSpaceWhitespace)
-        .map(normalizeTrailingDirectoryGlobstar);
+        .map(preserveTrailingNonSpaceWhitespace);
       const relativeDirectory = path.relative(this.rootDirectory, directory);
       if (!relativeDirectory) {
         return {
@@ -340,28 +339,6 @@ function preserveTrailingNonSpaceWhitespace(pattern: string): string {
     (character) => `[${character}]`,
   ).join("");
   return `${pattern.slice(0, prefixEnd)}${literalWhitespace}`;
-}
-
-function normalizeTrailingDirectoryGlobstar(pattern: string): string {
-  if (!pattern || pattern.startsWith("#")) {
-    return pattern;
-  }
-
-  const negative = pattern.startsWith("!");
-  const marker = negative ? "!" : "";
-  const body = negative ? pattern.slice(1) : pattern;
-  let significantEnd = body.length - 1;
-  while (significantEnd >= 0 && body[significantEnd] === " ") {
-    significantEnd--;
-  }
-
-  const significantBody = body.slice(0, significantEnd + 1);
-  const normalizedBody = significantBody.replace(/(^|\/)(?:\*\*\/)+$/, "$1*/**/");
-  if (normalizedBody === significantBody) {
-    return pattern;
-  }
-
-  return `${marker}${normalizedBody}${body.slice(significantBody.length)}`;
 }
 
 function normalizeRootAnchoredGlobstar(pattern: string): string {
