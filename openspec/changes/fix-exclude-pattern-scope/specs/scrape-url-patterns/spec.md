@@ -99,6 +99,22 @@ An exclude glob that begins with `**/` SHALL be matched against the link's path 
 - **WHEN** the link `https://example.com/blog/post-1` is discovered
 - **THEN** it is accepted
 
+### Requirement: Include patterns do not keep a local crawl out of folders
+
+For a local `file://` crawl, a folder or archive SHALL be judged by the exclude patterns only, because include patterns name the files to index. A refresh SHALL judge stored files the same way, so it keeps what a fresh scrape stores.
+
+#### Scenario: Nested file matching an include pattern
+- **GIVEN** a local folder holding `top.md` and `sub/deep.md`
+- **AND** `includePatterns` is `["**/*.md"]`
+- **WHEN** the folder is scraped and then refreshed
+- **THEN** both files are stored after each run
+
+#### Scenario: Excluded folder
+- **GIVEN** a local folder holding `private/guide.md`
+- **AND** `excludePatterns` is `["**/private"]`
+- **WHEN** the folder is scraped
+- **THEN** `private/guide.md` is not stored
+
 ### Requirement: Repository files match by repository path
 
 For a GitHub repository scrape, include and exclude patterns SHALL match a file's path in the repository, not its blob URL. Match-anywhere exclude globs SHALL be measured from the folder a `/tree/<branch>/<path>` start URL names.

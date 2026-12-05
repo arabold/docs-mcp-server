@@ -268,8 +268,9 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   }
 
   /**
-   * Excludes, besides what the patterns exclude, the files the crawl would not
-   * reach: anything inside a folder or archive below the crawl root that an
+   * Judges a folder or archive by the exclude patterns only, since include
+   * patterns name files. Excludes, besides what the patterns exclude, the
+   * files the crawl would not reach: anything inside a folder or archive below the crawl root that an
    * exclude pattern names, anything below the crawl root with a hidden path
    * segment unless `includeHidden` is on, and anything reached through a
    * symlink below the crawl root unless `followSymlinks` is on. Archive members
@@ -288,7 +289,14 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     options: ScraperOptions,
     context: { internalAllowedFileRoots?: string[] },
   ): Promise<LinkRejection | null> {
-    const patternRejection = await super.getExclusion(url, options, context);
+    // Include patterns name files, so a folder or archive is judged by the
+    // exclude patterns only: `**/*.md` must not keep the crawl out of `sub/`.
+    const patternRejection = (await this.isContainer(url))
+      ? evaluateUrlPatterns(url, {
+          excludePatterns: options.excludePatterns,
+          rootDirectory: this.getPatternRootDirectory(url, options, context),
+        })
+      : await super.getExclusion(url, options, context);
     if (patternRejection) {
       return patternRejection;
     }
@@ -334,6 +342,20 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     }
 
     return null;
+  }
+
+  /**
+   * Tells whether `url` names a folder or an archive, which the crawl enters
+   * rather than indexes. A path that does not exist is neither.
+   */
+  private async isContainer(url: string): Promise<boolean> {
+    try {
+      const filePath = fileUrlToPathLoose(url);
+      const stats = await fs.stat(filePath);
+      return stats.isDirectory() || (await getArchiveAdapter(filePath)) !== null;
+    } catch {
+      return false;
+    }
   }
 
   /**

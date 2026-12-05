@@ -27,6 +27,8 @@
 
 - [x] 5.1 Make `getExclusion` (the #645 hook) the only place patterns apply; drop the pattern checks in `WebScraperStrategy`, `GitHubScraperStrategy.shouldProcessFile` and `GitHubWikiProcessor`; route llms.txt seeds through `admitLink`; verify with a `test/github-scrape-e2e.test.ts` case where `includePatterns: ["docs/**"]` indexes `docs/` files
 
+- [x] 5.2 Judge local folders and archives by exclude patterns only in `LocalFileStrategy.getExclusion`; verify in `test/local-file-refresh-e2e.test.ts` that `includePatterns: ["**/*.md"]` stores `sub/deep.md` and a zip member, and a refresh keeps them
+
 ## 6. Integration checks
 
 - [x] 6.1 Run `npm run lint`, delete `.tsbuildinfo` and run `npm run typecheck`, then `npm run build` and `npm test`; all pass
