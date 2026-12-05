@@ -556,6 +556,37 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     return new URL(`/${owner}/${repo}`, options.url);
   }
 
+  /**
+   * Judges repository files by their path in the repository, as discovery
+   * does, rather than by their blob URL: a pattern such as `docs/internal/**`
+   * names `docs/internal/guide.md`, not
+   * `https://github.com/owner/repo/blob/main/docs/internal/guide.md`. Other
+   * URLs, such as wiki pages, are judged by the base patterns.
+   *
+   * @param url The URL to judge.
+   * @param options Scraper options for this crawl.
+   * @param context Internal allowlist roots the item carries.
+   * @returns True when the crawl must not admit the URL.
+   */
+  protected override async isExcluded(
+    url: string,
+    options: ScraperOptions,
+    context: { internalAllowedFileRoots?: string[] } = {},
+  ): Promise<boolean> {
+    let filePath: string | undefined;
+    try {
+      const info = this.parseGitHubUrl(url);
+      filePath =
+        info.isBlob && info.filePath ? decodeURIComponent(info.filePath) : undefined;
+    } catch {
+      filePath = undefined;
+    }
+    if (filePath === undefined) {
+      return super.isExcluded(url, options, context);
+    }
+    return !shouldIncludeUrl(filePath, options.includePatterns, options.excludePatterns);
+  }
+
   async processItem(
     item: QueueItem,
     options: ScraperOptions,

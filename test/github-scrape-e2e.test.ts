@@ -168,4 +168,36 @@ describe("GitHub scraping E2E", () => {
     expect(web.requestsTo("/owner/repo").at(-1)?.ifNoneMatch).toBe('"repo"');
     expect(await listedUrls()).toEqual([guide, `${REPO_URL}/blob/main/docs/new.md`]);
   });
+
+  it("deletes a stored file that a new exclude pattern matches by its repository path", async () => {
+    const guide = `${REPO_URL}/blob/main/docs/guide.md`;
+    const secret = `${REPO_URL}/blob/main/docs/internal/secret.md`;
+    serveRepo(["docs/guide.md", "docs/internal/secret.md"]);
+    serveNoWiki();
+    await h.scrape({ url: REPO_URL });
+    expect(await listedUrls()).toEqual([guide, secret]);
+    const secretRequests = raw.requestsTo("/owner/repo/main/docs/internal/secret.md").length;
+
+    // The version's options change after it was indexed.
+    const { versionId } = await h.docService.requireVersion({
+      library: LIBRARY,
+      version: VERSION,
+    });
+    const stored = await h.docService.getScraperOptions(versionId);
+    await h.docService.storeScraperOptions(versionId, {
+      ...stored?.options,
+      url: REPO_URL,
+      library: LIBRARY,
+      version: VERSION,
+      excludePatterns: ["docs/internal/**"],
+    });
+    const job = await h.refresh();
+
+    expect(job.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(h.outcomeOf(secret)).toBe(PageOutcome.Excluded);
+    expect(raw.requestsTo("/owner/repo/main/docs/internal/secret.md")).toHaveLength(
+      secretRequests,
+    );
+    expect(await listedUrls()).toEqual([guide]);
+  });
 });

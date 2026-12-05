@@ -112,7 +112,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         const contents = (await fs.readdir(filePath)).sort(compareCodePoints);
         // Hidden entries and symlinks are left out when the crawl admits links,
         // by `isExcluded`, so a refresh applies the same rule to stored pages.
-        const links = contents.map((name) => {
+        const links = contents.flatMap((name) => {
           const entryPath = path.join(filePath, name);
           // Construct valid file URL using URL class to ensure proper encoding and structure
           const url = new URL(`file://${entryPath.replace(/\\/g, "/")}`);
@@ -121,7 +121,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
             url.pathname = `/${url.hostname}${url.pathname}`;
             url.hostname = "";
           }
-          return url.href;
+          return this.isListedLinkInScope(url.href, options) ? [url.href] : [];
         });
 
         logger.debug(`Found ${links.length} entries in ${filePath}`);
@@ -154,7 +154,9 @@ export class LocalFileStrategy extends BaseScraperStrategy {
                 virtualUrl.hostname = "";
               }
 
-              links.push(virtualUrl.href);
+              if (this.isListedLinkInScope(virtualUrl.href, options)) {
+                links.push(virtualUrl.href);
+              }
             }
             logger.debug(`Found ${links.length} entries in archive ${filePath}`);
             return {
@@ -252,6 +254,23 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       }
     }
     return { archive: null, inner: null, adapter: null };
+  }
+
+  /**
+   * Checks a listed entry against scope and patterns before it is returned.
+   *
+   * The crawl applies the same check to every link, but `WebScraperStrategy`
+   * calls `processItem` directly for an HTTP(S) root archive and queues what
+   * comes back under its own scope. Measured from the web URL, the `file://`
+   * members fall out of scope here, which keeps them out of a web crawl that
+   * cannot read them.
+   */
+  private isListedLinkInScope(url: string, options: ScraperOptions): boolean {
+    const allowed = this.shouldProcessUrl(url, options);
+    if (!allowed) {
+      logger.debug(`Skipping out-of-scope link: ${url}`);
+    }
+    return allowed;
   }
 
   /**

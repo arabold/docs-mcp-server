@@ -294,6 +294,37 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   }
 
   /**
+   * Decides whether a refresh item — a stored page — is no longer admitted.
+   *
+   * A stored page has two URLs when its content came from a representation:
+   * the one it is fetched from (`/guide/index.html.md`) and the identity it is
+   * recorded under (`/guide`). The crawl admitted it by one of them, and which
+   * one is not recorded, so the page is excluded only when the options admit
+   * neither. Likewise, it is never excluded when either names the requested
+   * root.
+   *
+   * @param item The refresh item.
+   * @param options Scraper options for this crawl.
+   * @returns True when the stored page is to be deleted unfetched.
+   */
+  private async isStoredPageExcluded(
+    item: QueueItem,
+    options: ScraperOptions,
+  ): Promise<boolean> {
+    const urls = [item.url, ...(item.identityUrl ? [item.identityUrl] : [])];
+    if (urls.some((url) => this.isRequestedRoot({ ...item, url }, options))) {
+      return false;
+    }
+    const context = { internalAllowedFileRoots: item.internalAllowedFileRoots };
+    for (const url of urls) {
+      if (!(await this.isExcluded(url, options, context))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Process a single item from the queue.
    *
    * @returns Processed content, links, and metadata
@@ -509,13 +540,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       // A stored page reaches the queue without passing any filter, so it is
       // judged here, against the options of this run, before anything is
       // fetched. One the run would not admit is deleted from the index.
-      if (
-        item.pageId !== undefined &&
-        !this.isRequestedRoot(item, options) &&
-        (await this.isExcluded(item.url, options, {
-          internalAllowedFileRoots: item.internalAllowedFileRoots,
-        }))
-      ) {
+      if (item.pageId !== undefined && (await this.isStoredPageExcluded(item, options))) {
         throwIfCrawlAborted();
         logger.debug(`Page excluded by the scrape options: ${item.url}`);
         await report(PageOutcome.Excluded, { deleted: true });

@@ -55,9 +55,10 @@ Only a `404` or an exclusion removes a page. Other errors leave stored content a
 Stored pages enter the queue without passing the filters a crawl applies to the links it discovers. Before a stored page is fetched, the crawl asks the strategy's admission hook, `isExcluded`, whether the options of this run still admit it. The same hook filters discovered links when they are queued, so a page is admitted by one rule whether a scrape finds it or a refresh replays it:
 
 - The base strategy applies the include and exclude patterns, including the default exclusions. Scope is left out: it is measured from the root after its redirects, which a refresh only knows once the root has been fetched.
+- `GitHubScraperStrategy` matches the patterns against a repository file's path in the repository, as discovery does, rather than against its blob URL.
 - `LocalFileStrategy` also excludes paths below the crawl root that have a hidden segment unless `scraper.security.fileAccess.includeHidden` is on, and paths that pass through a symlink below the crawl root unless `scraper.security.fileAccess.followSymlinks` is on.
 
-The URL the scrape started from is never excluded. A refresh reuses the stored options, so a stored page becomes excluded when those options change, when the default exclusions change, or when a file-access setting is turned off.
+A page whose content came from another URL, such as a Markdown variant, is excluded only when the options admit neither that URL nor the page's own, because the crawl may have admitted it by either. The URL the scrape started from is never excluded. A refresh reuses the stored options, so a stored page becomes excluded when those options change, when the default exclusions change, or when a file-access setting is turned off.
 
 ## Discovering Pages
 
