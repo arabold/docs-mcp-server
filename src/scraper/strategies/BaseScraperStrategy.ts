@@ -130,6 +130,12 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   protected effectiveTotal = 0;
   protected canonicalBaseUrl?: URL; // Final URL after initial redirect (depth 0)
   /**
+   * The start URL after a depth-0 redirect, path included, when a strategy
+   * follows one. Patterns are measured from its directory; the scope keeps
+   * the requested path in {@link canonicalBaseUrl}.
+   */
+  protected redirectedStartUrl?: URL;
+  /**
    * The start page as this crawl resolved it: normalized URLs the requested
    * root was stored under, and a promise that settles once the root has been
    * processed. A start URL that redirects is stored under its target, which
@@ -317,7 +323,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       excludePatterns: options.excludePatterns,
       rootDirectory: archiveRoot
         ? pathToFileURL(`${archiveRoot}/`).pathname
-        : patternRootDirectory(this.getScopeBaseUrl(options)),
+        : patternRootDirectory(this.redirectedStartUrl ?? this.getScopeBaseUrl(options)),
     });
   }
 
@@ -342,6 +348,12 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     if (!rejection) {
       return true;
     }
+    this.recordRejection(rejection, `Skipping link`, url);
+    return false;
+  }
+
+  /** Logs a rejection at debug level and counts it for the scrape summary. */
+  private recordRejection(rejection: LinkRejection, action: string, url: string): void {
     const reason = describeLinkRejection(rejection);
     const tally = this.linkRejections.get(reason);
     if (tally) {
@@ -349,8 +361,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     } else {
       this.linkRejections.set(reason, { rejection, count: 1 });
     }
-    logger.debug(`Skipping link ${reason}: ${url}`);
-    return false;
+    logger.debug(`${action} ${reason}: ${url}`);
   }
 
   /**
@@ -387,10 +398,15 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       }
     }
     const context = { internalAllowedFileRoots: item.internalAllowedFileRoots };
+    let rejection: LinkRejection | null = null;
     for (const url of urls) {
-      if (!(await this.getExclusion(url, options, context))) {
+      rejection = await this.getExclusion(url, options, context);
+      if (!rejection) {
         return false;
       }
+    }
+    if (rejection) {
+      this.recordRejection(rejection, "Removing stored page", item.url);
     }
     return true;
   }
@@ -941,6 +957,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
 
     // Set up base URL and queue
     this.canonicalBaseUrl = new URL(options.url);
+    this.redirectedStartUrl = undefined;
     let baseUrl = this.canonicalBaseUrl;
 
     // Initialize queue: Start with root URL or use items from initialQueue (refresh mode)

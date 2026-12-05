@@ -461,6 +461,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       );
       this.siblingwiseRedirectWarned = true;
     }
+    this.redirectedStartUrl = new URL(effectiveSource);
     final.pathname = userPath;
     this.canonicalBaseUrl = final;
   }

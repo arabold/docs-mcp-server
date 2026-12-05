@@ -719,6 +719,20 @@ describe("BaseScraperStrategy", () => {
       );
       debug.mockRestore();
     });
+
+    it("counts a stored page a refresh removes by the pattern that excludes it", async () => {
+      const docs = "https://example.com/docs/";
+      const run = startCrawl(() => page(), {
+        url: docs,
+        initialQueue: [stored(`${docs}test/old`, 7)],
+      });
+
+      const summary = await run.done;
+
+      expect(summary.rejections).toEqual([
+        { rejection: { check: "exclude", pattern: "**/test/**" }, count: 1 },
+      ]);
+    });
   });
 
   describe("progress reporting", () => {

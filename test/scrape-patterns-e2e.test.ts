@@ -98,6 +98,19 @@ describe("Scrape patterns E2E", () => {
       );
     });
 
+    it("measures exclusions from where the start URL redirects", async () => {
+      site
+        .redirect("/docs/", "/docs/test/")
+        .page("/docs/test/", page("Test docs", ["/docs/test/page"]))
+        .page("/docs/test/page", page("Page"));
+
+      await h.scrape({ url: site.url("/docs/") });
+
+      expect(await h.storedUrls()).toEqual(
+        [site.url("/docs/test"), site.url("/docs/test/page")].sort(),
+      );
+    });
+
     it("judges links outside the root by their whole path", async () => {
       site
         .page("/docs/", page("Docs", ["/docs/guide", "/archive/2019"]))
