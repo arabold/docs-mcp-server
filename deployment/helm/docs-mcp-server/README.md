@@ -21,6 +21,14 @@ The default release creates persistent claims for `/data` and `/config` and expo
 helm test docs-mcp --namespace docs-mcp
 ```
 
+## Names
+
+Resources take the release name, so release `docs-mcp` creates the Deployment
+`docs-mcp` and the claims `docs-mcp-data` and `docs-mcp-config`. A release name
+that neither contains nor begins the chart name gets the chart name appended,
+so release `prod` gives `prod-docs-mcp-server`. `nameOverride` or
+`fullnameOverride` replaces the name exactly, without the release name.
+
 ## Storage
 
 Use existing claims when storage is provisioned separately:

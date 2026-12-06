@@ -1,9 +1,18 @@
 {{- define "docs-mcp-server.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
+{{- /*
+Resource name. fullnameOverride, then nameOverride, is used exactly as given.
+Without either, the release name is used alone when it contains the chart name
+or begins it (release `docs-mcp` gives `docs-mcp`), and otherwise the two are
+joined (release `prod` gives `prod-docs-mcp-server`).
+*/ -}}
 {{- define "docs-mcp-server.fullname" -}}
 {{- if .Values.fullnameOverride }}{{ .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
-{{- else }}{{- $name := default .Chart.Name .Values.nameOverride }}{{- if contains $name .Release.Name }}{{ .Release.Name | trunc 63 | trimSuffix "-" }}{{- else }}{{ printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}{{- end }}{{- end }}
+{{- else if .Values.nameOverride }}{{ .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+{{- else if or (contains .Chart.Name .Release.Name) (hasPrefix .Release.Name .Chart.Name) }}{{ .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- else }}{{ printf "%s-%s" .Release.Name .Chart.Name | trunc 63 | trimSuffix "-" }}
+{{- end }}
 {{- end }}
 {{- define "docs-mcp-server.chart" -}}
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}

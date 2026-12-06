@@ -143,6 +143,12 @@ jobs:
             exit 1
           fi
           helm template subchart "$chart" --set-json 'global={}' >/dev/null
+          grep -q 'name: docs-mcp$' <<<"$(helm template docs-mcp "$chart")"
+          grep -q 'name: prod-docs-mcp-server$' <<<"$(helm template prod "$chart")"
+          named="$(helm template prod "$chart" --set nameOverride=mydocs)"
+          grep -q 'name: mydocs$' <<<"$named"
+          ! grep -q 'prod-mydocs' <<<"$named"
+          grep -q 'name: exact$' <<<"$(helm template prod "$chart" --set fullnameOverride=exact)"
           for invalid in replicaCount=2 route.tls.termination=passthrough route.tls.termination=reencrypt; do
             if helm template invalid "$chart" --set "$invalid" >/dev/null 2>&1; then
               echo "Expected chart validation to reject $invalid"
@@ -189,11 +195,11 @@ jobs:
             --set image.tag=e2e-test \
             --set image.pullPolicy=Never \
             --wait --timeout 5m
-          kubectl rollout status deployment/docs-mcp-docs-mcp-server \
+          kubectl rollout status deployment/docs-mcp \
             --namespace docs-mcp --timeout=2m
           helm test docs-mcp --namespace docs-mcp --timeout 2m
 
-          kubectl exec deployment/docs-mcp-docs-mcp-server --namespace docs-mcp -- \
+          kubectl exec deployment/docs-mcp --namespace docs-mcp -- \
             sh -ec 'test "$(id -u)" = 1000; test "$(id -g)" = 1000; for dir in "$HOME" /data /config /tmp; do touch "$dir/.permission-check"; rm "$dir/.permission-check"; done; for dir in /app/dist /app/node_modules /app/public /app/db; do test ! -w "$dir"; done'
 
           # Exercise the same image the way OpenShift runs it: a random uid in
@@ -211,7 +217,7 @@ jobs:
             --wait --timeout 5m
           helm test docs-mcp --namespace docs-mcp --timeout 2m
 
-          kubectl exec deployment/docs-mcp-docs-mcp-server --namespace docs-mcp -- \
+          kubectl exec deployment/docs-mcp --namespace docs-mcp -- \
             sh -ec 'test "$(id -u)" = 1000710000; test "$(id -g)" = 0; for dir in "$HOME" /data /config /tmp; do touch "$dir/.arbitrary-uid-check"; rm "$dir/.arbitrary-uid-check"; done; for dir in /app/dist /app/node_modules /app/public /app/db; do test ! -w "$dir"; done'
 
       - name: Collect Helm failure diagnostics
