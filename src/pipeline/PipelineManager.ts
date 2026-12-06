@@ -131,8 +131,21 @@ export class PipelineManager implements IPipeline {
   }
 
   private normalizeScraperOptions(options: ScraperOptions): ScraperOptions {
+    // `internalAllowedFileRoots` opts paths out of the configured file-access
+    // policy (see ScraperOptions). It is set by the scraper itself when it
+    // processes its own downloaded archive (WebScraperStrategy) and must never
+    // come from a caller: on the unauthenticated API it would let any client
+    // defeat `scraper.security.fileAccess` and index local files. Every enqueue
+    // (API, MCP tools, CLI, web UI) and every replay of stored options goes
+    // through here, so this is where caller-supplied values are dropped.
+    if (options.internalAllowedFileRoots !== undefined) {
+      logger.warn(
+        `⚠️  Dropping caller-supplied 'internalAllowedFileRoots' for ${options.url}: the file-access bypass is reserved for the scraper's internal use.`,
+      );
+    }
+    const { internalAllowedFileRoots: _bypassRoots, ...callerOptions } = options;
     const normalizedOptions: ScraperOptions = {
-      ...options,
+      ...callerOptions,
       scrapeMode: options.scrapeMode ?? ScrapeMode.Auto,
       preserveHashes: options.preserveHashes ?? this.appConfig.scraper.preserveHashes,
     };
