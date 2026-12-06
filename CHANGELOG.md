@@ -1,3 +1,24 @@
+# [3.6.0](https://github.com/arabold/docs-mcp-server/compare/v3.5.0...v3.6.0) (2026-12-06)
+
+### Features
+
+- Local directory scrapes now support opt-in `.gitignore` filtering, with a Respect `.gitignore` control in the web interface for file sources. Gitignore rules now ignore `.git`, handle symlinks and unreadable entries consistently, and leave existing stored options unchanged unless edited ([#467](https://github.com/arabold/docs-mcp-server/issues/467)).
+- New local scrapes enable `.gitignore` filtering by default in the CLI, MCP tools, and web interface, while previously indexed libraries keep it off when refreshing ([#655](https://github.com/arabold/docs-mcp-server/issues/655), [#438](https://github.com/arabold/docs-mcp-server/issues/438)).
+- Refreshing a scrape now removes previously stored pages that no longer match the scrape options, with the same include, exclude, local file, GitHub path, and archive rules applied when discovering and refreshing pages ([#645](https://github.com/arabold/docs-mcp-server/issues/645)).
+
+### Bug fixes
+
+- Custom request headers are no longer included in job status responses or events, and the web Retry flow now requires editing the source if stored headers may belong to a different scrape ([#646](https://github.com/arabold/docs-mcp-server/issues/646), [#638](https://github.com/arabold/docs-mcp-server/issues/638)).
+- Exclude patterns now match below the scrape root rather than parent folders, GitHub includes work for repository files, and empty jobs report why searchable content was excluded in job and CLI output ([#649](https://github.com/arabold/docs-mcp-server/issues/649), [#624](https://github.com/arabold/docs-mcp-server/issues/624)).
+- Renaming a library no longer breaks later writes by allowing post-claim updates to address the claimed version by its ID instead of the library name ([#636](https://github.com/arabold/docs-mcp-server/issues/636)).
+- Long whitespace and link lines in `llms.txt` files now parse without blocking the event loop ([#640](https://github.com/arabold/docs-mcp-server/issues/640)).
+
+### Internal changes
+
+- The scraper now keeps file-access bypasses on internal queue items instead of scraper options, preventing API callers from supplying or replaying restricted paths ([#652](https://github.com/arabold/docs-mcp-server/issues/652), [#651](https://github.com/arabold/docs-mcp-server/issues/651), [#653](https://github.com/arabold/docs-mcp-server/issues/653)).
+- CLI and public job progress handling, dependency source-map loading, Node compatibility declarations, and live test maintenance are updated for cleaner performance and tooling behavior ([#637](https://github.com/arabold/docs-mcp-server/issues/637), [#628](https://github.com/arabold/docs-mcp-server/issues/628), [#634](https://github.com/arabold/docs-mcp-server/issues/634), [#643](https://github.com/arabold/docs-mcp-server/issues/643), [#644](https://github.com/arabold/docs-mcp-server/issues/644)).
+- OpenSpec tooling and specifications are synchronized to version 2.3.0 and corrected without changing their public contracts ([#647](https://github.com/arabold/docs-mcp-server/issues/647), [#648](https://github.com/arabold/docs-mcp-server/issues/648)).
+
 ## [3.4.1](https://github.com/arabold/docs-mcp-server/compare/v3.4.0...v3.4.1) (2026-10-25)
 
 ### Bug fixes
