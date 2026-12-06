@@ -21,6 +21,12 @@
     "fullnameOverride": { "type": "string" },
     "command": { "type": "array", "items": { "type": "string" } },
     "args": { "type": "array", "items": { "type": "string" } },
+    "global": { "type": "object" },
+    "openshift": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" } }
+    },
     "serviceAccount": { "$ref": "#/definitions/serviceAccount" },
     "podAnnotations": { "type": "object" },
     "podLabels": { "type": "object" },

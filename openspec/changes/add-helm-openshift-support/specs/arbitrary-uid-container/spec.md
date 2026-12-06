@@ -15,22 +15,22 @@ The production container SHALL start and provide its supported application behav
 
 #### Scenario: Default Docker user
 - **WHEN** no runtime user override is supplied
-- **THEN** the image starts with a non-root default identity
+- **THEN** the image starts as the `node` user (uid 1000)
 
 ### Requirement: Writable runtime paths
-The container SHALL keep application code non-writable while allowing an arbitrary runtime identity to write image-owned data, configuration, and temporary runtime paths without membership in a predefined group.
+The container SHALL keep application code non-writable while letting the default `node` user (uid 1000) and any uid in group 0 write the data and configuration folders.
+
+#### Scenario: OpenShift-assigned user
+- **WHEN** the container runs with an arbitrary non-zero uid and group 0
+- **THEN** it can write `/data` and `/config` through their group-0 permissions
+
+#### Scenario: Existing uid 1000 bind mounts
+- **WHEN** a host folder prepared with `chown 1000:1000` is mounted at `/data`
+- **THEN** the default user keeps write access to it
 
 #### Scenario: Compatible mounted volumes
-- **WHEN** writable volumes grant the runtime identity access to the data and configuration mount roots
+- **WHEN** writable volumes grant the runtime identity access to the data and configuration mount roots, for example through `fsGroup`
 - **THEN** the application persists its database and configuration on those volumes
-
-#### Scenario: Runtime identity changes
-- **WHEN** a replacement container receives a different non-root UID and GID while reusing readable runtime data
-- **THEN** the entrypoint makes runtime files writable by the new identity before the application opens them
-
-#### Scenario: Incompatible bind mount permissions
-- **WHEN** a mounted data or configuration path denies access to the runtime identity and its groups
-- **THEN** the application fails clearly instead of silently persisting outside the configured mount
 
 ### Requirement: Rootless feature compatibility
 Container features that are supported by the production image SHALL not require root privileges at runtime.

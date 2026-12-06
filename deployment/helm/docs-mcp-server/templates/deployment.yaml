@@ -46,10 +46,10 @@ spec:
           args:
             {{- toYaml .Values.args | nindent 12 }}
           env:
+            # The root filesystem is read-only, and an OpenShift uid has no
+            # passwd entry, so HOME points at a writable emptyDir.
             - name: HOME
-              value: /app/.runtime
-            - name: XDG_CACHE_HOME
-              value: /app/.runtime/cache
+              value: /home/node
             - name: DOCS_MCP_STORE_PATH
               value: /data
             - name: XDG_CONFIG_HOME
@@ -81,14 +81,14 @@ spec:
             - { name: config, mountPath: /config }
             {{- end }}
             - { name: tmp, mountPath: /tmp }
-            - { name: runtime, mountPath: /app/.runtime }
+            - { name: home, mountPath: /home/node }
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:
         {{- if not (include "docs-mcp-server.hasDataVolumeMount" .) }}
         - name: data
-          {{- if .Values.dataPersistence.enabled }}
+          {{- if dig "enabled" true (.Values.dataPersistence | default dict) }}
           persistentVolumeClaim:
             claimName: {{ include "docs-mcp-server.dataClaimName" . }}
           {{- else }}
@@ -97,7 +97,7 @@ spec:
         {{- end }}
         {{- if not (include "docs-mcp-server.hasConfigVolumeMount" .) }}
         - name: config
-          {{- if .Values.configPersistence.enabled }}
+          {{- if dig "enabled" true (.Values.configPersistence | default dict) }}
           persistentVolumeClaim:
             claimName: {{ include "docs-mcp-server.configClaimName" . }}
           {{- else }}
@@ -106,7 +106,7 @@ spec:
         {{- end }}
         - name: tmp
           {{- toYaml .Values.tmpVolume | nindent 10 }}
-        - name: runtime
+        - name: home
           emptyDir: {}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

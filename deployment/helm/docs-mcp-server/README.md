@@ -4,18 +4,11 @@ This chart deploys one unified Docs MCP Server container. It does not deploy the
 
 ## Install
 
-Build and publish the image from this branch before installing. The chart uses
-`ghcr.io/brtydse100/docs-mcp-server-nonroot:3.2.0`; the upstream image does not contain
-these branch changes. Authenticate to your registry, then run from the repository root:
-
-```bash
-docker build -t ghcr.io/brtydse100/docs-mcp-server-nonroot:3.2.0 .
-docker push ghcr.io/brtydse100/docs-mcp-server-nonroot:3.2.0
-```
-
-Set `image.repository` and `image.tag` for another registry or tag, or set
+The chart deploys the published `ghcr.io/arabold/docs-mcp-server` image, tagged
+with the chart's `appVersion`. Set `image.tag` for another version, or
 `image.digest` to pin an immutable build. Private registries require
 `imagePullSecrets`; both the Deployment and the Helm test Pod use these secrets.
+Run from the repository root:
 
 ```bash
 helm upgrade --install docs-mcp ./deployment/helm/docs-mcp-server \
@@ -39,7 +32,7 @@ configPersistence:
   existingClaim: docs-mcp-config
 ```
 
-Set either persistence block's `enabled` value to `false` to use an ephemeral `emptyDir`. Mounted volumes replace the permissions built into the image. The chart does not set `runAsUser`, `runAsGroup`, or `fsGroup`: Kubernetes uses the image's `10001:10001` identity, while admission controllers may assign another identity. Set `podSecurityContext.fsGroup` only when the storage driver or cluster policy requires it. Storage drivers that do not support ownership management need pre-provisioned permissions.
+Set either persistence block's `enabled` value to `false` to use an ephemeral `emptyDir`. Mounted volumes replace the permissions built into the image. On Kubernetes the pod runs as the image's `node` user (uid 1000, gid 1000) with `fsGroup: 1000`, so storage drivers that support ownership management make fresh volumes writable for it. Storage drivers that do not need pre-provisioned permissions. On OpenShift, see [OpenShift](#openshift).
 
 ### NFS persistent volumes
 
@@ -119,92 +112,30 @@ Upgrades briefly interrupt service.
 
 ## OpenShift
 
-The same chart values run on Kubernetes and OpenShift. The chart leaves
-`runAsUser`, `runAsGroup`, and `fsGroup` unset, allowing an OpenShift SCC to assign
-values from the namespace's permitted ranges. Explicit `podSecurityContext`
-fields are honored, so omit fixed IDs unless the cluster policy permits them.
+Install with `openshift.enabled: true`:
 
-The image uses a dedicated `USER 10001:10001` runtime account, following Litegate's
-OpenShift-compatible ownership approach. Only the runtime paths are writable by
-arbitrary non-root UID/GID combinations. The entrypoint's `umask 0000` keeps
-runtime data writable if the platform changes both IDs. Application code remains
-root-owned and read-only. The
-working directory is `/app` and the home directory is `/app/.runtime`.
+```bash
+helm upgrade --install docs-mcp ./deployment/helm/docs-mcp-server   --namespace docs-mcp --create-namespace --set openshift.enabled=true
+```
 
-| Path | Purpose |
-| --- | --- |
-| `/app/.runtime` | Home-relative runtime state |
-| `/app/.runtime/cache` | XDG and dependency caches |
-| `/app/.runtime/cache/npm` | npm cache |
-| `/data` | SQLite database and application data |
-| `/config` | Application and Chromium configuration |
-| `/nonexistent` | Compatibility fallback for libraries without a writable home |
-| `/tmp` | Temporary files and browser profiles |
+The pod then leaves `runAsUser`, `runAsGroup`, and `fsGroup` unset, so the
+`restricted-v2` SCC assigns a uid from the namespace's range. That uid always
+runs in group 0. The image's `/data` and `/config` belong to group 0 with the
+owner's permissions. The SCC also assigns an `fsGroup` from the namespace's
+range, which makes volumes that support ownership management writable. NFS is
+the exception; see [NFS persistent volumes](#nfs-persistent-volumes).
 
 The chart uses `readOnlyRootFilesystem: true`, requires a non-root process,
 drops all capabilities, and disables privilege escalation. It mounts writable
-volumes at `/data`, `/config`, `/tmp`, and `/app/.runtime`, keeping application
-code immutable while allowing runtime caches under restricted SCCs.
+volumes at `/data`, `/config`, `/tmp`, and `/home/node`, and sets `HOME` to
+`/home/node` because an assigned uid has no home directory of its own.
 
-OpenShift may replace UID 10001 with a namespace-assigned UID. To require exactly
-10001 on OpenShift, your SCC must permit that UID before setting
-`podSecurityContext.runAsUser: 10001`.
-
-### Validate an OpenShift-style identity with Podman
-
-The image was validated with UID and GID `1000640000`, with no membership in
-UID 0, GID 0, or group 0. Rootless Podman normally cannot map IDs outside the
-host user's subordinate-ID range, so the following Windows commands use the
-Podman machine's rootful engine for the test harness. The application process
-inside the container still runs exclusively as `1000640000:1000640000`.
-
-Authenticate the rootful Podman store and pull the published image:
-
-```powershell
-gh auth token | podman machine ssh "sudo podman login ghcr.io --username brtydse100 --password-stdin"
-podman machine ssh "sudo podman pull ghcr.io/brtydse100/docs-mcp-server-nonroot:3.2.0"
-```
-
-Create a Podman pod and start the same explicit HTTP mode used by this chart:
-
-```powershell
-podman machine ssh "sudo podman pod create --name docs-mcp-highuid -p 16281:6280"
-podman machine ssh "sudo podman run -d --name docs-mcp-highuid --pod docs-mcp-highuid --user 1000640000:1000640000 ghcr.io/brtydse100/docs-mcp-server-nonroot:3.2.0 --protocol http --host 0.0.0.0 --port 6280"
-```
-
-Verify the exact identity, writable runtime paths, immutable application code,
-and HTTP response:
-
-```powershell
-podman machine ssh "sudo podman exec docs-mcp-highuid id"
-podman machine ssh "sudo podman exec docs-mcp-highuid sh -c 'touch /data/highuid-test /config/highuid-test /app/.runtime/highuid-test && test ! -w /app/dist && echo permissions-ok'"
-podman machine ssh "curl -sS -o /dev/null -w 'http=%{http_code}\n' http://127.0.0.1:16281/"
-```
-
-Expected output includes:
-
-```text
-uid=1000640000 gid=1000640000 groups=1000640000
-permissions-ok
-http=200
-```
-
-The automated Podman suite also verifies the persisted SQLite failure mode: it
-creates `/data/documents.db` as one arbitrary UID/GID, reuses the same named
-volume as a different arbitrary UID/GID, and confirms that the second identity
-can reopen and modify the database:
-
-```powershell
-$env:CONTAINER_ENGINE = "podman"
-$env:DOCKER_IMAGE_TAG = "ghcr.io/brtydse100/docs-mcp-server-nonroot:3.2.0"
-npm run test:docker
-```
-
-Remove the disposable pod after testing:
-
-```powershell
-podman machine ssh "sudo podman pod rm -f docs-mcp-highuid"
-```
+| Path | Purpose |
+| --- | --- |
+| `/data` | SQLite database and application data |
+| `/config` | Application and Chromium configuration |
+| `/home/node` | Home-relative caches |
+| `/tmp` | Temporary files and browser profiles |
 
 Enable an OpenShift Route with:
 

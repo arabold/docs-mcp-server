@@ -80,27 +80,23 @@ docker run --rm -i \
 
 **Local folders:** A container reads only the folders you mount into it, and the image has no `Documents` folder for the default allowed root. Mount the folder and set `DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS` to its path inside the container. [Basic Usage](../guides/basic-usage.md#docker) shows the command.
 
-**Non-root runtime (this branch's image):** The container uses a dedicated runtime account at uid 10001 with primary gid 10001 by default. Its narrowly scoped runtime paths are writable by arbitrary non-root UID/GID combinations, while application code under `/app` remains read-only. The dedicated home/cache path is `/app/.runtime`; data, configuration, and temporary files use `/data`, `/config`, and `/tmp`. Empty named volumes inherit image permissions, while bind mounts replace them. Prepare bind-mounted directories for the runtime identity or a group granted to the container. On OpenShift, the storage driver and SCC-assigned groups must make mounted volumes writable. Existing volumes retain their old ownership and may need a one-time permissions adjustment.
+**Non-root runtime:** The container runs as the unprivileged `node` user (uid 1000). Named volumes, such as `docs-mcp-data` and `docs-mcp-config` above, take this ownership automatically. If you bind-mount a host directory instead (`-v ./data:/data`), make it writable by uid 1000: run `chown 1000:1000 ./data` once, or start the container with `--user "$(id -u):$(id -g)"` to match your host user. `/data` and `/config` also belong to group 0 with the owner's permissions, so OpenShift, which runs the image with a random uid in group 0, can write them.
 
 ### Option 3: Kubernetes or OpenShift with Helm
 
-The starter chart deploys one unified Docs MCP Server image with persistent
-volumes for `/data` and `/config`:
-
-Build and publish this branch's image first, following the
-[chart README](../../deployment/helm/docs-mcp-server/README.md#install).
-The chart defaults to `ghcr.io/brtydse100/docs-mcp-server-nonroot:3.2.0`.
+The chart deploys the unified Docs MCP Server image with persistent volumes for
+`/data` and `/config`:
 
 ```bash
-helm upgrade --install docs-mcp ./deployment/helm/docs-mcp-server \
-  --namespace docs-mcp --create-namespace
+helm upgrade --install docs-mcp ./deployment/helm/docs-mcp-server   --namespace docs-mcp --create-namespace
 ```
 
-The chart does not set `runAsUser`, `runAsGroup`, or `fsGroup`. Kubernetes uses
-the image's default `10001:10001` identity, while an OpenShift Security Context
-Constraint can assign the namespace's permitted UID and groups without a separate
-chart mode. The root filesystem is read-only; the chart mounts writable storage
-at `/data`, `/config`, `/tmp`, and `/app/.runtime`.
+On Kubernetes the pod runs as the image's `node` user (uid 1000) with
+`fsGroup: 1000`. On OpenShift, add `--set openshift.enabled=true`: the chart
+then leaves `runAsUser`, `runAsGroup`, and `fsGroup` to the SCC, which runs the
+pod with a uid from the namespace's range in group 0. The root filesystem is
+read-only; the chart mounts writable storage at `/data`, `/config`, `/tmp`, and
+`/home/node`.
 
 For an existing NFS PV, the server-side ownership remains authoritative. If
 the export is group-writable, supply its numeric GID without pinning the

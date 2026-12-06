@@ -37,7 +37,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- default (printf "%s-data" (include "docs-mcp-server.fullname" .)) (get (.Values.dataPersistence | default dict) "existingClaim") }}
 {{- end }}
 {{- define "docs-mcp-server.podSecurityContext" -}}
-{{- toYaml .Values.podSecurityContext -}}
+{{- $context := deepCopy (.Values.podSecurityContext | default dict) -}}
+{{- if dig "enabled" false (.Values.openshift | default dict) -}}
+{{- $context = omit $context "runAsUser" "runAsGroup" "fsGroup" "fsGroupChangePolicy" -}}
+{{- end -}}
+{{- toYaml $context -}}
 {{- end }}
 {{- define "docs-mcp-server.configClaimName" -}}
 {{- default (printf "%s-config" (include "docs-mcp-server.fullname" .)) (get (.Values.configPersistence | default dict) "existingClaim") }}

@@ -30,13 +30,13 @@ The starter chart must mirror the documented single-container Docker invocation,
 
 The chart will create a Deployment and ClusterIP Service for the existing unified HTTP invocation. This keeps the first chart aligned with the requested starter scope and avoids premature values and lifecycle coupling for the distributed topology. A multi-workload chart was rejected because it would reproduce every Compose component and make persistence, readiness, and upgrade behavior substantially broader.
 
-### Preserve a safe default user but support arbitrary UID overrides
+### Keep the `node` user and grant group 0
 
-The image uses a dedicated numeric `USER 10001:10001` for direct container-engine use, inspired by Litegate's dedicated runtime account. Only `/app/.runtime`, `/data`, `/config`, and fallback runtime paths are writable by arbitrary identities. Because SQLite explicitly creates database files with mode 0644, the entrypoint atomically replaces readable but non-writable files under `/data` and `/config` before startup, then uses `umask 0000` for ordinary runtime files. This allows a persisted store to survive platform-assigned UID/GID changes. Code under `/app` remains root-owned and non-writable. The chart mounts an `emptyDir` at `/app/.runtime`, allowing a read-only root filesystem while OpenShift assigns an arbitrary UID and permitted supplemental groups. Removing `USER` was rejected because direct execution would regress to root; pinning an image UID in manifests was rejected because it conflicts with restricted SCC ranges.
+The image keeps `USER node` (uid 1000) so existing Docker installs, including bind mounts prepared with `chown 1000:1000`, keep working. `/data` and `/config` are owned by `node:0` with `chmod g=u`. OpenShift runs the image with a random uid that is always in group 0, so it writes those folders through the group without making them writable by every user. Code under `/app` remains root-owned and non-writable. A dedicated uid 10001 with world-writable folders and an entrypoint that copied non-writable database files on every start was rejected: it broke existing uid 1000 bind mounts, made data world-writable, and made each start of a large store slow.
 
-### Delegate mounted-volume ownership to the runtime
+### Set numeric ids on Kubernetes and leave them to the SCC on OpenShift
 
-The chart always leaves `runAsUser`, `runAsGroup`, and `fsGroup` unset by default; there is no platform-mode switch. Kubernetes uses the image's numeric default identity, while OpenShift can assign UID and group ranges through its security policy. Operators may supply pod and container security-context maps, including an allowed `fsGroup` for storage that supports ownership management or `supplementalGroups` matching a group-writable NFS export. NFS retains server-side numeric ownership, so the chart cannot infer a universal group. A chown init container was rejected because it typically requires root and NFS `root_squash` can prevent it from changing the export anyway.
+On Kubernetes the chart sets `runAsUser: 1000`, `runAsGroup: 1000`, and `fsGroup: 1000`. The numeric ids let the kubelet verify `runAsNonRoot` for the image's named `node` user, and `fsGroup` makes fresh volumes writable. `openshift.enabled: true` omits these fields so the `restricted-v2` SCC assigns its own uid and fsGroup. Operators may add `supplementalGroups` matching a group-writable NFS export; NFS retains server-side numeric ownership, so the chart cannot infer a universal group. A chown init container was rejected because it typically requires root and NFS `root_squash` can prevent it from changing the export anyway.
 
 ### Use TCP probes for the starter chart
 
@@ -106,7 +106,7 @@ helm install/upgrade
     values.schema.json validates public inputs
     templates render
         persistentvolumeclaims.yaml selects created/existing/ephemeral storage
-        deployment.yaml mounts /data, /config, /tmp, and /app/.runtime and starts explicit HTTP mode
+        deployment.yaml mounts /data, /config, /tmp, and /home/node and starts explicit HTTP mode
         service.yaml exposes the named HTTP target port
         ingress.yaml or route.yaml optionally exposes the Service
         extra-resources.yaml evaluates operator objects in release context
@@ -125,7 +125,7 @@ The invariant is that no chart-owned template requires a fixed UID, privileged e
 - [A TCP probe can pass before higher-level initialization is complete] -> Use startup/readiness thresholds and a Helm HTTP test; defer a dedicated health endpoint to a separate application change.
 - [`extraResources` can create unsafe or release-conflicting objects] -> Treat it as an administrator-controlled escape hatch and document that chart validation cannot guarantee arbitrary resource semantics.
 - [Route manifests cannot be installed on vanilla Kubernetes] -> Render the Route only when explicitly enabled and cover disabled defaults in the generic cluster test.
-- [A read-only root filesystem may expose an undocumented cache or Chromium write path] -> Exercise Playwright under the chart security context and mount writable `emptyDir` volumes at `/tmp` and `/app/.runtime`.
+- [A read-only root filesystem may expose an undocumented cache or Chromium write path] -> Exercise Playwright under the chart security context and mount writable `emptyDir` volumes at `/tmp` and `/home/node`.
 
 ## Migration Plan
 

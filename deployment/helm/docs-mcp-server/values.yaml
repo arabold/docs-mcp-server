@@ -1,16 +1,25 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/brtydse100/docs-mcp-server-nonroot
-  pullPolicy: Always
-  tag: "3.2.0"
+  repository: ghcr.io/arabold/docs-mcp-server
+  pullPolicy: IfNotPresent
+  # Defaults to the chart's appVersion.
+  tag: ""
   digest: ""
 
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 command: []
+# The container port, probes, and Service target the named port `http`, which
+# is 6280. Keep `--port 6280` when overriding the arguments.
 args: ["--protocol", "http", "--host", "0.0.0.0", "--port", "6280"]
+
+# Set to true on OpenShift. The pod then leaves runAsUser, runAsGroup, and
+# fsGroup unset so the SCC can assign a uid from the namespace range; the uid
+# always runs in group 0, which owns the image's /data and /config.
+openshift:
+  enabled: false
 
 serviceAccount:
   enabled: true
@@ -21,11 +30,17 @@ serviceAccount:
 podAnnotations: {}
 podLabels: {}
 
-# Identity fields are unset by default. Kubernetes uses the image's numeric
-# non-root user, while platforms such as OpenShift may assign another identity.
-# For an NFS-backed PV, set supplementalGroups to the export directory's GID;
-# NFS normally preserves server-side ownership instead of applying fsGroup.
+# The image runs as the `node` user (uid 1000, gid 1000). The numeric ids let
+# Kubernetes verify runAsNonRoot, and fsGroup makes fresh volumes writable for
+# that user. With openshift.enabled, runAsUser, runAsGroup, fsGroup, and
+# fsGroupChangePolicy are left out. For an NFS-backed PV, set
+# supplementalGroups to the export directory's GID; NFS normally preserves
+# server-side ownership instead of applying fsGroup.
 podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
 
@@ -33,8 +48,8 @@ containerSecurityContext:
   allowPrivilegeEscalation: false
   capabilities:
     drop: ["ALL"]
-  # Writable paths are mounted separately at /data, /config, /tmp, and
-  # /app/.runtime, so shipped application code remains read-only.
+  # Writable paths are mounted separately at /data, /config, /tmp, and the
+  # home directory, so shipped application code remains read-only.
   readOnlyRootFilesystem: true
   runAsNonRoot: true
 
@@ -86,7 +101,9 @@ route:
 resources: {}
 startupProbe:
   tcpSocket: { port: http }
-  failureThreshold: 30
+  # Allows up to 3 minutes for database migrations on the first start after an
+  # upgrade.
+  failureThreshold: 90
   periodSeconds: 2
 readinessProbe:
   tcpSocket: { port: http }

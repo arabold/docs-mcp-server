@@ -2,8 +2,8 @@
 
 ## 1. Arbitrary-UID container
 
-- [x] 1.1 Change image-owned runtime directories to support arbitrary non-root UIDs through group permissions while retaining the default non-root Docker user, and verify image code remains non-writable with Docker inspection commands.
-- [x] 1.2 Extend `test/docker-e2e.test.ts` with arbitrary high-UID coverage for HTTP startup, SQLite/config writes on compatible mounts, Playwright, native document processing, and clear failure on inaccessible mounts; verify `npm run test:docker` passes against the built image.
+- [x] 1.1 Give `/data` and `/config` to group 0 with the owner's permissions while keeping `USER node`, so a random uid in group 0 can write them and existing uid 1000 installs keep working.
+- [x] 1.2 Add a `test/docker-e2e.test.ts` case that runs the image as a random uid in group 0, writes `/data` and `/config`, and finds `/app/dist` read-only.
 
 ## 2. Starter Helm chart
 
