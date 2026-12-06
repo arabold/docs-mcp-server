@@ -53,6 +53,7 @@ import {
   useSystemHealth,
 } from "../api/hooks";
 import { trpc } from "../api/trpc";
+import { isLocalFileUrl } from "../utils/format";
 import { Button } from "./Button";
 import { Checkbox } from "./Checkbox";
 import { Drawer } from "./Drawer";
@@ -254,6 +255,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
   const [preserveHashes, setPreserveHashes] = useState(false);
   const [followRedirects, setFollowRedirects] = useState(true);
   const [ignoreErrors, setIgnoreErrors] = useState(true);
+  const [respectGitignore, setRespectGitignore] = useState(false);
 
   // Reset to blank/basic defaults every time the drawer is (re)opened.
   useEffect(() => {
@@ -271,6 +273,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     setPreserveHashes(false);
     setFollowRedirects(true);
     setIgnoreErrors(true);
+    setRespectGitignore(false);
   }, [open, library, version]);
 
   // Overlay stored scraper options once they resolve, for "edit" mode.
@@ -291,9 +294,13 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     setPreserveHashes(stored.options.preserveHashes ?? false);
     setFollowRedirects(stored.options.followRedirects ?? true);
     setIgnoreErrors(stored.options.ignoreErrors ?? true);
+    setRespectGitignore(stored.options.respectGitignore ?? false);
   }, [open, mode, stored]);
 
   const scopeHint = useMemo(() => scopeHintFor(url, scope), [url, scope]);
+  // Only visibility keys off the scheme; values are submitted for any URL, so
+  // editing never drops a setting the CLI or MCP tool stored.
+  const isLocalFile = isLocalFileUrl(url);
 
   const addHeaderRow = useCallback(() => {
     setHeaders((prev) => [...prev, { id: nextHeaderRowId(), name: "", value: "" }]);
@@ -395,6 +402,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
           includePatterns: parsePatterns(includePatterns),
           excludePatterns: parsePatterns(excludePatterns),
           preserveHashes,
+          respectGitignore,
           headers: rowsToHeaders(headers),
         },
       });
@@ -428,6 +436,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     includePatterns,
     excludePatterns,
     preserveHashes,
+    respectGitignore,
     headers,
     utils,
     toast,
@@ -682,6 +691,21 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
             checked={ignoreErrors}
             onChange={(e) => setIgnoreErrors(e.target.checked)}
           />
+          {isLocalFile ? (
+            <Checkbox
+              label="Respect .gitignore"
+              hint={
+                <>
+                  Skip files and folders matched by{" "}
+                  <span className="mono">.gitignore</span> rules in the indexed folder and
+                  below. Rules from parent folders, global excludes, and{" "}
+                  <span className="mono">.git/info/exclude</span> are not applied.
+                </>
+              }
+              checked={respectGitignore}
+              onChange={(e) => setRespectGitignore(e.target.checked)}
+            />
+          ) : null}
         </div>
       </details>
     </Drawer>

@@ -50,7 +50,8 @@ export type LinkRejection =
   | { check: "include" }
   | { check: "llms-companion" }
   | { check: "hidden" }
-  | { check: "symlink" };
+  | { check: "symlink" }
+  | { check: "gitignore" };
 
 /** What a finished scrape reports beyond its progress events. */
 export interface ScrapeSummary {
@@ -135,6 +136,8 @@ export interface ScraperOptions {
    * Patterns for excluding URLs during scraping. Exclude takes precedence over include.
    */
   excludePatterns?: string[];
+  /** Respect per-directory `.gitignore` rules when crawling local directories. Defaults to false. */
+  respectGitignore?: boolean;
   /**
    * Custom HTTP headers to send with each HTTP request (e.g., for authentication).
    * Keys are header names, values are header values.

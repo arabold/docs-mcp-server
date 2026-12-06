@@ -102,4 +102,12 @@ describe("ScrapeTool", () => {
     expect(replaced?.[2]).not.toHaveProperty("replace");
     expect(replaced?.[2]).not.toHaveProperty("onExisting");
   });
+
+  it("passes respectGitignore to the pipeline", async () => {
+    await scrapeTool.execute({ ...baseOptions, options: { respectGitignore: true } });
+
+    expect(pipeline.enqueueScrapeJob.mock.calls[0]?.[2]).toMatchObject({
+      respectGitignore: true,
+    });
+  });
 });

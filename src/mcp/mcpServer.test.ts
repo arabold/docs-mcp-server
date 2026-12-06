@@ -234,6 +234,7 @@ describe("MCP tools", () => {
       preserveHashes: true,
       includePatterns: "/version-v0.3/",
       excludePatterns: ["/exclude/"],
+      respectGitignore: true,
       replace: true,
     });
     await callTool("scrape_docs", { url: "https://example.com", library: "lib" });
@@ -249,6 +250,7 @@ describe("MCP tools", () => {
         preserveHashes: true,
         includePatterns: ["/version-v0.3/"],
         excludePatterns: ["/exclude/"],
+        respectGitignore: true,
       },
     });
     expect(calls[1]).toMatchObject({ replace: false });

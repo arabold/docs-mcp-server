@@ -175,6 +175,14 @@ function createToolInputSchemas(config: AppConfig) {
         .describe(
           "Patterns for excluding URLs during scraping. Pass one or more patterns as a comma-separated string or as an array. Commas inside { }, [ ] or ( ) are preserved; escape a literal comma with a backslash. Exclude takes precedence over include. Regex patterns must be wrapped in slashes, e.g. /pattern/. Globs starting with **/ match only below the scraped URL. If not set, built-in default patterns exclude changelogs, licenses, and test, build, archive and non-English locale folders; any value, even an empty one, replaces the defaults.",
         ),
+      respectGitignore: z
+        .boolean()
+        .optional()
+        .describe(
+          "For file:// directories, skip files matched by .gitignore rules in the " +
+            "indexed folder and below. Rules in parent folders, global excludes, and " +
+            ".git/info/exclude are not applied.",
+        ),
     }),
     refreshVersion: z.object({
       library: z.string().trim().describe("Library name."),
@@ -376,6 +384,7 @@ function createMcpServerInstance(
         preserveHashes,
         includePatterns,
         excludePatterns,
+        respectGitignore,
       }) => {
         // Track MCP tool usage
         telemetry.track(TelemetryEvent.TOOL_USED, {
@@ -388,6 +397,7 @@ function createMcpServerInstance(
           maxPages,
           maxDepth,
           scope,
+          respectGitignore,
         });
 
         try {
@@ -407,6 +417,7 @@ function createMcpServerInstance(
               preserveHashes,
               includePatterns,
               excludePatterns,
+              respectGitignore,
             },
           });
 

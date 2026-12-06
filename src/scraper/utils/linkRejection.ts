@@ -20,5 +20,7 @@ export function describeLinkRejection(rejection: LinkRejection): string {
       return "hidden";
     case "symlink":
       return "a symbolic link";
+    case "gitignore":
+      return "ignored by .gitignore";
   }
 }
