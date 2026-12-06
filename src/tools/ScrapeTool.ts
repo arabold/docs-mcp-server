@@ -47,7 +47,10 @@ export interface ScrapeToolOptions {
      * Regex patterns must be wrapped in slashes, e.g. /pattern/.
      */
     excludePatterns?: string[];
-    /** Respect per-directory `.gitignore` rules when crawling local directories. */
+    /**
+     * Respect per-directory `.gitignore` rules when crawling local directories.
+     * Defaults to true for a new `file://` scrape.
+     */
     respectGitignore?: boolean;
     /** Preserve URL hash fragments for hash-routed SPA documentation sites. */
     preserveHashes?: boolean;
@@ -141,7 +144,8 @@ export class ScrapeTool {
         scrapeMode: scraperOptions?.scrapeMode ?? ScrapeMode.Auto, // Pass scrapeMode enum
         includePatterns: scraperOptions?.includePatterns,
         excludePatterns: scraperOptions?.excludePatterns,
-        respectGitignore: scraperOptions?.respectGitignore,
+        // On for a new local scrape; it has no effect on other sources.
+        respectGitignore: scraperOptions?.respectGitignore ?? url.startsWith("file://"),
         preserveHashes: scraperOptions?.preserveHashes,
         headers: scraperOptions?.headers, // <-- propagate headers
         clean: scraperOptions?.clean, // <-- propagate clean option

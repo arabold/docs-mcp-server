@@ -181,7 +181,7 @@ function createToolInputSchemas(config: AppConfig) {
         .describe(
           "For file:// directories, skip files matched by .gitignore rules in the " +
             "indexed folder and below. Rules in parent folders, global excludes, and " +
-            ".git/info/exclude are not applied.",
+            ".git/info/exclude are not applied. Defaults to true.",
         ),
     }),
     refreshVersion: z.object({

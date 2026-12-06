@@ -136,7 +136,11 @@ export interface ScraperOptions {
    * Patterns for excluding URLs during scraping. Exclude takes precedence over include.
    */
   excludePatterns?: string[];
-  /** Respect per-directory `.gitignore` rules when crawling local directories. Defaults to false. */
+  /**
+   * Respect per-directory `.gitignore` rules when crawling local directories.
+   * The CLI, MCP tool and web UI turn it on for a new scrape. Unset means off,
+   * so a library stored before the option existed keeps its pages on refresh.
+   */
   respectGitignore?: boolean;
   /**
    * Custom HTTP headers to send with each HTTP request (e.g., for authentication).

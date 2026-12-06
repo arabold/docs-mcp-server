@@ -156,6 +156,17 @@ describe("Local .gitignore filtering E2E", () => {
   });
 
   describe("on refresh", () => {
+    it("keeps ignored files for a library stored without the option", async () => {
+      // Libraries indexed before the option existed have no stored value.
+      await write(".gitignore", "ignored.md\n");
+      await write("ignored.md");
+      await scrape();
+
+      await h.refresh();
+
+      expect(await h.storedUrls()).toEqual([fileUrl("ignored.md")]);
+    });
+
     it("removes a file that has since become ignored", async () => {
       await write("keep.md");
       await write("secret.md");

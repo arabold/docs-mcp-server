@@ -115,9 +115,10 @@ export function createScrapeCommand(cli: Argv) {
           type: "boolean",
           description:
             "For file:// directories, skip files matched by .gitignore rules in the " +
-            "indexed folder and below (parent-folder and global rules are not applied)",
+            "indexed folder and below (parent-folder and global rules are not applied). " +
+            "On by default; pass --no-respect-gitignore to index ignored files",
           alias: "respectGitignore",
-          default: false,
+          default: true,
         })
         .option("header", {
           type: "string",

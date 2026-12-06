@@ -164,22 +164,20 @@ describe("scrape command", () => {
     expect(JSON.stringify(properties)).not.toContain("secret");
   });
 
-  it("passes respectGitignore through to ScrapeTool", async () => {
+  it.each([
+    [[], true],
+    [["--no-respect-gitignore"], false],
+  ])("passes respectGitignore through to ScrapeTool (%j)", async (flags, expected) => {
     const parser = yargs().scriptName("test");
     createScrapeCommand(parser);
 
-    await parser.parse([
-      "scrape",
-      "local-docs",
-      "file:///workspace/docs",
-      "--respect-gitignore",
-    ]);
+    await parser.parse(["scrape", "local-docs", "file:///workspace/docs", ...flags]);
 
     const execute = vi.mocked(ScrapeTool).mock.results[0]?.value.execute;
     expect(execute).toHaveBeenCalledWith(
       expect.objectContaining({
         options: expect.objectContaining({
-          respectGitignore: true,
+          respectGitignore: expected,
         }),
       }),
     );

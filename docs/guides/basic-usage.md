@@ -157,12 +157,18 @@ The list replaces the default, so name the Documents folder too if you still nee
 
 ### Respecting .gitignore
 
-To skip files and directories matched by `.gitignore`, enable **Respect .gitignore**
-in the Web UI or pass `--respect-gitignore` to the CLI:
+A local folder scrape skips files and directories matched by `.gitignore`, the
+same files a GitHub repository leaves out. To index them anyway, clear
+**Respect .gitignore** in the Web UI, pass `--no-respect-gitignore` to the CLI, or
+set `respectGitignore: false` in the MCP `scrape_docs` tool:
 
 ```bash
-npx @arabold/docs-mcp-server@latest scrape mylib file:///Users/me/project --respect-gitignore
+npx @arabold/docs-mcp-server@latest scrape mylib file:///Users/me/project --no-respect-gitignore
 ```
+
+Libraries indexed before version 3.6 keep indexing ignored files on refresh, because
+the option did not exist when they were added. Re-index one from the Web UI to change
+its setting.
 
 Rules are read from `.gitignore` files in the indexed folder and its
 subdirectories, and applied with Git's own precedence: nested files override
