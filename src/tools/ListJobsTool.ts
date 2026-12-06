@@ -52,6 +52,7 @@ export class ListJobsTool {
         startedAt: job.startedAt?.toISOString() ?? null,
         finishedAt: job.finishedAt?.toISOString() ?? null,
         error: job.error?.message ?? null,
+        warning: job.warning ?? null,
         progress:
           job.progressMaxPages && job.progressMaxPages > 0
             ? {

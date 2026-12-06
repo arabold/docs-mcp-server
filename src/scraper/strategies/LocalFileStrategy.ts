@@ -10,13 +10,19 @@ import { FileFetcher } from "../fetcher";
 import { FetchStatus, type RawContent } from "../fetcher/types";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
 import type { ContentPipeline, PipelineResult } from "../pipelines/types";
-import type { QueueItem, ScraperOptions, ScraperProgressEvent } from "../types";
+import type {
+  LinkRejection,
+  QueueItem,
+  ScraperOptions,
+  ScraperProgressEvent,
+  ScrapeSummary,
+} from "../types";
 import {
   findRepositoryRootAbove,
   GitignoreFilter,
   isMissingPathError,
 } from "../utils/gitignore";
-import { shouldIncludeUrl } from "../utils/patternMatcher";
+import { evaluateUrlPatterns } from "../utils/patternMatcher";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 
 /**
@@ -146,10 +152,9 @@ export class LocalFileStrategy extends BaseScraperStrategy {
         // every platform.
         const contents = (await fs.readdir(filePath)).sort(compareCodePoints);
         // Hidden entries and symlinks are left out when the crawl admits links,
-        // by `isExcluded`, so a refresh applies the same rule to stored pages.
+        // by `getExclusion`, so a refresh applies the same rule to stored pages.
         const links = contents.map((name) => {
-          const entryPath = path.join(filePath, name);
-          return toFileUrl(entryPath);
+          return toFileUrl(path.join(filePath, name));
         });
 
         logger.debug(`Found ${links.length} entries in ${filePath}`);
@@ -277,8 +282,9 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   }
 
   /**
-   * Excludes, besides what the patterns exclude, the files the crawl would not
-   * reach: anything inside a folder or archive below the crawl root that an
+   * Judges a folder or archive by the exclude patterns only, since include
+   * patterns name files. Excludes, besides what the patterns exclude, the
+   * files the crawl would not reach: anything inside a folder or archive below the crawl root that an
    * exclude pattern names, anything below the crawl root with a hidden path
    * segment unless `includeHidden` is on, and anything reached through a
    * symlink below the crawl root unless `followSymlinks` is on, and anything
@@ -290,28 +296,43 @@ export class LocalFileStrategy extends BaseScraperStrategy {
    *
    * @param url The `file://` URL to judge.
    * @param options Scraper options for this crawl.
-   * @param context Internal allowlist roots the item carries, for the base.
-   * @returns True when the crawl must not admit the URL.
+   * @param context Internal allowlist roots the item carries.
+   * @returns Why the crawl must not admit the URL, or null when it may.
    */
-  protected override async isExcluded(
+  protected override async getExclusion(
     url: string,
     options: ScraperOptions,
     context: { internalAllowedFileRoots?: string[] },
-  ): Promise<boolean> {
-    if (await super.isExcluded(url, options, context)) {
-      return true;
+  ): Promise<LinkRejection | null> {
+    const root = path.resolve(fileUrlToPathLoose(options.url));
+    let segments: string[] | null;
+    try {
+      segments = relativeSegments(root, path.resolve(fileUrlToPathLoose(url)));
+    } catch {
+      // A malformed percent escape names no path below the root.
+      segments = null;
     }
 
-    let targetPath: string;
-    try {
-      targetPath = path.resolve(fileUrlToPathLoose(url));
-    } catch {
-      return false;
+    // Before anything follows a link to its target: a gitignored link is
+    // skipped without resolving it.
+    if (segments && (await this.isGitignored(root, segments))) {
+      return { check: "gitignore" };
     }
-    const root = path.resolve(fileUrlToPathLoose(options.url));
-    const segments = relativeSegments(root, targetPath);
+
+    // Include patterns name files, so a folder or archive is judged by the
+    // exclude patterns only: `**/*.md` must not keep the crawl out of `sub/`.
+    const patternRejection = (await this.isContainer(url))
+      ? evaluateUrlPatterns(url, {
+          excludePatterns: options.excludePatterns,
+          rootDirectory: this.getPatternRootDirectory(url, options, context),
+        })
+      : await super.getExclusion(url, options, context);
+    if (patternRejection) {
+      return patternRejection;
+    }
+
     if (!segments) {
-      return false;
+      return null;
     }
 
     // A crawl reaches the file through each folder or archive below the root
@@ -319,14 +340,19 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     let ancestor = root;
     for (const segment of segments.slice(0, -1)) {
       ancestor = path.join(ancestor, segment);
-      if (!shouldIncludeUrl(toFileUrl(ancestor), undefined, options.excludePatterns)) {
-        return true;
+      const ancestorUrl = toFileUrl(ancestor);
+      const rejection = evaluateUrlPatterns(ancestorUrl, {
+        excludePatterns: options.excludePatterns,
+        rootDirectory: this.getPatternRootDirectory(ancestorUrl, options, context),
+      });
+      if (rejection) {
+        return rejection;
       }
     }
 
     const { includeHidden, followSymlinks } = this.config.scraper.security.fileAccess;
     if (!includeHidden && segments.some((segment) => segment.startsWith("."))) {
-      return true;
+      return { check: "hidden" };
     }
 
     if (!followSymlinks) {
@@ -334,11 +360,25 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       for (const segment of segments) {
         current = path.join(current, segment);
         const entry = await this.lookUpEntry(current);
-        if (typeof entry === "object" && entry.symlink) return true;
+        if (typeof entry === "object" && entry.symlink) return { check: "symlink" };
       }
     }
 
-    return this.isGitignored(root, segments);
+    return null;
+  }
+
+  /**
+   * Tells whether `url` names a folder or an archive, which the crawl enters
+   * rather than indexes. A path that does not exist is neither.
+   */
+  private async isContainer(url: string): Promise<boolean> {
+    try {
+      const filePath = fileUrlToPathLoose(url);
+      const stats = await fs.stat(filePath);
+      return stats.isDirectory() || (await getArchiveAdapter(filePath)) !== null;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -396,18 +436,19 @@ export class LocalFileStrategy extends BaseScraperStrategy {
    * @param options Scraper options for this crawl.
    * @param progressCallback Receives each item's outcome.
    * @param signal Cancels the crawl.
+   * @returns Why discovered links were rejected.
    */
   override async scrape(
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<ScrapeSummary> {
     this.entryLookups.clear();
     this.gitignoreFilter = options.respectGitignore
       ? await this.createGitignoreFilter(options)
       : null;
     try {
-      await super.scrape(options, progressCallback, signal);
+      return await super.scrape(options, progressCallback, signal);
     } finally {
       this.entryLookups.clear();
       this.gitignoreFilter = null;

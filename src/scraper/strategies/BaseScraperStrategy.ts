@@ -1,5 +1,5 @@
 import path from "node:path";
-import { URL } from "node:url";
+import { pathToFileURL, URL } from "node:url";
 import { CancellationError } from "../../pipeline/errors";
 import type { ProgressCallback } from "../../types";
 import { fileUrlToPathLoose } from "../../utils/accessPolicy";
@@ -10,16 +10,19 @@ import { normalizeUrl, type UrlNormalizerOptions } from "../../utils/url";
 import { FetchStatus } from "../fetcher/types";
 import type { PipelineResult } from "../pipelines/types";
 import {
+  type LinkRejection,
   PageOutcome,
   type QueueItem,
   type ScrapeResult,
   type ScraperOptions,
   type ScraperProgressEvent,
   type ScraperStrategy,
+  type ScrapeSummary,
 } from "../types";
+import { describeLinkRejection } from "../utils/linkRejection";
 import { isLlmsTxtCompanionUrl, isLlmsTxtUrl } from "../utils/llmsTxtParser";
-import { shouldIncludeUrl } from "../utils/patternMatcher";
-import { isInScope } from "../utils/scope";
+import { evaluateUrlPatterns } from "../utils/patternMatcher";
+import { isInScope, patternRootDirectory } from "../utils/scope";
 
 export interface BaseScraperStrategyOptions {
   urlNormalizerOptions?: UrlNormalizerOptions;
@@ -127,6 +130,12 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   protected effectiveTotal = 0;
   protected canonicalBaseUrl?: URL; // Final URL after initial redirect (depth 0)
   /**
+   * The start URL after a depth-0 redirect, path included, when a strategy
+   * follows one. Patterns are measured from its directory; the scope keeps
+   * the requested path in {@link canonicalBaseUrl}.
+   */
+  protected redirectedStartUrl?: URL;
+  /**
    * The start page as this crawl resolved it: normalized URLs the requested
    * root was stored under, and a promise that settles once the root has been
    * processed. A start URL that redirects is stored under its target, which
@@ -138,6 +147,8 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   };
   protected completedChildPageAttempts = 0;
   protected failedChildPages = 0;
+  /** Rejected links during the current crawl, keyed by their described reason. */
+  private linkRejections = new Map<string, { rejection: LinkRejection; count: number }>();
 
   /**
    * The point at which the crawl stops, expressed in processed items.
@@ -224,8 +235,9 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
   }
 
   /**
-   * Determines if a URL should be processed based on scope and include/exclude patterns in ScraperOptions.
-   * Scope is checked first, then patterns.
+   * Applies the checks that depend on where the crawl started: the llms.txt
+   * rule and the scope. Patterns are left to {@link getExclusion}, so every
+   * link is judged by them in one place.
    *
    * `internalAllowedFileRoots` opts a queue item out of the protocol-strict
    * scope check: when a web URL has been accepted as an archive root and the
@@ -237,70 +249,137 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
    * sandbox via this path. Downstream `resolveFileAccess` enforces the same
    * rule, but rejecting early here keeps unrelated `file://` URLs out of the
    * crawl queue entirely.
+   *
+   * @param url The discovered URL.
+   * @param options Scraper options for this crawl.
+   * @param context Internal allowlist roots the item carries.
+   * @returns Why the URL is rejected, or null when it passes.
    */
-  protected shouldProcessUrl(
+  protected getScopeRejection(
     url: string,
     options: ScraperOptions,
     context: { internalAllowedFileRoots?: string[] } = {},
-  ): boolean {
+  ): LinkRejection | null {
     // llms.txt is an index, read by the probe for its links. Its companions
     // (llms-full.txt, llms-small.txt, ...) are the site's docs joined into one
     // document, so the crawl already reaches that content under each page's
     // own URL. The start URL is not checked here, so a companion the user asks
     // for is still indexed.
     if (isLlmsTxtUrl(url) || isLlmsTxtCompanionUrl(url)) {
-      return false;
+      return { check: "llms-companion" };
     }
 
-    const isInternalArchiveMember =
-      url.startsWith("file://") &&
-      isFileUrlInsideRoots(url, context.internalAllowedFileRoots);
-
-    if (!isInternalArchiveMember) {
-      const scope = options.scope ?? "subpages";
-      try {
-        const base = this.getScopeBaseUrl(options);
-        const target = new URL(url);
-        if (!isInScope(base, target, scope)) return false;
-      } catch {
-        return false;
-      }
+    if (findContainingFileRoot(url, context.internalAllowedFileRoots) !== undefined) {
+      return null;
     }
-    return shouldIncludeUrl(url, options.includePatterns, options.excludePatterns);
+
+    const scope = options.scope ?? "subpages";
+    try {
+      const base = this.getScopeBaseUrl(options);
+      const target = new URL(url);
+      return isInScope(base, target, scope) ? null : { check: "scope", scope };
+    } catch {
+      return { check: "scope", scope };
+    }
   }
 
   /**
    * Admission hook: decides whether the crawl's current options shut `url` out.
    *
    * Runs at enqueue, on every discovered link that passed
-   * {@link shouldProcessUrl}, and at dequeue on refresh items — stored pages,
+   * {@link getScopeRejection}, and at dequeue on refresh items — stored pages,
    * which carry a `pageId` and reach the queue without passing any filter. A
    * stored page that is excluded is not fetched: it is reported as
    * {@link PageOutcome.Excluded} and the store deletes it. Without this, a page
    * that a crawl would no longer admit stays in the index after the options
    * change, and strategies that want it gone have to pretend it answered 404.
    *
-   * The base implementation applies the include and exclude patterns. Scope is
-   * deliberately left to {@link shouldProcessUrl}: it is measured from the root
-   * after its redirects, which a refresh only learns once the root has been
-   * fetched, so judging stored pages by it could delete pages that are in
-   * scope. Overrides add the filters a strategy applies while discovering
-   * pages, and call `super` to keep the patterns.
+   * This is the only place the include and exclude patterns are applied. The
+   * base implementation matches them against the URL, measuring match-anywhere
+   * exclude globs from the scrape root. Scope is deliberately left to
+   * {@link getScopeRejection}: it is measured from the root after its
+   * redirects, which a refresh only learns once the root has been fetched, so
+   * judging stored pages by it could delete pages that are in scope. Overrides
+   * add the filters a strategy applies while discovering pages, or judge a URL
+   * by another path, and call `super` or `evaluateUrlPatterns`.
    *
    * The URL the user asked for is never judged by this hook, during a scrape
    * or a refresh, matching a scrape where the start URL is always processed.
    *
    * @param url The URL to judge.
    * @param options Scraper options for this crawl.
-   * @param _context Internal allowlist roots the item carries, for overrides.
-   * @returns True when the crawl must not admit the URL.
+   * @param context Internal allowlist roots the item carries. An archive
+   *   member below one is measured from that root rather than the scrape root.
+   * @returns Why the crawl must not admit the URL, or null when it may.
    */
-  protected async isExcluded(
+  protected async getExclusion(
     url: string,
     options: ScraperOptions,
-    _context: { internalAllowedFileRoots?: string[] },
+    context: { internalAllowedFileRoots?: string[] },
+  ): Promise<LinkRejection | null> {
+    return evaluateUrlPatterns(url, {
+      includePatterns: options.includePatterns,
+      excludePatterns: options.excludePatterns,
+      rootDirectory: this.getPatternRootDirectory(url, options, context),
+    });
+  }
+
+  /**
+   * Returns the directory match-anywhere exclude globs are measured from for
+   * `url`: the internal root holding it, for an archive member, or else the
+   * directory of the start URL after any depth-0 redirect.
+   *
+   * @param url The URL to judge.
+   * @param options Scraper options for this crawl.
+   * @param context Internal allowlist roots the item carries.
+   * @returns An absolute path ending in `/`.
+   */
+  protected getPatternRootDirectory(
+    url: string,
+    options: ScraperOptions,
+    context: { internalAllowedFileRoots?: string[] },
+  ): string {
+    const archiveRoot = findContainingFileRoot(url, context.internalAllowedFileRoots);
+    return archiveRoot
+      ? pathToFileURL(`${archiveRoot}/`).pathname
+      : patternRootDirectory(this.redirectedStartUrl ?? this.getScopeBaseUrl(options));
+  }
+
+  /**
+   * Decides whether a discovered link joins the queue, applying the scope
+   * checks and then {@link getExclusion}. A rejected link is logged with its
+   * reason and counted for the scrape summary.
+   *
+   * @param url The discovered URL.
+   * @param options Scraper options for this crawl.
+   * @param context Internal allowlist roots the item carries.
+   * @returns True when the link may be queued.
+   */
+  protected async admitLink(
+    url: string,
+    options: ScraperOptions,
+    context: { internalAllowedFileRoots?: string[] } = {},
   ): Promise<boolean> {
-    return !shouldIncludeUrl(url, options.includePatterns, options.excludePatterns);
+    const rejection =
+      this.getScopeRejection(url, options, context) ??
+      (await this.getExclusion(url, options, context));
+    if (!rejection) {
+      return true;
+    }
+    this.recordRejection(rejection, `Skipping link`, url);
+    return false;
+  }
+
+  /** Logs a rejection at debug level and counts it for the scrape summary. */
+  private recordRejection(rejection: LinkRejection, action: string, url: string): void {
+    const reason = describeLinkRejection(rejection);
+    const tally = this.linkRejections.get(reason);
+    if (tally) {
+      tally.count++;
+    } else {
+      this.linkRejections.set(reason, { rejection, count: 1 });
+    }
+    logger.debug(`${action} ${reason}: ${url}`);
   }
 
   /**
@@ -332,18 +411,36 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       return false;
     }
     const context = { internalAllowedFileRoots: item.internalAllowedFileRoots };
-    for (const url of urls) {
-      if (!(await this.isExcluded(url, options, context))) {
-        return false;
+    // The rejection of the last URL, or null as soon as one is admitted.
+    const judge = async (): Promise<LinkRejection | null> => {
+      let rejection: LinkRejection | null = null;
+      for (const url of urls) {
+        rejection = await this.getExclusion(url, options, context);
+        if (!rejection) {
+          return null;
+        }
       }
+      return rejection;
+    };
+    if (!(await judge())) {
+      return false;
     }
     // Only a page about to be excluded waits for the root, so pages the
-    // options admit are fetched alongside it as before.
+    // options admit are fetched alongside it as before. The root's redirect
+    // may move the directory patterns are measured from, so judge again.
     await this.startPage.settled;
     const normalizerOptions = this.getUrlNormalizerOptions(options);
-    return !urls.some((url) =>
-      this.startPage.urls.has(normalizeUrl(url, normalizerOptions)),
-    );
+    if (
+      urls.some((url) => this.startPage.urls.has(normalizeUrl(url, normalizerOptions)))
+    ) {
+      return false;
+    }
+    const rejection = await judge();
+    if (!rejection) {
+      return false;
+    }
+    this.recordRejection(rejection, "Excluding stored page", urls[0]);
+    return true;
   }
 
   /**
@@ -832,13 +929,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
             logger.warn(`❌ Invalid URL: ${value}`);
             return null;
           }
-          // `shouldProcessUrl` already applied the patterns to the URL, so the
-          // base hook repeats that check; overrides add what the URL alone
-          // cannot tell, such as a GitHub file's repository path.
-          if (
-            !this.shouldProcessUrl(targetUrl.href, options, context) ||
-            (await this.isExcluded(targetUrl.href, options, context))
-          ) {
+          if (!(await this.admitLink(targetUrl.href, options, context))) {
             return null;
           }
           return {
@@ -918,8 +1009,9 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal, // Add signal
-  ): Promise<void> {
+  ): Promise<ScrapeSummary> {
     this.visited.clear();
+    this.linkRejections = new Map();
     this.storedIdentities.clear();
     this.pageCount = 0;
     this.pagesIndexed = 0;
@@ -932,6 +1024,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
 
     // Set up base URL and queue
     this.canonicalBaseUrl = new URL(options.url);
+    this.redirectedStartUrl = undefined;
     let baseUrl = this.canonicalBaseUrl;
 
     // Initialize queue: Start with root URL or use items from initialQueue (refresh mode)
@@ -1091,6 +1184,9 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     } finally {
       signal?.removeEventListener("abort", abortItems);
     }
+    return {
+      rejections: [...this.linkRejections.values()].sort((a, b) => b.count - a.count),
+    };
   }
 
   /**
@@ -1103,23 +1199,28 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
 }
 
 /**
- * Returns true if `url` is a `file://` URL whose resolved filesystem path lies
- * inside one of the supplied internal roots. Used by the queue-time scope
- * bypass for archive-member URLs so that arbitrary `file://` links injected
- * into archive content cannot escape the archive sandbox.
+ * Finds the internal root that holds a `file://` URL's resolved filesystem
+ * path. Used by the queue-time scope bypass for archive-member URLs, so that
+ * arbitrary `file://` links injected into archive content cannot escape the
+ * archive sandbox, and to measure exclude patterns from the archive's root.
+ *
+ * @returns The resolved root, or undefined when no root holds the URL.
  */
-function isFileUrlInsideRoots(url: string, roots: string[] | undefined): boolean {
-  if (!roots || roots.length === 0) return false;
+function findContainingFileRoot(
+  url: string,
+  roots: string[] | undefined,
+): string | undefined {
+  if (!roots || roots.length === 0 || !url.startsWith("file://")) return undefined;
   let target: string;
   try {
     target = path.resolve(fileUrlToPathLoose(url));
   } catch {
-    return false;
+    return undefined;
   }
-  return roots.some((root) => {
-    const resolvedRoot = path.resolve(root);
-    if (resolvedRoot === target) return true;
-    const relative = path.relative(resolvedRoot, target);
-    return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
-  });
+  return roots
+    .map((root) => path.resolve(root))
+    .find((root) => {
+      const relative = path.relative(root, target);
+      return !relative.startsWith("..") && !path.isAbsolute(relative);
+    });
 }

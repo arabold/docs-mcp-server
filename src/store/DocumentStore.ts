@@ -2704,6 +2704,25 @@ export class DocumentStore {
   }
 
   /**
+   * Counts the searchable chunks a version holds, from the per-page counts.
+   *
+   * @param versionId The version's row id.
+   * @returns The number of chunks stored for the version.
+   */
+  async countChunksByVersionId(versionId: number): Promise<number> {
+    try {
+      const row = this.db
+        .prepare(
+          "SELECT COALESCE(SUM(chunk_count), 0) AS chunks FROM pages WHERE version_id = ?",
+        )
+        .get(versionId) as { chunks: number };
+      return row.chunks;
+    } catch (error) {
+      throw new ConnectionError("Failed to count chunks by version ID", error);
+    }
+  }
+
+  /**
    * Finds pages whose URL or content URL equals one of the candidates.
    *
    * @param library Library name.

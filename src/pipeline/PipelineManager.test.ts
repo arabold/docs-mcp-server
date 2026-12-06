@@ -170,11 +170,13 @@ describe("PipelineManager", () => {
       release = resolve;
     });
     scrape.mockImplementation(async (_options, _onProgress, signal) => {
-      if (signal?.aborted) return;
-      await new Promise<void>((resolve) => {
-        void released.then(resolve);
-        signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
+      if (!signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          void released.then(resolve);
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return { rejections: [] };
     });
     return release;
   }
@@ -197,6 +199,7 @@ describe("PipelineManager", () => {
     );
     scrape.mockImplementationOnce(async (_options, onProgress) => {
       await onProgress(storedPage());
+      return { rejections: [] };
     });
     return { writing: writing.promise, release: gate.resolve };
   }
@@ -267,7 +270,9 @@ describe("PipelineManager", () => {
     store = new DocumentManagementService(eventBus, appConfig);
     await store.initialize();
 
-    scrape = vi.spyOn(ScraperService.prototype, "scrape").mockResolvedValue(undefined);
+    scrape = vi
+      .spyOn(ScraperService.prototype, "scrape")
+      .mockResolvedValue({ rejections: [] });
     statusEvents = [];
     eventBus.on(EventType.JOB_STATUS_CHANGE, (job) => {
       statusEvents.push(job);
@@ -757,6 +762,7 @@ describe("PipelineManager", () => {
         for (const event of events) {
           await onProgress(event);
         }
+        return { rejections: [] };
       });
     }
 
@@ -804,6 +810,45 @@ describe("PipelineManager", () => {
       expect(publicProgress.map((event) => event?.result)).toEqual([null, null]);
     });
 
+    describe("custom request headers", () => {
+      const SECRET = "Bearer s3cret-token";
+      const withHeaders = () => ({
+        ...scrapeOptions("libA"),
+        headers: { Authorization: SECRET },
+      });
+
+      it("leaves them out of getJob, getJobs and job events", async () => {
+        const reportedJobs: PipelineJob[] = [];
+        eventBus.on(EventType.JOB_PROGRESS, ({ job }) => {
+          reportedJobs.push(job);
+        });
+        scrapeReporting(progress(1, 1));
+        await manager.start();
+        const jobId = await manager.enqueueScrapeJob("libA", "1.0", withHeaders());
+        await manager.waitForJobCompletion(jobId);
+
+        reportedJobs.push(...statusEvents, ...(await manager.getJobs()));
+        const job = await manager.getJob(jobId);
+        if (job) reportedJobs.push(job);
+
+        expect(job?.scraperOptions?.url).toBe(SOURCE_URL);
+        expect(reportedJobs.length).toBeGreaterThan(3);
+        expect(JSON.stringify(reportedJobs)).not.toContain(SECRET);
+      });
+
+      it("still sends them with the scrape and keeps them in the stored options", async () => {
+        await manager.start();
+        const jobId = await manager.enqueueScrapeJob("libA", "1.0", withHeaders());
+        await manager.waitForJobCompletion(jobId);
+
+        expect(scrape.mock.calls[0][0].headers).toEqual({ Authorization: SECRET });
+        const versionId = await store.ensureVersion({ library: "libA", version: "1.0" });
+        expect((await store.getScraperOptions(versionId))?.options.headers).toEqual({
+          Authorization: SECRET,
+        });
+      });
+    });
+
     it("keeps progress and completes the job when the store cannot record progress", async () => {
       vi.spyOn(store, "updateVersionProgress").mockRejectedValue(new Error("DB error"));
       scrapeReporting(progress(2, 5));
@@ -825,6 +870,7 @@ describe("PipelineManager", () => {
         for (const event of events) {
           await onProgress(event);
         }
+        return { rejections: [] };
       });
     }
 
@@ -926,6 +972,7 @@ describe("PipelineManager", () => {
         const [job] = await manager.getJobs();
         if (job) await manager.cancelJob(job.id);
         await onProgress(storedPage());
+        return { rejections: [] };
       });
       await manager.start();
 

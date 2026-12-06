@@ -17,7 +17,7 @@
 - [x] 2.3 Prune ignored entries during directory enumeration so ignored directories are never descended into.
 - [x] 2.4 Test symlinks as paths only, never as directories, matching how Git records them.
 - [x] 2.5 Judge entries that cannot be stat'ed by their path, and skip unreadable `.gitignore` files with a warning.
-- [x] 2.6 Check ignored paths in the shared `isExcluded` hook, so refresh-seeded queue items are covered.
+- [x] 2.6 Check ignored paths in the shared `getExclusion` hook, so refresh-seeded queue items are covered.
 - [x] 2.7 Report newly ignored indexed pages as deleted, and ignored unindexed paths as contributing nothing.
 - [x] 2.8 Let the physical archive path decide for archive members.
 - [x] 2.9 Add end-to-end tests for default behavior, pruning, nested rules, symlinks, `.git`, the warning and refresh deletions, and a strategy test for unreadable entries.

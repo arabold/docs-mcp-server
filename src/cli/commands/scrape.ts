@@ -107,7 +107,7 @@ export function createScrapeCommand(cli: Argv) {
           type: "string",
           array: true,
           description:
-            "Glob or regex pattern for URLs to exclude (can be specified multiple times, takes precedence over include). Regex patterns must be wrapped in slashes, e.g. /pattern/.",
+            "Glob or regex pattern for URLs to exclude (can be specified multiple times, takes precedence over include). Regex patterns must be wrapped in slashes, e.g. /pattern/. Globs starting with **/ match only below the scraped URL. Without this option, default patterns exclude changelogs, licenses, and test, build, archive and locale folders.",
           alias: "excludePattern",
           default: [] as string[],
         })
@@ -263,7 +263,9 @@ export function createScrapeCommand(cli: Argv) {
           },
         });
 
-        if ("pagesScraped" in result) {
+        if ("pagesScraped" in result && result.warning) {
+          renderTextOutput(`⚠️  ${result.warning}`);
+        } else if ("pagesScraped" in result) {
           renderTextOutput(`Successfully scraped ${result.pagesScraped} pages`);
         } else {
           renderTextOutput(`Scraping job started with ID: ${result.jobId}`);

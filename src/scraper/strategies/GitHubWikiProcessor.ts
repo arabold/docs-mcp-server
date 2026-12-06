@@ -6,7 +6,6 @@ import { PipelineFactory } from "../pipelines/PipelineFactory";
 import type { ContentPipeline, PipelineResult } from "../pipelines/types";
 import type { QueueItem } from "../types";
 import { ScrapeMode, type ScraperOptions } from "../types";
-import { shouldIncludeUrl } from "../utils/patternMatcher";
 import type { ProcessItemResult } from "./BaseScraperStrategy";
 
 interface GitHubWikiInfo {
@@ -48,36 +47,6 @@ export class GitHubWikiProcessor {
 
     const [, owner, repo] = match;
     return { owner, repo };
-  }
-
-  /**
-   * Determines if a URL should be processed within the wiki scope.
-   */
-  shouldProcessUrl(url: string, options: ScraperOptions): boolean {
-    try {
-      const parsedUrl = new URL(url);
-
-      // Get the expected repository info from the base URL
-      const baseWikiInfo = this.parseGitHubWikiUrl(options.url);
-      const expectedWikiPath = `/${baseWikiInfo.owner}/${baseWikiInfo.repo}/wiki`;
-
-      // Check if the URL is within the same wiki
-      if (!parsedUrl.pathname.startsWith(expectedWikiPath)) {
-        return false;
-      }
-
-      // Apply include/exclude patterns to the wiki page path
-      const wikiPagePath = parsedUrl.pathname
-        .replace(expectedWikiPath, "")
-        .replace(/^\//, "");
-      return shouldIncludeUrl(
-        wikiPagePath || "Home",
-        options.includePatterns,
-        options.excludePatterns,
-      );
-    } catch {
-      return false;
-    }
   }
 
   /**

@@ -256,6 +256,16 @@ describe("MCP tools", () => {
     expect(calls[1]).toMatchObject({ replace: false });
   });
 
+  it("tells clients that default exclude patterns apply unless excludePatterns is set", async () => {
+    const client = await connectClient(createServer(mockConfig));
+
+    const { tools } = await client.listTools();
+    const scrapeDocs = tools.find((tool) => tool.name === "scrape_docs");
+
+    expect(scrapeDocs?.description).toContain("default exclude patterns");
+    expect(JSON.stringify(scrapeDocs?.inputSchema)).toContain("replaces the defaults");
+  });
+
   it("returns a failed tool call as a tool error naming the remedy", async () => {
     vi.mocked(mockTools.scrape.execute).mockRejectedValueOnce(
       new VersionAlreadyExistsError("React", ""),

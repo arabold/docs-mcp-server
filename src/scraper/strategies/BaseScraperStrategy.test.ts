@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { CancellationError } from "../../pipeline/errors";
 import { type AppConfig, loadConfig } from "../../utils/config";
+import { logger } from "../../utils/logger";
 import { FetchStatus } from "../fetcher/types";
 import {
   PageOutcome,
   type QueueItem,
   type ScraperOptions,
   type ScraperProgressEvent,
+  type ScrapeSummary,
 } from "../types";
 import { BaseScraperStrategy, type ProcessItemResult } from "./BaseScraperStrategy";
 
@@ -36,7 +38,7 @@ interface CrawlRun {
   /** Every item handed to `processItem`, in order. */
   processed: QueueItem[];
   /** Settles when the crawl ends. */
-  done: Promise<void>;
+  done: Promise<ScrapeSummary>;
 }
 
 /** Drives the base crawl loop with a scripted site in place of a fetcher. */
@@ -681,6 +683,54 @@ describe("BaseScraperStrategy", () => {
       expect(run.processed.slice(1)).toEqual([
         { url: member, depth: 1, internalAllowedFileRoots: roots },
         { url: nested, depth: 2, internalAllowedFileRoots: roots },
+      ]);
+    });
+  });
+
+  describe("rejected links", () => {
+    it("names the check that rejected each link and counts them by reason", async () => {
+      const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
+      const docs = "https://example.com/docs/";
+      const run = startCrawl(
+        {
+          [docs]: page([
+            `${docs}test/a`,
+            `${docs}test/b`,
+            "https://example.com/blog/post",
+            `${docs}guide`,
+          ]),
+          [`${docs}guide`]: page(),
+        },
+        { url: docs },
+      );
+
+      const summary = await run.done;
+
+      expect(summary.rejections).toEqual([
+        { rejection: { check: "exclude", pattern: "**/test/**" }, count: 2 },
+        { rejection: { check: "scope", scope: "subpages" }, count: 1 },
+      ]);
+      const messages = debug.mock.calls.map(([message]) => String(message));
+      expect(messages).toContain(
+        `Skipping link excluded by pattern \`**/test/**\`: ${docs}test/a`,
+      );
+      expect(messages).toContain(
+        'Skipping link outside the "subpages" scope: https://example.com/blog/post',
+      );
+      debug.mockRestore();
+    });
+
+    it("counts a stored page a refresh removes by the pattern that excludes it", async () => {
+      const docs = "https://example.com/docs/";
+      const run = startCrawl(() => page(), {
+        url: docs,
+        initialQueue: [stored(`${docs}test/old`, 7)],
+      });
+
+      const summary = await run.done;
+
+      expect(summary.rejections).toEqual([
+        { rejection: { check: "exclude", pattern: "**/test/**" }, count: 1 },
       ]);
     });
   });

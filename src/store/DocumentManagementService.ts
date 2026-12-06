@@ -682,6 +682,16 @@ export class DocumentManagementService {
   }
 
   /**
+   * Counts the searchable chunks a version holds.
+   *
+   * @param versionId The version's row id.
+   * @returns The number of chunks stored for the version.
+   */
+  async countChunksByVersionId(versionId: number): Promise<number> {
+    return this.store.countChunksByVersionId(versionId);
+  }
+
+  /**
    * Completely removes a library version and all associated documents.
    * Also removes the library if no other versions remain.
    * If the specified version doesn't exist but the library exists with no versions, removes the library.

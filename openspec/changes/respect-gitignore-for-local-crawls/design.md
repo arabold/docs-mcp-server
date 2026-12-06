@@ -58,7 +58,7 @@ while the crawler descends and indexes nothing, so the indexed files agree.
 
 ## Refresh semantics
 
-The check lives in the strategy's `isExcluded` hook, which the crawl asks of
+The check lives in the strategy's `getExclusion` hook, which the crawl asks of
 every link it admits and a refresh asks of every stored page before fetching it.
 An indexed page that is now ignored is reported as excluded and deleted; a path
 never indexed is never queued. An archive member follows its physical archive

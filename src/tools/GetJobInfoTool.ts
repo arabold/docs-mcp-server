@@ -24,6 +24,8 @@ export interface JobInfo {
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
+  /** Set when the job completed without storing searchable content, saying why. */
+  warning: string | null;
   // Progress information from database
   progress?: {
     pages: number;
@@ -91,6 +93,7 @@ export class GetJobInfoTool {
       startedAt: job.startedAt?.toISOString() ?? null,
       finishedAt: job.finishedAt?.toISOString() ?? null,
       error: job.error?.message ?? null,
+      warning: job.warning ?? null,
       progress:
         job.progressMaxPages && job.progressMaxPages > 0
           ? {

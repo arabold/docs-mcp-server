@@ -123,6 +123,23 @@ describe("Local file refresh E2E", () => {
     expect(await h.storedUrls()).toEqual([fileUrl("bundle.zip/guide.md"), fileUrl("index.md")]);
   });
 
+  it("enters folders and archives that include patterns do not name", async () => {
+    await fs.mkdir(path.join(root, "sub"));
+    await writeDoc("top.md", "# Top\n\nAt the root");
+    await writeDoc("sub/deep.md", "# Deep\n\nIn a folder");
+    await writeZip("bundle.zip", { "packed.md": "# Packed\n\nIn an archive" });
+
+    // Include patterns name files; a folder or archive is entered regardless.
+    await h.scrape({ url: `file://${root}`, includePatterns: ["**/*.md"] });
+    const stored = [fileUrl("bundle.zip/packed.md"), fileUrl("sub/deep.md"), fileUrl("top.md")];
+    expect(await h.storedUrls()).toEqual(stored);
+
+    const refresh = await h.refresh();
+
+    expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.storedUrls()).toEqual(stored);
+  });
+
   it("deletes files inside a folder that a new exclude pattern names", async () => {
     await fs.mkdir(path.join(root, "private"));
     await writeDoc("index.md", "# Home\n\nWelcome to the docs");

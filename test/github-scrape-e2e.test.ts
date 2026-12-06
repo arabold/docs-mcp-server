@@ -169,6 +169,35 @@ describe("GitHub scraping E2E", () => {
     expect(await listedUrls()).toEqual([guide, `${REPO_URL}/blob/main/docs/new.md`]);
   });
 
+  it("applies include and exclude patterns to repository paths", async () => {
+    serveRepo([
+      "README.md",
+      "docs/guide.md",
+      "docs/guide.test.md",
+      "src/index.ts",
+      "docs/internal/secret.md",
+    ]);
+    serveNoWiki();
+
+    const job = await h.scrape({
+      url: REPO_URL,
+      includePatterns: ["docs/**"],
+      excludePatterns: ["**/*.test.*", "docs/internal/**"],
+    });
+
+    expect(job.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await listedUrls()).toEqual([`${REPO_URL}/blob/main/docs/guide.md`]);
+  });
+
+  it("measures default exclusions from the directory a tree URL names", async () => {
+    serveRepo(["test/fixtures.md", "test/archive/old.md", "docs/guide.md"]);
+
+    const job = await h.scrape({ url: `${REPO_URL}/tree/main/test` });
+
+    expect(job.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await listedUrls()).toEqual([`${REPO_URL}/blob/main/test/fixtures.md`]);
+  });
+
   it("deletes a stored file that a new exclude pattern names by its blob URL", async () => {
     const guide = `${REPO_URL}/blob/main/docs/guide.md`;
     const secret = `${REPO_URL}/blob/main/docs/secret.md`;

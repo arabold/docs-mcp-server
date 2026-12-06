@@ -39,12 +39,40 @@ export enum ScrapeMode {
 /**
  * Strategy interface for implementing different scraping behaviors
  */
+/**
+ * Why a discovered link was not followed. Covers the checks whose outcome
+ * depends on the caller's options; links dropped for being archives, media or
+ * too deep are not reported here.
+ */
+export type LinkRejection =
+  | { check: "scope"; scope: "subpages" | "hostname" | "domain" }
+  | { check: "exclude"; pattern: string }
+  | { check: "include" }
+  | { check: "llms-companion" }
+  | { check: "hidden" }
+  | { check: "symlink" }
+  | { check: "gitignore" };
+
+/** What a finished scrape reports beyond its progress events. */
+export interface ScrapeSummary {
+  /**
+   * Rejected links grouped by reason, most frequent first. Counts discoveries,
+   * so a URL linked from several pages counts once per page.
+   */
+  rejections: Array<{ rejection: LinkRejection; count: number }>;
+}
+
 export interface ScraperStrategy {
+  /**
+   * Crawls from `options.url`, reporting each page through `progressCallback`.
+   *
+   * @returns Why discovered links were rejected, for diagnosing an empty result.
+   */
   scrape(
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal, // Add optional signal
-  ): Promise<void>;
+  ): Promise<ScrapeSummary>;
 
   /**
    * Cleanup resources used by this strategy (e.g., pipeline browser instances).

@@ -4,7 +4,9 @@ import {
   type ScrapeResult,
   type ScraperProgressEvent as ScraperProgress,
   type ScraperProgressEvent,
+  type ScrapeSummary,
 } from "../scraper/types";
+import { describeLinkRejection } from "../scraper/utils/linkRejection";
 import type { DocumentManagementService } from "../store";
 import { EmbeddingError } from "../store/errors";
 import { logger } from "../utils/logger";
@@ -44,8 +46,13 @@ export class PipelineWorker {
    * Executes the given pipeline job.
    * @param job - The job to execute.
    * @param callbacks - Internal callbacks provided by the manager for reporting.
+   * @returns A warning when the job leaves its version without searchable
+   *   content, naming why links were rejected; otherwise null.
    */
-  async executeJob(job: InternalPipelineJob, callbacks: WorkerCallbacks): Promise<void> {
+  async executeJob(
+    job: InternalPipelineJob,
+    callbacks: WorkerCallbacks,
+  ): Promise<string | null> {
     const { id: jobId, library, version, scraperOptions, abortController } = job;
     const signal = abortController.signal;
 
@@ -70,7 +77,7 @@ export class PipelineWorker {
       }
 
       // --- Core Job Logic ---
-      await this.scraperService.scrape(
+      const summary = await this.scraperService.scrape(
         scraperOptions,
         async (progress: ScraperProgressEvent) => {
           // Check for cancellation signal before processing each document
@@ -127,6 +134,9 @@ export class PipelineWorker {
 
       // If successful and not cancelled, the manager will handle status update
       logger.debug(`[${jobId}] Worker finished job successfully.`);
+
+      const chunks = await this.store.countChunksByVersionId(job.versionId);
+      return chunks === 0 ? emptyVersionWarning(job, summary) : null;
     } catch (error) {
       // Re-throw error to be caught by the manager in _runJob
       logger.warn(`⚠️  [${jobId}] Worker encountered error: ${error}`);
@@ -266,4 +276,26 @@ export class PipelineWorker {
       }
     }
   }
+}
+
+/**
+ * Words the warning for a job that left its version without searchable
+ * content, naming the most frequent reason links were rejected.
+ *
+ * @param job The finished job.
+ * @param summary What the scrape reported about rejected links.
+ * @returns The warning text.
+ */
+function emptyVersionWarning(job: InternalPipelineJob, summary: ScrapeSummary): string {
+  const name = `${job.library}@${job.version || "latest"}`;
+  const top = summary.rejections[0];
+  if (!top) {
+    return `No documents were stored for ${name}: the source yielded no indexable content.`;
+  }
+  const links = top.count === 1 ? "1 link was" : `${top.count} links were`;
+  const defaultsNote =
+    top.rejection.check === "exclude" && job.scraperOptions.excludePatterns === undefined
+      ? "; default exclude patterns apply unless excludePatterns is set"
+      : "";
+  return `No documents were stored for ${name}. ${links} skipped as ${describeLinkRejection(top.rejection)}${defaultsNote}.`;
 }

@@ -2,7 +2,7 @@ import type { ProgressCallback } from "../types";
 import { ScraperError } from "../utils/errors";
 import { logger } from "../utils/logger";
 import type { ScraperRegistry } from "./ScraperRegistry";
-import type { ScraperOptions, ScraperProgressEvent } from "./types";
+import type { ScraperOptions, ScraperProgressEvent, ScrapeSummary } from "./types";
 
 /**
  * Orchestrates document scraping operations using registered scraping strategies.
@@ -20,20 +20,23 @@ export class ScraperService {
    * Scrapes content from the provided URL using the appropriate strategy.
    * Reports progress via callback and handles errors.
    * Cleans up strategy resources after scrape completes (success or failure).
+   *
+   * @returns Why discovered links were rejected, for diagnosing an empty result.
    */
   async scrape(
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<ScrapeSummary> {
     // Get a fresh strategy instance for this scrape (factory pattern)
     const strategy = this.registry.getStrategy(options.url);
 
+    let summary: ScrapeSummary = { rejections: [] };
     let scrapeError: Error | null = null;
     let cleanupErrorToThrow: Error | null = null;
     try {
       // Pass the signal down to the strategy
-      await strategy.scrape(options, progressCallback, signal);
+      summary = await strategy.scrape(options, progressCallback, signal);
     } catch (error) {
       scrapeError =
         error instanceof Error
@@ -65,5 +68,6 @@ export class ScraperService {
     if (cleanupErrorToThrow) {
       throw cleanupErrorToThrow;
     }
+    return summary;
   }
 }

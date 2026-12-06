@@ -51,6 +51,25 @@ export function computeBaseDirectory(pathname: string): string {
 }
 
 /**
+ * Returns the folder that root-relative exclude patterns are measured from.
+ *
+ * A URL naming a page or file (see {@link isFileLikePath}) yields its parent
+ * folder; any other URL is a folder itself, as {@link computeBaseDirectory}
+ * treats it. So `file:///docs/test` and `https://example.com/old/guide.html`
+ * yield `/docs/test/` and `/old/`.
+ *
+ * @param baseUrl The scope base URL: the start URL after any depth-0 redirect.
+ * @returns The root folder's pathname, always ending in `/`.
+ */
+export function patternRootDirectory(baseUrl: URL): string {
+  const pathname = baseUrl.pathname;
+  if (isFileLikePath(pathname)) {
+    return pathname.replace(/\/[^/]*$/, "/");
+  }
+  return computeBaseDirectory(pathname);
+}
+
+/**
  * Returns true when `childPath` is the same as `parentPath` or is a path-descendant of it.
  * `parentPath` is normalized to end with "/" before comparison so directory semantics apply.
  *
