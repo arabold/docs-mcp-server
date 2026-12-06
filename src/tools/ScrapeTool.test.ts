@@ -78,6 +78,8 @@ describe("ScrapeTool", () => {
         scope: "subpages",
         followRedirects: true,
         scrapeMode: ScrapeMode.Auto,
+        // Only a local scrape respects .gitignore by default
+        respectGitignore: false,
       },
       { onExisting: undefined },
     );
@@ -104,7 +106,19 @@ describe("ScrapeTool", () => {
   });
 
   it("passes respectGitignore to the pipeline", async () => {
-    await scrapeTool.execute({ ...baseOptions, options: { respectGitignore: true } });
+    await scrapeTool.execute({
+      ...baseOptions,
+      url: "file:///workspace/docs",
+      options: { respectGitignore: false },
+    });
+
+    expect(pipeline.enqueueScrapeJob.mock.calls[0]?.[2]).toMatchObject({
+      respectGitignore: false,
+    });
+  });
+
+  it("respects .gitignore by default for a local scrape", async () => {
+    await scrapeTool.execute({ ...baseOptions, url: "file:///workspace/docs" });
 
     expect(pipeline.enqueueScrapeJob.mock.calls[0]?.[2]).toMatchObject({
       respectGitignore: true,

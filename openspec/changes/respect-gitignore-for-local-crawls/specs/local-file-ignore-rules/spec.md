@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: Opt-in gitignore filtering for local directories
+### Requirement: Gitignore filtering for local directories
 
-The scraper SHALL accept a `respectGitignore` option on `ScraperOptions`, defaulting to disabled. When disabled, local directory crawls SHALL behave exactly as they did before the option existed. When enabled, the scraper SHALL skip files and directories matched by the applicable `.gitignore` rules. The option SHALL have no effect on non-`file://` sources, and SHALL have no effect when the crawl root is a single file rather than a directory.
+The scraper SHALL accept a `respectGitignore` option on `ScraperOptions`. When disabled, local directory crawls SHALL behave exactly as they did before the option existed. When enabled, the scraper SHALL skip files and directories matched by the applicable `.gitignore` rules. The option SHALL have no effect on non-`file://` sources, and SHALL have no effect when the crawl root is a single file rather than a directory.
 
 #### Scenario: Option disabled indexes ignored files
 - **WHEN** a local directory containing a `.gitignore` that lists `ignored.md` is crawled without `respectGitignore`
@@ -15,6 +15,18 @@ The scraper SHALL accept a `respectGitignore` option on `ScraperOptions`, defaul
 #### Scenario: Option is inert for a single-file crawl root
 - **WHEN** a `file://` URL pointing at a single file is crawled with `respectGitignore` enabled
 - **THEN** the system SHALL index that file
+
+### Requirement: New local scrapes respect gitignore by default
+
+The CLI, the MCP `scrape_docs` tool, and the Web UI SHALL enable `respectGitignore` for a new `file://` scrape unless the user turns it off. Stored scraper options without a value, such as those of a library indexed before the option existed, SHALL leave it disabled, including on refresh.
+
+#### Scenario: New local scrapes enable the option
+- **WHEN** a user starts a new scrape of a `file://` directory from the CLI, the MCP `scrape_docs` tool, or the Web UI without setting `respectGitignore`
+- **THEN** the system SHALL scrape it with `respectGitignore` enabled
+
+#### Scenario: Libraries stored without the option keep it off
+- **WHEN** a library whose stored scraper options have no `respectGitignore` value is refreshed
+- **THEN** the system SHALL keep indexing files its `.gitignore` lists
 
 ### Requirement: Rules are scoped to the indexed folder
 

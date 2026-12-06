@@ -255,7 +255,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
   const [preserveHashes, setPreserveHashes] = useState(false);
   const [followRedirects, setFollowRedirects] = useState(true);
   const [ignoreErrors, setIgnoreErrors] = useState(true);
-  const [respectGitignore, setRespectGitignore] = useState(false);
+  const [respectGitignore, setRespectGitignore] = useState(true);
 
   // Reset to blank/basic defaults every time the drawer is (re)opened.
   useEffect(() => {
@@ -273,7 +273,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     setPreserveHashes(false);
     setFollowRedirects(true);
     setIgnoreErrors(true);
-    setRespectGitignore(false);
+    setRespectGitignore(true);
   }, [open, library, version]);
 
   // Overlay stored scraper options once they resolve, for "edit" mode.
@@ -294,6 +294,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     setPreserveHashes(stored.options.preserveHashes ?? false);
     setFollowRedirects(stored.options.followRedirects ?? true);
     setIgnoreErrors(stored.options.ignoreErrors ?? true);
+    // Unset means the library was indexed before the option existed, with it off.
     setRespectGitignore(stored.options.respectGitignore ?? false);
   }, [open, mode, stored]);
 
@@ -402,7 +403,8 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
           includePatterns: parsePatterns(includePatterns),
           excludePatterns: parsePatterns(excludePatterns),
           preserveHashes,
-          respectGitignore,
+          // It only applies to local sources, so it is not stored for others.
+          respectGitignore: isLocalFile && respectGitignore,
           headers: rowsToHeaders(headers),
         },
       });
@@ -437,6 +439,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     excludePatterns,
     preserveHashes,
     respectGitignore,
+    isLocalFile,
     headers,
     utils,
     toast,
