@@ -1041,8 +1041,10 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         `Starting refresh mode with ${initialQueue.length} pre-populated pages`,
       );
 
-      // Add all items from initialQueue, using visited set to deduplicate
-      for (const item of initialQueue) {
+      // Add all items from initialQueue, using visited set to deduplicate.
+      // Bypass roots are dropped: the scraper sets them only on items it
+      // creates itself, and a starting item may come from a caller.
+      for (const { internalAllowedFileRoots: _callerRoots, ...item } of initialQueue) {
         const normalizedUrl = normalizeUrl(
           item.url,
           this.getUrlNormalizerOptions(options),

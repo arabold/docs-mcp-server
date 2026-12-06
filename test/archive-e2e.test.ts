@@ -84,12 +84,18 @@ describe("Local archive E2E", () => {
       h.config.scraper.security.fileAccess.mode = "disabled";
       // API callers can send any key. The bypass is meant only for the
       // scraper's own temporary copy of a downloaded archive.
-      const request = {
-        url: pathToFileURL(archive).href,
-        internalAllowedFileRoots: ["/"],
-      } as ScrapeRequest;
+      const url = pathToFileURL(archive).href;
+      const member = `${url}/html.html`;
+      const roots = ["/"];
+      // Both places a caller can put it: the options and a starting queue item.
+      const requests = [
+        { url, internalAllowedFileRoots: roots },
+        { url: member, initialQueue: [{ url: member, depth: 0, internalAllowedFileRoots: roots }] },
+      ] as ScrapeRequest[];
 
-      await h.scrape(request);
+      for (const request of requests) {
+        await h.scrape(request, { onExisting: "replace" });
+      }
 
       expect(await h.storedUrls()).toEqual([]);
     } finally {
