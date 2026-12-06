@@ -1,10 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { type MockSite, mockSite } from "../../../test/mock-site";
 import { type AppConfig, loadConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
+import { BrowserFetcher } from "../fetcher/BrowserFetcher";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
 import type { ContentPipeline } from "../pipelines/types";
 import {
@@ -808,6 +810,40 @@ describe("WebScraperStrategy", () => {
       const events = await crawl({ maxDepth: 0 });
 
       expect(storedUrls(events)).toEqual([ROOT, `${ROOT}guide`]);
+    });
+
+    it("stops llms.txt discovery on the first HTTP 429 without retrying or falling back to a browser", async () => {
+      const browserSpy = vi.spyOn(BrowserFetcher.prototype, "fetch");
+      const retryConfig: AppConfig = {
+        ...config,
+        scraper: {
+          ...config.scraper,
+          fetcher: { ...config.scraper.fetcher, maxRetries: 3, baseDelayMs: 1 },
+        },
+      };
+      site.page("/docs/page.html", html("Page")).respond(
+        "/docs/llms.txt",
+        () =>
+          new HttpResponse("Too many requests", {
+            status: 429,
+            headers: { "retry-after": "0" },
+          }),
+      );
+
+      try {
+        const events = await crawl(
+          { url: `${ROOT}docs/page.html`, maxPages: 1, maxDepth: 0 },
+          new WebScraperStrategy(retryConfig),
+        );
+
+        expect(probes()).toEqual(["/docs/llms.txt"]);
+        expect(site.requestsTo("/docs/llms.txt")).toHaveLength(1);
+        expect(site.wasRequested("/llms.txt")).toBe(false);
+        expect(browserSpy).not.toHaveBeenCalled();
+        expect(storedUrls(events)).toEqual([`${ROOT}docs/page.html`]);
+      } finally {
+        browserSpy.mockRestore();
+      }
     });
   });
 

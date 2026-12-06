@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ProgressCallback } from "../../types";
 import type { AppConfig } from "../../utils/config";
+import { ChallengeError, HttpStatusError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import {
@@ -363,11 +364,12 @@ export class WebScraperStrategy extends BaseScraperStrategy {
   ): Promise<LlmsTxtProbeResult | null> {
     for (const candidate of this.getLlmsTxtCandidates(baseUrl, inputUrl)) {
       try {
-        const { acceptsMimeType: _gate, ...probeOptions } = this.createFetchOptions(
+        const { acceptsMimeType: _gate, ...baseProbeOptions } = this.createFetchOptions(
           { url: candidate, depth: 0 },
           options,
           signal,
         );
+        const probeOptions = { ...baseProbeOptions, failFastOnRateLimit: true };
         const rawContent = await this.fetcher.fetch(candidate, probeOptions);
         if (rawContent.status !== FetchStatus.SUCCESS) {
           logger.debug(`llms.txt probe failed for ${candidate}: ${rawContent.status}`);
@@ -387,6 +389,15 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         );
         return { url: rawContent.source, result };
       } catch (error) {
+        if (
+          (error instanceof HttpStatusError || error instanceof ChallengeError) &&
+          error.statusCode === 429
+        ) {
+          logger.debug(
+            `llms.txt probe stopped after HTTP 429 for ${candidate}; skipping remaining candidates`,
+          );
+          return null;
+        }
         logger.debug(`llms.txt probe failed for ${candidate}: ${error}`);
       }
     }

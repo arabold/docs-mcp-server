@@ -109,6 +109,12 @@ export interface FetchOptions {
    * content-type gating occurs and every successful response is read in full.
    */
   acceptsMimeType?: (mimeType: string) => boolean;
+  /**
+   * When true, an HTTP 429 response fails immediately after the first attempt
+   * without retrying or falling back to a browser. The host pause is still
+   * recorded in HostBackoff for subsequent requests.
+   */
+  failFastOnRateLimit?: boolean;
 }
 
 /**

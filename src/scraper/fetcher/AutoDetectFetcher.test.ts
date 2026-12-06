@@ -172,5 +172,56 @@ describe("AutoDetectFetcher", () => {
       expect(await result).toBe(browserResult);
       expect(axios.get).toHaveBeenCalledTimes(2);
     });
+
+    it("rethrows a 429 immediately without browser fallback when failFastOnRateLimit is set", async () => {
+      const plain429 = Object.assign(new Error("Request failed with status code 429"), {
+        isAxiosError: true,
+        response: {
+          status: 429,
+          headers: { "retry-after": "1000" },
+          data: Readable.from([""]),
+        },
+      });
+      const cases = [
+        { label: "plain 429", response: plain429, expectedClass: HttpStatusError },
+        {
+          label: "challenged 429",
+          response: challenged429(),
+          expectedClass: ChallengeError,
+        },
+      ];
+
+      for (const { label, response, expectedClass } of cases) {
+        vi.mocked(axios.get).mockReset().mockRejectedValueOnce(response);
+        const browserSpy = vi
+          .spyOn(BrowserFetcher.prototype, "fetch")
+          .mockResolvedValue(browserResult);
+
+        const error = await new AutoDetectFetcher(config)
+          .fetch(source, { maxRetries: 3, failFastOnRateLimit: true })
+          .catch((e) => e);
+
+        expect.soft(error, label).toBeInstanceOf(expectedClass);
+        expect.soft(error, label).toMatchObject({ statusCode: 429 });
+        expect.soft(axios.get, label).toHaveBeenCalledTimes(1);
+        expect.soft(browserSpy, label).not.toHaveBeenCalled();
+        browserSpy.mockRestore();
+      }
+    });
+
+    it("still falls back to the browser on a 403 when failFastOnRateLimit is set", async () => {
+      const error403 = new HttpStatusError("forbidden", true, 403);
+      vi.spyOn(HttpFetcher.prototype, "fetch").mockRejectedValueOnce(error403);
+      const browserSpy = vi
+        .spyOn(BrowserFetcher.prototype, "fetch")
+        .mockResolvedValueOnce(browserResult);
+
+      const result = await new AutoDetectFetcher(config).fetch(source, {
+        failFastOnRateLimit: true,
+      });
+
+      expect(result).toBe(browserResult);
+      expect(browserSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

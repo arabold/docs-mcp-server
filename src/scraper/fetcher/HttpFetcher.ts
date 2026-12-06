@@ -430,6 +430,7 @@ export class HttpFetcher implements ContentFetcher {
 
         if (
           attempt < maxRetries &&
+          !(status === 429 && options?.failFastOnRateLimit) &&
           (status === undefined || this.retryableStatusCodes.includes(status)) &&
           !this.nonRetryableErrorCodes.includes(code ?? "")
         ) {

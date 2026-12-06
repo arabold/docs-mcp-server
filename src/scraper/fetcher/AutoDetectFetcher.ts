@@ -65,6 +65,19 @@ export class AutoDetectFetcher implements ContentFetcher {
   }
 
   /**
+   * Checks whether an error represents an HTTP 429 rate-limit response.
+   *
+   * @param error The error the HTTP fetcher threw.
+   * @returns True when the error originated from an HTTP 429 response.
+   */
+  private static isRateLimitError(error: unknown): boolean {
+    return (
+      (error instanceof HttpStatusError || error instanceof ChallengeError) &&
+      error.statusCode === 429
+    );
+  }
+
+  /**
    * Returns the URL whose response caused a fetch failure.
    *
    * @param error The error the HTTP fetcher threw.
@@ -107,6 +120,9 @@ export class AutoDetectFetcher implements ContentFetcher {
         logger.debug(`Using HttpFetcher for: ${source}`);
         return await this.httpFetcher.fetch(source, options);
       } catch (error: unknown) {
+        if (options?.failFastOnRateLimit && AutoDetectFetcher.isRateLimitError(error)) {
+          throw error;
+        }
         const reason = AutoDetectFetcher.browserFallbackReason(error);
         if (reason) {
           logger.info(`🔄 ${reason} for ${source}, falling back to browser fetcher...`);
