@@ -107,9 +107,18 @@ export function createScrapeCommand(cli: Argv) {
           type: "string",
           array: true,
           description:
-            "Glob or regex pattern for URLs to exclude (can be specified multiple times, takes precedence over include). Regex patterns must be wrapped in slashes, e.g. /pattern/.",
+            "Glob or regex pattern for URLs to exclude (can be specified multiple times, takes precedence over include). Regex patterns must be wrapped in slashes, e.g. /pattern/. Globs starting with **/ match only below the scraped URL. Without this option, default patterns exclude changelogs, licenses, and test, build, archive and locale folders.",
           alias: "excludePattern",
           default: [] as string[],
+        })
+        .option("respect-gitignore", {
+          type: "boolean",
+          description:
+            "For file:// directories, skip files matched by .gitignore rules in the " +
+            "indexed folder and below (parent-folder and global rules are not applied). " +
+            "On by default; pass --no-respect-gitignore to index ignored files",
+          alias: "respectGitignore",
+          default: true,
         })
         .option("header", {
           type: "string",
@@ -194,6 +203,7 @@ export function createScrapeCommand(cli: Argv) {
         hasHeaders: (argv.header as string[]).length > 0,
         hasIncludePatterns: (argv.includePattern as string[]).length > 0,
         hasExcludePatterns: (argv.excludePattern as string[]).length > 0,
+        respectGitignore: argv.respectGitignore as boolean,
         useServerUrl: !!serverUrl,
       });
 
@@ -248,12 +258,15 @@ export function createScrapeCommand(cli: Argv) {
               (argv.excludePattern as string[])?.length > 0
                 ? (argv.excludePattern as string[])
                 : undefined,
+            respectGitignore: argv.respectGitignore as boolean,
             headers: Object.keys(headers).length > 0 ? headers : undefined,
             clean: argv.clean as boolean,
           },
         });
 
-        if ("pagesScraped" in result) {
+        if ("pagesScraped" in result && result.warning) {
+          renderTextOutput(`⚠️  ${result.warning}`);
+        } else if ("pagesScraped" in result) {
           renderTextOutput(`Successfully scraped ${result.pagesScraped} pages`);
         } else {
           renderTextOutput(`Scraping job started with ID: ${result.jobId}`);

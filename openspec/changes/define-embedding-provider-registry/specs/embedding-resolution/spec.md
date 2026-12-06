@@ -38,3 +38,8 @@ It also fixed a failure policy that contradicted the rest of the system: absent 
 `embedding-provider-integration` replaces it with a rule that distinguishes a configuration that is provably unusable from one whose credentials may arrive at call time, and that applies one failure policy to both.
 
 **Migration:** the provider-to-environment-variable table moves to the provider registry, where each provider additionally declares whether its credentials may be ambient. The `OpenAI with custom endpoint` scenario is preserved as `Custom endpoint redirects requests` under **Client Construction Invariants**.
+
+### Requirement: Provider Credential Requirements
+**Reason:** The per-provider table of required environment variables was part of **Credential Validation** and is superseded with it by **Credential Preflight**.
+
+**Migration:** the table moves to the provider registry, as described for **Credential Validation**.

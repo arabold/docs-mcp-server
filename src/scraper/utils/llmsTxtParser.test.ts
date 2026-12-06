@@ -172,6 +172,21 @@ Quickstart
       },
     ]);
   });
+
+  it("parses lines with long runs of inner whitespace in linear time", () => {
+    // Both patterns used to backtrack quadratically on such lines, which
+    // blocked the event loop for minutes on a few hundred kilobytes.
+    const spaces = " ".repeat(200_000);
+    const result = parseLlmsTxt(`# Project
+
+## Docs${spaces}x
+- [Guide](https://example.com/guide): Intro${spaces}x
+`);
+
+    expect(result.sections.map((section) => section.title)).toEqual([`Docs${spaces}x`]);
+    expect(result.links).toHaveLength(1);
+    expect(result.links[0].description).toBe(`Intro${spaces}x`);
+  });
 });
 
 describe("isLlmsTxtUrl", () => {

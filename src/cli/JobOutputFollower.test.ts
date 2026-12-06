@@ -1,15 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
-import { type PipelineJob, PipelineJobStatus } from "../pipeline/types";
-import type { ScraperProgressEvent } from "../scraper/types";
+import {
+  type PipelineJob,
+  PipelineJobStatus,
+  type PublicScraperProgressEvent,
+} from "../pipeline/types";
 import { JobOutputFollower } from "./JobOutputFollower";
 
 function job(id: string, status = PipelineJobStatus.RUNNING): PipelineJob {
   return { id, library: id, version: null, status } as PipelineJob;
 }
 
-const progress = { pagesScraped: 1, totalPages: 3 } as ScraperProgressEvent;
+const progress = { pagesScraped: 1, totalPages: 3 } as PublicScraperProgressEvent;
 
 describe("JobOutputFollower", () => {
   let eventBus: EventBusService;

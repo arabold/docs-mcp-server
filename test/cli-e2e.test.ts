@@ -1,5 +1,12 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -188,6 +195,35 @@ describe("CLI E2E", () => {
     }
     // Two CLI processes; generous for CI runners, which are several times slower
   }, 60000);
+
+  it("prints a warning instead of success when a scrape stores no documents", async () => {
+    // Resolved, because on macOS the temp directory sits behind a symlink and
+    // the file access policy does not follow symlinks by default.
+    const storePath = realpathSync(mkdtempSync(path.join(tmpdir(), "cli-e2e-empty-")));
+    const configPath = writeTestConfig(storePath);
+    const inbox = path.join(storePath, "inbox");
+    mkdirSync(path.join(inbox, "test"), { recursive: true });
+    writeFileSync(path.join(inbox, "test", "page.md"), "# Page\n\nExcluded by default.");
+
+    try {
+      const result = await runCli([
+        "scrape",
+        "inbox",
+        `file://${inbox}`,
+        "--store-path",
+        storePath,
+        "--config",
+        configPath,
+      ]);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("No documents were stored for inbox");
+      expect(result.stdout).toContain("`**/test/**`");
+      expect(result.stdout).not.toContain("Successfully scraped");
+    } finally {
+      rmSync(storePath, { recursive: true, force: true });
+    }
+  }, 30000);
 
   describe("when Chromium cannot start", () => {
     // Every launch fails at once, without needing a real browser.

@@ -7,8 +7,11 @@
 
 import type { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
-import { type PipelineJob, PipelineJobStatus } from "../pipeline/types";
-import type { ScraperProgressEvent } from "../scraper/types";
+import {
+  type PipelineJob,
+  PipelineJobStatus,
+  type PublicScraperProgressEvent,
+} from "../pipeline/types";
 import { logger } from "../utils/logger";
 import { sanitizeErrorMessage } from "./sanitizer";
 import { TelemetryEvent, telemetry } from "./telemetry";
@@ -105,7 +108,7 @@ export class TelemetryService {
    */
   private handleJobProgress(_event: {
     job: PipelineJob;
-    progress: ScraperProgressEvent;
+    progress: PublicScraperProgressEvent;
   }): void {
     // Currently no telemetry needed for progress events
     // This handler is here for future extensibility

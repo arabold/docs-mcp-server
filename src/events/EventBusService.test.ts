@@ -3,12 +3,16 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type InternalPipelineJob, PipelineJobStatus } from "../pipeline/types";
-import { PageOutcome, type ScraperProgressEvent } from "../scraper/types";
+import {
+  type PipelineJob,
+  PipelineJobStatus,
+  type PublicScraperProgressEvent,
+} from "../pipeline/types";
+import { PageOutcome } from "../scraper/types";
 import { EventBusService } from "./EventBusService";
 import { EventType } from "./types";
 
-const job: InternalPipelineJob = {
+const job: PipelineJob = {
   id: "test-job-1",
   status: PipelineJobStatus.RUNNING,
   library: "test-lib",
@@ -29,13 +33,9 @@ const job: InternalPipelineJob = {
     scope: "subpages",
     followRedirects: true,
   },
-  abortController: new AbortController(),
-  completionPromise: Promise.resolve(),
-  resolveCompletion: () => {},
-  rejectCompletion: () => {},
 };
 
-const progress: ScraperProgressEvent = {
+const progress: PublicScraperProgressEvent = {
   pagesScraped: 10,
   totalPages: 100,
   totalDiscovered: 150,

@@ -42,10 +42,16 @@ export interface ScrapeToolOptions {
     /**
      * Patterns for excluding URLs during scraping. Exclude takes precedence over include.
      * If not specified, default patterns exclude common files (CHANGELOG.md, LICENSE, etc.)
-     * and folders (archive, deprecated, i18n locales, etc.).
+     * and folders (archive, deprecated, i18n locales, etc.); any value, even an empty
+     * list, replaces them. Globs starting with `**\/` match only below the scraped URL.
      * Regex patterns must be wrapped in slashes, e.g. /pattern/.
      */
     excludePatterns?: string[];
+    /**
+     * Respect per-directory `.gitignore` rules when crawling local directories.
+     * Defaults to true for a new `file://` scrape.
+     */
+    respectGitignore?: boolean;
     /** Preserve URL hash fragments for hash-routed SPA documentation sites. */
     preserveHashes?: boolean;
     /**
@@ -75,6 +81,8 @@ export interface ScrapeToolOptions {
 export interface ScrapeResult {
   /** Indicates the number of pages scraped if waitForCompletion was true and the job succeeded. May be 0 or inaccurate if job failed or waitForCompletion was false. */
   pagesScraped: number;
+  /** Set when the job completed without storing searchable content, saying why. */
+  warning?: string | null;
 }
 
 /** Return type for ScrapeTool.execute */
@@ -136,6 +144,8 @@ export class ScrapeTool {
         scrapeMode: scraperOptions?.scrapeMode ?? ScrapeMode.Auto, // Pass scrapeMode enum
         includePatterns: scraperOptions?.includePatterns,
         excludePatterns: scraperOptions?.excludePatterns,
+        // On for a new local scrape; it has no effect on other sources.
+        respectGitignore: scraperOptions?.respectGitignore ?? url.startsWith("file://"),
         preserveHashes: scraperOptions?.preserveHashes,
         headers: scraperOptions?.headers, // <-- propagate headers
         clean: scraperOptions?.clean, // <-- propagate clean option
@@ -156,6 +166,7 @@ export class ScrapeTool {
         );
         return {
           pagesScraped: finalPagesScraped,
+          warning: finalJob?.warning ?? null,
         };
       } catch (error) {
         logger.error(`❌ Job ${jobId} failed or was cancelled: ${error}`);

@@ -23,7 +23,12 @@ import {
 } from "../pipelines/capability";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
 import type { ContentPipeline, PipelineResult } from "../pipelines/types";
-import type { QueueItem, ScraperOptions, ScraperProgressEvent } from "../types";
+import type {
+  QueueItem,
+  ScraperOptions,
+  ScraperProgressEvent,
+  ScrapeSummary,
+} from "../types";
 import { convertToString } from "../utils/buffer";
 import {
   isLlmsTxtCompanionUrl,
@@ -389,10 +394,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     return null;
   }
 
-  private createLlmsTxtQueueItems(
+  private async createLlmsTxtQueueItems(
     options: ScraperOptions,
     probe: LlmsTxtProbeResult,
-  ): QueueItem[] {
+  ): Promise<QueueItem[]> {
     const items: QueueItem[] = [];
 
     for (const link of probe.result.links) {
@@ -410,7 +415,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         if (!this.canProcessDiscoveredLink(targetUrl)) {
           continue;
         }
-        if (!this.shouldProcessUrl(targetUrl.href, options)) {
+        if (!(await this.admitLink(targetUrl.href, options))) {
           continue;
         }
         if (this.shouldFollowLinkFn) {
@@ -426,10 +431,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     return items;
   }
 
-  private consumePendingLlmsTxtQueueItems(
+  private async consumePendingLlmsTxtQueueItems(
     item: QueueItem,
     options: ScraperOptions,
-  ): QueueItem[] {
+  ): Promise<QueueItem[]> {
     if (item.depth !== 0) {
       return [];
     }
@@ -509,8 +514,20 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       const effectiveSource = this.resolvePageIdentity(fetchedSource, rawContent);
       if (this.isRequestedRoot(item, options)) {
         this.updateCanonicalBaseUrl(effectiveSource, options);
+        // Patterns are measured from the folder of the URL the bytes came
+        // from: `/old/guide.md` keeps `/old/`, which its identity `/old/guide`
+        // would not. A redirect to a page, such as `/test/` to `/test/intro`,
+        // keeps the page's folder.
+        const startUrl = new URL(fetchedSource);
+        if (
+          startUrl.pathname !== new URL(url).pathname &&
+          !startUrl.pathname.endsWith("/")
+        ) {
+          startUrl.pathname = startUrl.pathname.replace(/\/[^/]*$/, "/");
+        }
+        this.redirectedStartUrl = startUrl;
       }
-      const llmsTxtQueueItems = this.consumePendingLlmsTxtQueueItems(item, options);
+      const llmsTxtQueueItems = await this.consumePendingLlmsTxtQueueItems(item, options);
 
       logger.debug(
         `Fetch result for ${url}: status=${rawContent.status}, etag=${rawContent.etag || "none"}`,
@@ -626,10 +643,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
               return [];
             }
 
-            // Use the base class's shouldProcessUrl which handles scope + include/exclude patterns
-            if (!this.shouldProcessUrl(targetUrl.href, options)) {
-              return [];
-            }
+            // Scope and patterns are applied when the base admits the links.
             // Apply optional custom filter function if provided
             if (this.shouldFollowLinkFn) {
               const baseUrl = this.canonicalBaseUrl ?? new URL(options.url);
@@ -668,7 +682,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<ScrapeSummary> {
     this.pendingLlmsTxtProbe = null;
     this.pendingLlmsTxtProbe = await this.probeLlmsTxt(
       options.url,
@@ -677,7 +691,7 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       signal,
     );
 
-    await super.scrape(options, progressCallback, signal);
+    return super.scrape(options, progressCallback, signal);
   }
 
   private async processRootArchive(
@@ -724,34 +738,25 @@ export class WebScraperStrategy extends BaseScraperStrategy {
 
     // Delegate to LocalFileStrategy
     const localUrl = `file://${tempFile}`;
-    const localItem = { ...item, url: localUrl };
-    const localOptions = {
-      ...options,
-      internalAllowedFileRoots: [...(options.internalAllowedFileRoots ?? []), tempFile],
+    // The temp copy is the application's own file, so it bypasses the file
+    // access policy. The bypass rides on the queue item, which callers never
+    // supply, rather than on the scraper options, which they do.
+    const localItem = {
+      ...item,
+      url: localUrl,
+      internalAllowedFileRoots: [...(item.internalAllowedFileRoots ?? []), tempFile],
     };
 
-    const result = await this.localFileStrategy.processItem(
-      localItem,
-      localOptions,
-      signal,
-    );
+    const result = await this.localFileStrategy.processItem(localItem, options, signal);
 
-    // We need to fix up the links to point back to something meaningful?
-    // If we process a zip, we get file:///tmp/.../file.txt
-    // These links are only useful if we continue to treat them as local files for this session.
-    // But `WebScraper` expects http links usually?
-    // Actually, if we return file:// links, the queue might try to fetch them.
-    // `WebScraperStrategy` handles http/https. `LocalFileStrategy` handles file://.
-    // If we return file:// links, the scraper will need to route them to `LocalFileStrategy`.
-    // The `ScraperService` uses `ScraperRegistry` to pick strategy.
-    // So file:// links will work!
-
+    // The members are `file://` URLs inside the temporary copy. This crawl
+    // fetches every queued URL through this strategy, which cannot read them,
+    // so none is queued: the archive yields no pages over HTTP(S) until the
+    // crawl routes its members to `LocalFileStrategy`.
     return {
       ...result,
       url: item.url, // Keep original URL as the source of this item
-      links: result.links,
-      internalAllowedFileRoots: [tempFile],
-      // links are file://...
+      links: [],
     };
   }
 

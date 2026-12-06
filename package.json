@@ -1,6 +1,6 @@
 {
   "name": "@arabold/docs-mcp-server",
-  "version": "3.5.0",
+  "version": "3.6.0",
   "description": "MCP server for fetching and searching documentation",
   "type": "module",
   "bin": {
@@ -85,6 +85,7 @@
     "gray-matter": "^4.0.3",
     "header-generator": "^2.1.89",
     "iconv-lite": "^0.7.3",
+    "ignore": "7.0.17",
     "jose": "^6.2.13",
     "jsdom": "^29.1.1",
     "langchain": "^1.5.19",
@@ -160,7 +161,7 @@
     "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.14"
   },
   "allowScripts": {
     "better-sqlite3": false,

@@ -12,19 +12,31 @@ incompatible embeddings are never mixed with new ones.
 ### Requirement: Embedding Metadata Persistence
 The system SHALL persist embedding model metadata to the SQLite `metadata` table after successful embedding initialization. The metadata SHALL include the configured model specification and the resolved effective vector dimension used by the database. The system SHALL update this metadata atomically with successful initialization, not during partial or failed initialization.
 
-The persisted dimension SHALL be the same dimension used for `documents_vec` table creation and vector normalization. For known fixed-output models this is the known dimension unless explicitly overridden. For unknown or variable-dimension models this is the runtime-detected provider output dimension on first successful initialization unless explicitly overridden. On later startups with the same model and no explicit dimension change, the persisted dimension SHALL be reused as the locked database dimension without probing the provider.
+The persisted dimension SHALL be the same dimension used for `documents_vec` table creation and vector normalization.
 
 #### Scenario: Persist fixed known model metadata
-- **WHEN** embeddings initialize successfully with `openai:text-embedding-3-small`
+- **WHEN** embeddings initialize successfully with `openai:text-embedding-3-small`, a known fixed-output model
 - **AND** no explicit dimension override is configured
 - **THEN** the system SHALL persist `embedding_model = "openai:text-embedding-3-small"`
-- **AND** the system SHALL persist `embedding_dimension = "1536"`
+- **AND** the system SHALL persist `embedding_dimension = "1536"`, the known dimension
 
 #### Scenario: Persist runtime-detected model metadata
-- **WHEN** embeddings initialize successfully with `openai:custom-embedding-model`
+- **WHEN** embeddings initialize successfully for the first time with `openai:custom-embedding-model`, an unknown or variable-dimension model
+- **AND** no explicit dimension override is configured
 - **AND** the provider returns a 1024-dimensional startup probe
 - **THEN** the system SHALL persist `embedding_model = "openai:custom-embedding-model"`
-- **AND** the system SHALL persist `embedding_dimension = "1024"`
+- **AND** the system SHALL persist `embedding_dimension = "1024"`, the runtime-detected provider output dimension
+
+#### Scenario: Explicit override determines the persisted dimension
+- **WHEN** embeddings initialize successfully with a known, unknown or variable-dimension model
+- **AND** `embeddings.vectorDimension` is explicitly configured as 768
+- **THEN** the system SHALL persist `embedding_dimension = "768"`
+
+#### Scenario: Later startup reuses the persisted dimension
+- **WHEN** stored metadata contains `embedding_model = "openai:custom-embedding-model"` and `embedding_dimension = "1024"`
+- **AND** a later startup uses the same model with no explicit dimension change
+- **THEN** the system SHALL reuse 1024 as the locked database dimension
+- **AND** the system SHALL NOT probe the provider
 
 #### Scenario: Do not persist metadata on initialization failure
 - **WHEN** embedding initialization fails before completion
@@ -56,15 +68,15 @@ On first startup, or when upgrading from a database that does not yet contain em
 - **THEN** the system SHALL treat this as a first-run scenario and silently initialize the metadata
 
 ### Requirement: Model Change Detection
-The system SHALL compare the stored embedding model metadata against the current configured model specification and any explicit vector dimension override during startup. The comparison SHALL happen after database migrations but before vector table creation, vector table mutation, prepared statement initialization, provider startup probing, or vector search use.
+During startup, after database migrations but before vector table creation or mutation, prepared statement initialization, provider startup probing, or vector search, the system SHALL compare the stored embedding metadata with the configured model specification and any explicit vector dimension override.
 
-If the stored model specification differs from the current configured model, or if an explicitly configured vector dimension differs from the stored dimension, the system SHALL throw `EmbeddingModelChangedError`. The error SHALL include the stored model, current model, stored dimension, and current resolved dimension. When the model changed and its dimension is neither known from the known-model table nor explicitly configured, the system SHALL report the current dimension as unknown instead of the configured default, because startup does not probe a changed model before confirmation. If the stored model specification matches and no explicit dimension override changed, the system SHALL use the stored dimension as the current resolved dimension and SHALL NOT probe the provider during startup.
+If the stored model specification differs from the configured one, or an explicitly configured vector dimension differs from the stored one, the system SHALL throw `EmbeddingModelChangedError`.
 
 #### Scenario: Model name change is detected
 - **WHEN** stored metadata contains `embedding_model = "openai:text-embedding-3-small"`
 - **AND** current configuration uses `gemini:embedding-001`
 - **THEN** the system SHALL throw `EmbeddingModelChangedError`
-- **AND** the error SHALL include both model names
+- **AND** the error SHALL include the stored model, current model, stored dimension, and current resolved dimension
 
 #### Scenario: Resolved dimension change is detected
 - **WHEN** stored metadata contains `embedding_model = "openai:custom-embedding-model"`
@@ -78,14 +90,16 @@ If the stored model specification differs from the current configured model, or 
 - **WHEN** stored metadata contains `embedding_model = "openai:NovaSearch/stella_en_400M_v5"`
 - **AND** stored metadata contains `embedding_dimension = "6144"`
 - **AND** current configuration uses `openai:NovaSearch/stella_en_400M_v5`
+- **AND** no explicit dimension override changed
 - **THEN** startup SHALL proceed without model-change confirmation
+- **AND** the system SHALL use the stored dimension 6144 as the current resolved dimension
 - **AND** the system SHALL NOT probe the provider during startup
 
 #### Scenario: Changed model with a dimension not known yet
 - **WHEN** stored metadata contains `embedding_model = "openai:text-embedding-3-small"` with `embedding_dimension = "1536"`
 - **AND** current configuration uses `openai:custom-embedding-model`, which is not in the known-model table
 - **AND** no explicit dimension override is configured
-- **THEN** the system SHALL throw `EmbeddingModelChangedError` without probing the provider
+- **THEN** the system SHALL throw `EmbeddingModelChangedError` without probing the provider, because startup does not probe a changed model before confirmation
 - **AND** the error SHALL report the current dimension as unknown, not the configured default
 
 #### Scenario: Model changed, same dimension
@@ -116,7 +130,7 @@ If the stored model specification differs from the current configured model, or 
 - **AND** startup SHALL proceed normally (silent initialization applies)
 
 ### Requirement: Explicit Acceptance Without a Prompt
-The default command, `mcp` and `worker` SHALL accept a `--accept-model-change` flag and the `DOCS_MCP_ACCEPT_MODEL_CHANGE` environment variable. When either accepts the change, the system SHALL invalidate vectors and continue startup as after an interactive confirmation, without prompting, in interactive and non-interactive mode alike. The flag SHALL win over the environment variable, so `--no-accept-model-change` rejects the opt-in from the environment. The opt-in SHALL NOT be a config file setting.
+The default command, `mcp` and `worker` SHALL accept a `--accept-model-change` flag and the `DOCS_MCP_ACCEPT_MODEL_CHANGE` environment variable. When either accepts the change, the system SHALL invalidate vectors and continue startup as after an interactive confirmation, without prompting. The flag SHALL win over the environment variable: `--no-accept-model-change` rejects the opt-in from the environment. The opt-in SHALL NOT be a config file setting.
 
 #### Scenario: Accepted by flag without a TTY
 - **WHEN** a model change is detected
@@ -124,6 +138,12 @@ The default command, `mcp` and `worker` SHALL accept a `--accept-model-change` f
 - **AND** the server was started with `--accept-model-change`
 - **THEN** the system SHALL invalidate all existing vectors and update the metadata
 - **AND** startup SHALL proceed
+
+#### Scenario: Accepted by flag in a terminal
+- **WHEN** a model change is detected
+- **AND** `process.stdout.isTTY` is truthy
+- **AND** the server was started with `--accept-model-change`
+- **THEN** the system SHALL invalidate all existing vectors and update the metadata without prompting
 
 #### Scenario: Accepted by environment variable
 - **WHEN** a model change is detected
@@ -137,11 +157,7 @@ The default command, `mcp` and `worker` SHALL accept a `--accept-model-change` f
 - **THEN** the system SHALL fail startup without invalidating vectors
 
 ### Requirement: Non-Interactive Startup Failure
-When an `EmbeddingModelChangedError` is thrown, the change is not accepted explicitly, and `process.stdout.isTTY` is falsy (non-interactive mode, e.g., MCP/stdio or a container), the system SHALL fail startup entirely with a descriptive error message. The error message SHALL include:
-
-- The previous model and dimension
-- The current model and dimension, when known
-- Instructions to confirm the change with `--accept-model-change` or `DOCS_MCP_ACCEPT_MODEL_CHANGE=true`, or by starting the server in a terminal
+When an `EmbeddingModelChangedError` is thrown, the change is not accepted explicitly, and `process.stdout.isTTY` is falsy (non-interactive mode, e.g., MCP/stdio or a container), the system SHALL fail startup entirely with a descriptive error message that states the previous and current model and dimension and how to confirm the change.
 
 The system SHALL NOT fall back to FTS-only mode, SHALL NOT silently proceed, and SHALL NOT invalidate vectors without explicit confirmation.
 
@@ -149,8 +165,9 @@ The system SHALL NOT fall back to FTS-only mode, SHALL NOT silently proceed, and
 - **WHEN** a model change is detected
 - **AND** `process.stdout.isTTY` is falsy
 - **THEN** the system SHALL terminate startup with an error
-- **AND** the error message SHALL include the previous and current model/dimension values
-- **AND** the error message SHALL name `--accept-model-change` and `DOCS_MCP_ACCEPT_MODEL_CHANGE`
+- **AND** the error message SHALL include the previous model and dimension
+- **AND** the error message SHALL include the current model and dimension, when known
+- **AND** the error message SHALL instruct the user to confirm the change with `--accept-model-change` or `DOCS_MCP_ACCEPT_MODEL_CHANGE=true`, or by starting the server in a terminal
 
 #### Scenario: Model change in piped output
 - **WHEN** a model change is detected
@@ -158,15 +175,15 @@ The system SHALL NOT fall back to FTS-only mode, SHALL NOT silently proceed, and
 - **THEN** the system SHALL treat this as non-interactive and fail startup
 
 ### Requirement: Interactive Confirmation Flow
-When an `EmbeddingModelChangedError` is thrown, the change is not accepted explicitly, and `process.stdout.isTTY` is truthy (interactive mode), the CLI layer SHALL display a warning and prompt for explicit user confirmation before proceeding.
-
-The prompt flow SHALL be:
-1. Display the previous and current model/dimension values
-2. Explain the consequences: all existing embedding vectors will be invalidated and libraries must be re-scraped to restore vector search
-3. Prompt with `Proceed with model change? (y/N)` where the default is `N` (abort)
-4. Only `y` or `Y` SHALL be accepted as confirmation
+When an `EmbeddingModelChangedError` is thrown, the change is not accepted explicitly, and `process.stdout.isTTY` is truthy (interactive mode), the CLI layer SHALL display a warning and prompt for explicit user confirmation before proceeding. The prompt SHALL default to abort, and only `y` or `Y` SHALL be accepted as confirmation.
 
 On confirmation, the system SHALL invoke vector invalidation and update the metadata, then retry initialization. On abort, the system SHALL exit with an error.
+
+#### Scenario: Warning and prompt shown interactively
+- **WHEN** a model change is detected in interactive mode
+- **THEN** the CLI SHALL first display the previous and current model/dimension values
+- **AND** it SHALL explain the consequences: all existing embedding vectors will be invalidated and libraries must be re-scraped to restore vector search
+- **AND** it SHALL then prompt with `Proceed with model change? (y/N)` where the default is `N` (abort)
 
 #### Scenario: User confirms model change interactively
 - **WHEN** a model change is detected in interactive mode
@@ -188,24 +205,19 @@ On confirmation, the system SHALL invoke vector invalidation and update the meta
 - **THEN** the system SHALL treat the response as a rejection (same as `N`)
 
 ### Requirement: Vector Invalidation on Confirmed Change
-When a model or dimension change is confirmed (via the interactive prompt or explicit acceptance), the system SHALL invalidate all existing embedding vectors:
+When a model or dimension change is confirmed (via the interactive prompt or explicit acceptance), the system SHALL clear all stored embedding blobs and update the stored `embedding_model` and `embedding_dimension` atomically in a transaction, and drop and recreate the `documents_vec` virtual table as empty immediately after the blobs are cleared (outside the transaction, which SQLite does not support for virtual table DDL).
 
-1. Execute `UPDATE documents SET embedding = NULL` to clear all stored embedding blobs
-2. Drop and recreate the `documents_vec` virtual table as empty (no backfill)
-3. Update the `metadata` table with the new `embedding_model` and `embedding_dimension` values
-4. Log a message indicating vectors have been invalidated and re-scraping is required
-
-These operations SHALL be performed atomically in a transaction (except for the virtual table DDL, which SQLite does not support in transactions; the table drop/create SHALL happen immediately after the UPDATE).
-
-After invalidation, the system SHALL continue startup. Documents remain fully searchable via full-text search. Vector search results will be empty until libraries are re-scraped.
+After invalidation, the system SHALL continue startup.
 
 #### Scenario: Full vector invalidation
 - **WHEN** a model change is confirmed
 - **AND** 10,000 documents have existing embeddings
 - **THEN** all 10,000 `documents.embedding` values SHALL be set to NULL
-- **AND** `documents_vec` SHALL be recreated as empty
+- **AND** `documents_vec` SHALL be recreated as empty, with no backfill
 - **AND** the metadata SHALL be updated to the new model and dimension
+- **AND** a message SHALL be logged that vectors have been invalidated and re-scraping is required
 - **AND** FTS search SHALL continue working for all documents
+- **AND** vector search results SHALL stay empty until libraries are re-scraped
 
 #### Scenario: Post-invalidation search behavior
 - **WHEN** vectors have been invalidated
@@ -214,7 +226,7 @@ After invalidation, the system SHALL continue startup. Documents remain fully se
 - **AND** vector similarity search SHALL return no results (empty vec table)
 
 ### Requirement: Runtime-Configurable Vector Table
-The system SHALL create the SQLite vector table with the current resolved effective vector dimension. The table DDL SHALL use `float[N]` where `N` is the resolved effective dimension. The system SHALL create the table only after the effective dimension has been resolved and model-change safety checks have passed.
+The system SHALL create the SQLite vector table with the current resolved effective vector dimension. The system SHALL create the table only after the effective dimension has been resolved and model-change safety checks have passed.
 
 If the resolved effective dimension changes relative to stored embedding metadata, the system SHALL refuse to reuse the existing vector table until the user confirms reindexing or reset behavior through the existing model-change flow.
 

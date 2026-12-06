@@ -23,6 +23,7 @@ import {
   aggregateStatus,
   displayUrl,
   formatRelativeTime,
+  isLocalFileUrl,
   MASKED_HEADER_VALUE,
 } from "./format";
 
@@ -212,6 +213,16 @@ export function ScrapeConfigPanel({
           <div className="v">
             {(options?.preserveHashes ?? version.preserveHashes) ? "yes" : "no"}
           </div>
+
+          {/* Local-only, but a value stored for a web source stays visible. */}
+          {isLocalFileUrl(sourceUrl) || options?.respectGitignore ? (
+            <>
+              <div className="k">
+                <b>Respect .gitignore</b>
+              </div>
+              <div className="v">{options?.respectGitignore ? "yes" : "no"}</div>
+            </>
+          ) : null}
 
           <div className="k">
             <b>Indexed</b>

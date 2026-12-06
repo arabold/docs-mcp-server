@@ -136,8 +136,6 @@ The blocklist SHALL NOT be consulted for any request whose Playwright `resourceT
 
 The blocklist SHALL be governed by exactly one user-facing configuration key, `scraper.skipKnownTrackers`, a boolean defaulting to `true`. When the value is `true`, the blocklist branch in the route-interception pipeline is evaluated for every sub-resource. When the value is `false`, the blocklist branch is skipped entirely and sub-resources proceed to the remaining gates (resource-type abort, cache lookup, fetch) as if the blocklist were not present.
 
-No other configuration key SHALL allow callers to add to, remove from, or otherwise modify the contents of the built-in blocklist in v1. The existing `excludePatterns` SHALL continue to govern only discovered crawl URLs and SHALL NOT influence sub-resource filtering.
-
 #### Scenario: Default-on blocks a tracker request
 - **GIVEN** `scraper.skipKnownTrackers` is at its default value
 - **WHEN** a page requests `https://www.google-analytics.com/analytics.js`
@@ -155,6 +153,10 @@ No other configuration key SHALL allow callers to add to, remove from, or otherw
 - **WHEN** a page requests that target
 - **THEN** the access-policy reject still applies
 - **AND** the request is aborted by the access-policy gate
+
+### Requirement: The blocklist contents are not configurable
+
+No other configuration key SHALL allow callers to add to, remove from, or otherwise modify the contents of the built-in blocklist in v1. The existing `excludePatterns` SHALL continue to govern only discovered crawl URLs and SHALL NOT influence sub-resource filtering.
 
 #### Scenario: excludePatterns remains unaffected
 - **GIVEN** a user supplies `excludePatterns: ["**/widget.kapa.ai/**"]`

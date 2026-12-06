@@ -39,12 +39,40 @@ export enum ScrapeMode {
 /**
  * Strategy interface for implementing different scraping behaviors
  */
+/**
+ * Why a discovered link was not followed. Covers the checks whose outcome
+ * depends on the caller's options; links dropped for being archives, media or
+ * too deep are not reported here.
+ */
+export type LinkRejection =
+  | { check: "scope"; scope: "subpages" | "hostname" | "domain" }
+  | { check: "exclude"; pattern: string }
+  | { check: "include" }
+  | { check: "llms-companion" }
+  | { check: "hidden" }
+  | { check: "symlink" }
+  | { check: "gitignore" };
+
+/** What a finished scrape reports beyond its progress events. */
+export interface ScrapeSummary {
+  /**
+   * Rejected links grouped by reason, most frequent first. Counts discoveries,
+   * so a URL linked from several pages counts once per page.
+   */
+  rejections: Array<{ rejection: LinkRejection; count: number }>;
+}
+
 export interface ScraperStrategy {
+  /**
+   * Crawls from `options.url`, reporting each page through `progressCallback`.
+   *
+   * @returns Why discovered links were rejected, for diagnosing an empty result.
+   */
   scrape(
     options: ScraperOptions,
     progressCallback: ProgressCallback<ScraperProgressEvent>,
     signal?: AbortSignal, // Add optional signal
-  ): Promise<void>;
+  ): Promise<ScrapeSummary>;
 
   /**
    * Cleanup resources used by this strategy (e.g., pipeline browser instances).
@@ -109,6 +137,12 @@ export interface ScraperOptions {
    */
   excludePatterns?: string[];
   /**
+   * Respect per-directory `.gitignore` rules when crawling local directories.
+   * The CLI, MCP tool and web UI turn it on for a new scrape. Unset means off,
+   * so a library stored before the option existed keeps its pages on refresh.
+   */
+  respectGitignore?: boolean;
+  /**
    * Custom HTTP headers to send with each HTTP request (e.g., for authentication).
    * Keys are header names, values are header values.
    */
@@ -136,10 +170,6 @@ export interface ScraperOptions {
    * @default true
    */
   clean?: boolean;
-  /**
-   * Internal-only allowlist roots for application-managed temporary files.
-   */
-  internalAllowedFileRoots?: string[];
 }
 
 /** Options that only steer a single run, never stored or resubmitted. */
@@ -222,6 +252,12 @@ export enum PageOutcome {
   Absent = "absent",
   /** Fetched successfully but yielded no content. The page exists and is empty. */
   Empty = "empty",
+  /**
+   * The crawl's current options no longer admit this stored page — it now
+   * matches an exclude pattern, say, or sits behind a file-access setting that
+   * was turned off. Never fetched. During a refresh the stored page is deleted.
+   */
+  Excluded = "excluded",
   /** No pipeline can read this content type, so the body was never downloaded. */
   Skipped = "skipped",
   /** Processing failed and the error was ignored under `ignoreErrors`. */
@@ -292,7 +328,8 @@ export interface ScraperProgressEvent {
   pageId?: number;
   /**
    * Indicates the stored page is to be deleted: a 404 during refresh or a
-   * broken link, or a container that an older version stored as a page.
+   * broken link, a page the crawl's options no longer admit, or a container
+   * that an older version stored as a page.
    */
   deleted?: boolean;
 }

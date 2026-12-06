@@ -1,4 +1,5 @@
 import { Minimatch } from "minimatch";
+import type { LinkRejection } from "../types";
 import { getEffectiveExclusionPatterns } from "./defaultPatterns";
 
 /**
@@ -85,27 +86,47 @@ export function patternToRegExp(pattern: string): RegExp {
 const URL_WITH_PROTOCOL_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 /**
+ * A path or URL, normalized once so each pattern can test it directly.
+ */
+interface MatchTarget {
+  /** Full URLs as given; paths with a leading `/`. What regexes test. */
+  forRegex: string;
+  /** The same without a leading `/`. What globs test. */
+  forGlob: string;
+}
+
+function toMatchTarget(path: string): MatchTarget {
+  // Paths always match from a leading slash, but full URLs (with scheme) stay
+  // untouched so anchored regex patterns like `^https://` still match.
+  const forRegex =
+    URL_WITH_PROTOCOL_RE.test(path) || path.startsWith("/") ? path : `/${path}`;
+  return { forRegex, forGlob: forRegex.replace(/^\//, "") };
+}
+
+/**
+ * Checks if a normalized path or URL matches one pattern: a regex wrapped in
+ * `/.../`, or a glob, whose leading `/` is ignored like the path's.
+ */
+function matchesTarget(target: MatchTarget, pattern: string): boolean {
+  if (isRegexPattern(pattern)) {
+    return patternToRegExp(pattern).test(target.forRegex);
+  }
+  const glob = pattern.startsWith("/") ? pattern.slice(1) : pattern;
+  return getGlobMatcher(glob).match(target.forGlob);
+}
+
+/**
  * Checks if a given path matches any pattern in the list.
  * For globs, uses minimatch. For regex, uses RegExp.
+ *
+ * @param path The path or full URL to test.
+ * @param patterns Globs, or regexes wrapped in `/.../`.
+ * @returns Whether any pattern matches.
  */
 export function matchesAnyPattern(path: string, patterns?: string[]): boolean {
   if (!patterns || patterns.length === 0) return false;
-  // Always match from a leading slash for path-based globs, but leave full
-  // URLs (with scheme) untouched so anchored regex patterns like `^https://`
-  // still match.
-  const isFullUrl = URL_WITH_PROTOCOL_RE.test(path);
-  const normalizedPath = isFullUrl || path.startsWith("/") ? path : `/${path}`;
-  return patterns.some((pattern) => {
-    if (isRegexPattern(pattern)) {
-      return patternToRegExp(pattern).test(normalizedPath);
-    }
-    // For glob patterns:
-    // - If pattern starts with '/', strip leading slash from BOTH pattern and path for minimatch
-    // - Otherwise, strip leading slash only from path
-    const pathForMatch = normalizedPath.replace(/^\//, "");
-    const patternForMatch = pattern.startsWith("/") ? pattern.slice(1) : pattern;
-    return getGlobMatcher(patternForMatch).match(pathForMatch);
-  });
+  const target = toMatchTarget(path);
+  return patterns.some((pattern) => matchesTarget(target, pattern));
 }
 
 /**
@@ -125,67 +146,101 @@ export function matchesAnyHostPattern(value: string, patterns?: string[]): boole
   });
 }
 
-/**
- * Extracts the path and query from a URL string (no domain).
- */
-export function extractPathAndQuery(url: string): string {
+/** The normalized strings one link is matched against. */
+interface LinkTargets {
+  /** The full URL and the absolute path with query: what anchored patterns test. */
+  anchored: MatchTarget[];
+  /** The path with query below the root folder; the whole path outside it. */
+  relative: MatchTarget;
+  /** The file name, for `file://` links only. Globs also test it. */
+  basename?: MatchTarget;
+}
+
+function getLinkTargets(url: string, rootDirectory?: string): LinkTargets {
+  let pathname: string;
+  let search = "";
+  let basename: string | undefined;
   try {
     const u = new URL(url);
-    return u.pathname + (u.search || "");
+    pathname = u.pathname;
+    search = u.search;
+    if (u.protocol === "file:") {
+      basename = pathname.split("/").pop() || undefined;
+    }
   } catch {
-    return url; // fallback: return as-is
+    // Not a URL: a path relative to its repository or wiki.
+    pathname = url.startsWith("/") ? url : `/${url}`;
   }
+  const absolutePath = toMatchTarget(pathname + search);
+  const relative =
+    rootDirectory && pathname.startsWith(rootDirectory)
+      ? toMatchTarget(pathname.slice(rootDirectory.length) + search)
+      : absolutePath;
+  return {
+    anchored: [toMatchTarget(url), absolutePath],
+    relative,
+    basename: basename ? toMatchTarget(basename) : undefined,
+  };
 }
 
 /**
- * Determines if a URL should be included based on include/exclude patterns.
- * Exclude patterns take precedence. If no include patterns, all are included by default.
- *
- * If no user exclude patterns are provided, default exclusion patterns are automatically applied.
- * These defaults exclude common documentation files (CHANGELOG.md, LICENSE, etc.) and folders
- * (archives, non-English locales, etc.).
- *
- * Patterns are matched against both the full URL and the pathname for maximum flexibility:
- * - Full URL: `https://example.com/docs/v3/**` matches `https://example.com/docs/v3/guide`
- * - Pathname: `/docs/v3/**` matches `https://example.com/docs/v3/guide`
+ * Whether a pattern matches a link. A glob starting with `**\/` means
+ * "anywhere below the scrape root": as an exclude pattern it is matched only
+ * against the path below the root, so a folder name at or above the root
+ * (`/docs-inbox/test`) cannot reject every link. Every other pattern matches
+ * the full URL or the absolute path. Globs also match a `file://` file name.
  */
-export function shouldIncludeUrl(
-  url: string,
-  includePatterns?: string[],
-  excludePatterns?: string[],
-): boolean {
-  // Extract pathname for path-based pattern matching
-  const path = extractPathAndQuery(url);
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-
-  // For file:// URLs, also match against the basename (strip leading slash from pattern for basename matching)
-  let basename: string | undefined;
-  if (url.startsWith("file://")) {
-    try {
-      const u = new URL(url);
-      basename = u.pathname ? u.pathname.split("/").pop() : undefined;
-    } catch {}
+function matchesLink(targets: LinkTargets, pattern: string, isExclude: boolean): boolean {
+  if (isRegexPattern(pattern)) {
+    return targets.anchored.some((target) => matchesTarget(target, pattern));
   }
-  // Helper to strip leading slash from patterns for basename matching
-  const stripSlash = (patterns?: string[]) =>
-    patterns?.map((p) => (p.startsWith("/") ? p.slice(1) : p));
-
-  // Get effective exclusion patterns (merges defaults with user patterns)
-  const effectiveExcludePatterns = getEffectiveExclusionPatterns(excludePatterns);
-
-  // Exclude patterns take precedence
-  // Match against BOTH full URL and pathname for flexibility
-  if (
-    matchesAnyPattern(url, effectiveExcludePatterns) ||
-    matchesAnyPattern(normalizedPath, effectiveExcludePatterns) ||
-    (basename && matchesAnyPattern(basename, stripSlash(effectiveExcludePatterns)))
-  )
-    return false;
-  if (!includePatterns || includePatterns.length === 0) return true;
-  // Match against BOTH full URL and pathname for flexibility
+  const candidates =
+    isExclude && pattern.startsWith("**/") ? [targets.relative] : targets.anchored;
   return (
-    matchesAnyPattern(url, includePatterns) ||
-    matchesAnyPattern(normalizedPath, includePatterns) ||
-    (basename ? matchesAnyPattern(basename, stripSlash(includePatterns)) : false)
+    candidates.some((target) => matchesTarget(target, pattern)) ||
+    (targets.basename !== undefined && matchesTarget(targets.basename, pattern))
   );
+}
+
+/**
+ * Decides whether a link passes the include and exclude patterns, and why not.
+ *
+ * Exclude patterns take precedence; with no include patterns, every link not
+ * excluded is included. When `excludePatterns` is undefined the default
+ * exclusions apply; any list, even an empty one, replaces them.
+ *
+ * Regexes and globs match the full URL or the absolute path with query; globs
+ * also match a `file://` link's file name. Exclude globs starting with `**\/`
+ * match the path below `rootDirectory` instead, so the root's own folder names
+ * never exclude anything.
+ *
+ * @param url The link: a full URL, or a path relative to a repository root.
+ * @param patterns The include and exclude patterns, and the scrape root folder
+ *   (a pathname ending in `/`). Without a root, the whole path is relative.
+ * @returns Why the link is rejected, naming the exclude pattern that matched,
+ *   or null when the patterns admit it.
+ */
+export function evaluateUrlPatterns(
+  url: string,
+  patterns: {
+    includePatterns?: string[];
+    excludePatterns?: string[];
+    rootDirectory?: string;
+  },
+): LinkRejection | null {
+  const targets = getLinkTargets(url, patterns.rootDirectory);
+  const excludePatterns = getEffectiveExclusionPatterns(patterns.excludePatterns);
+
+  const excludedBy = excludePatterns.find((pattern) =>
+    matchesLink(targets, pattern, true),
+  );
+  if (excludedBy !== undefined) {
+    return { check: "exclude", pattern: excludedBy };
+  }
+
+  const { includePatterns } = patterns;
+  if (!includePatterns || includePatterns.length === 0) return null;
+  return includePatterns.some((pattern) => matchesLink(targets, pattern, false))
+    ? null
+    : { check: "include" };
 }

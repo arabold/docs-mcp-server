@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventBusService } from "../events";
+import type { ScrapeResult } from "../scraper/types";
 import type { AppConfig } from "../utils/config";
 import { loadConfig } from "../utils/config";
 import { DocumentManagementService } from "./DocumentManagementService";
@@ -8,6 +9,7 @@ import {
   AmbiguousPageInStoreError,
   LibraryNotFoundInStoreError,
   PageNotFoundInStoreError,
+  StoreError,
   VersionNotFoundInStoreError,
 } from "./errors";
 import { VersionStatus } from "./types";
@@ -126,6 +128,54 @@ describe("DocumentManagementService", () => {
         docService.removeAllDocuments("test-lib", "1.0.0"),
       ).resolves.toBeUndefined();
       expect(await docService.exists("test-lib", "1.0.0")).toBe(false);
+    });
+  });
+
+  describe("addScrapeResultByVersionId", () => {
+    // No version in the fresh store carries this ID.
+    const unknownVersionId = 999_999;
+
+    /** Builds a scrape result holding one chunk per entry in `chunks`. */
+    function resultWith(chunks: string[]): ScrapeResult {
+      return {
+        url: "https://example.com/page",
+        title: "Page Title",
+        sourceContentType: "text/markdown",
+        contentType: "text/markdown",
+        textContent: "",
+        links: [],
+        errors: [],
+        chunks: chunks.map((content, index) => ({
+          types: ["text"],
+          content,
+          section: { level: 1, path: [`section${index}`] },
+        })),
+      };
+    }
+
+    it("rejects content for an unknown version id instead of recreating the version", async () => {
+      const error = (await docService
+        .addScrapeResultByVersionId(unknownVersionId, 1, resultWith(["content"]))
+        .catch((e) => e)) as StoreError;
+
+      expect(error).toBeInstanceOf(StoreError);
+      expect(error.message).toBe(
+        "Cannot add processed content to unknown version ID: 999999",
+      );
+    });
+
+    it("checks the version exists before skipping a result with no chunks", async () => {
+      // The existence check deliberately runs first: a write to a claimed
+      // version that has since been removed fails loudly instead of being
+      // silently skipped by the empty-chunks early return.
+      const error = (await docService
+        .addScrapeResultByVersionId(unknownVersionId, 1, resultWith([]))
+        .catch((e) => e)) as StoreError;
+
+      expect(error).toBeInstanceOf(StoreError);
+      expect(error.message).toBe(
+        "Cannot add processed content to unknown version ID: 999999",
+      );
     });
   });
 

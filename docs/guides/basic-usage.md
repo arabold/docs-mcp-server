@@ -46,6 +46,10 @@ npx @arabold/docs-mcp-server@latest scrape react https://react.dev/reference/rea
 
 By default, a crawl indexes up to 1000 pages, at most 3 links deep, within the starting URL's path (`--scope subpages`). The page and depth defaults come from the [scraper configuration](../setup/configuration.md#scraper-scraper). `npx @arabold/docs-mcp-server@latest scrape --help` lists all options, including include and exclude patterns, custom headers and `--scrape-mode`.
 
+Include and exclude patterns are globs, or regular expressions wrapped in slashes (`/^https:\/\/example\.com\/v2\//`). A glob matches the full URL (`https://example.com/docs/**`) or its path (`/docs/**`), and exclude patterns win over include patterns. Without exclude patterns, built-in defaults skip changelogs, licenses, lock files, and test, build, archive, deprecated and non-English locale folders. Any exclude pattern you pass, or an explicit empty list, replaces the defaults. Globs that start with `**/`, such as the default `**/test/**`, match only the part of the path below the starting URL, so scraping `file:///docs/test` indexes that folder while a `test` folder inside it is still skipped.
+
+A scrape that stores no documents still completes, but ends with a warning that names the most common reason links were skipped, such as the exclude pattern that matched them. `--verbose` logs the reason for every skipped link.
+
 Local folders and files use `file://` URLs; see [Scraping Local Files](#scraping-local-files).
 
 Scraping a library version that already exists fails and leaves it untouched. To re-index it from scratch, pass `--replace`. To update it in place, skipping unchanged pages, use `refresh`. To add more documents to it, pass `--no-clean`.
@@ -150,6 +154,35 @@ DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS=/srv/docs \
 ```
 
 The list replaces the default, so name the Documents folder too if you still need it: `'["$DOCUMENTS", "/srv/docs"]'`. [File Access](../setup/configuration.md#file-access-scrapersecurityfileaccess) describes the setting and how to keep it in the configuration file.
+
+### Respecting .gitignore
+
+A local folder scrape skips files and directories matched by `.gitignore`, the
+same files a GitHub repository leaves out. To index them anyway, clear
+**Respect .gitignore** in the Web UI, pass `--no-respect-gitignore` to the CLI, or
+set `respectGitignore: false` in the MCP `scrape_docs` tool:
+
+```bash
+npx @arabold/docs-mcp-server@latest scrape mylib file:///Users/me/project --no-respect-gitignore
+```
+
+Libraries indexed before version 3.6 keep indexing ignored files on refresh, because
+the option did not exist when they were added. Re-index one from the Web UI to change
+its setting.
+
+Rules are read from `.gitignore` files in the indexed folder and its
+subdirectories, and applied with Git's own precedence: nested files override
+their parents, negations re-include, and a rule that excludes a directory
+excludes everything beneath it. With the option on, the `.git` directory is
+never indexed.
+
+Rules that live *above* the indexed folder are not applied, and neither are
+`.git/info/exclude` or global Git excludes. Indexing a subdirectory of a
+repository therefore indexes files the repository's own `.gitignore` excludes;
+the server logs a warning when it detects this. Index the repository root to
+apply those rules.
+
+On a refresh, files that have since become ignored are removed from the index.
 
 ### Docker
 

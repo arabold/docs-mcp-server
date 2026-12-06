@@ -13,6 +13,7 @@ import { ScraperService } from "../scraper";
 import {
   PageOutcome,
   ScrapeMode,
+  type ScrapeResult,
   type ScraperOptions,
   type ScraperProgressEvent,
 } from "../scraper/types";
@@ -27,7 +28,12 @@ import { type AppConfig, loadConfig } from "../utils/config";
 import { logger } from "../utils/logger";
 import { PipelineStateError } from "./errors";
 import { interruptedAfterMs, PipelineManager } from "./PipelineManager";
-import { type InterruptedJobs, type PipelineJob, PipelineJobStatus } from "./types";
+import {
+  type InterruptedJobs,
+  type PipelineJob,
+  PipelineJobStatus,
+  type PublicScraperProgressEvent,
+} from "./types";
 
 const SOURCE_URL = "https://example.com/docs";
 
@@ -119,6 +125,22 @@ function storedPage(path = "/guide"): ScraperProgressEvent {
   };
 }
 
+/** Resolves to `true` only when `A` and `B` are exactly the same type. */
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+
+/** Fails typecheck unless the assertion it wraps resolved to `true`. */
+type Expect<T extends true> = T;
+
+// The public progress shape never carries the processed page content, while
+// the internal event keeps it: PipelineWorker stores pages from `result`.
+type _PublicProgressResultIsNull = Expect<
+  Equal<PublicScraperProgressEvent["result"], null>
+>;
+type _InternalProgressResultKeepsContent = Expect<
+  Equal<ScraperProgressEvent["result"], ScrapeResult | null>
+>;
+
 describe("PipelineManager", () => {
   let appConfig: AppConfig;
   let eventBus: EventBusService;
@@ -148,11 +170,13 @@ describe("PipelineManager", () => {
       release = resolve;
     });
     scrape.mockImplementation(async (_options, _onProgress, signal) => {
-      if (signal?.aborted) return;
-      await new Promise<void>((resolve) => {
-        void released.then(resolve);
-        signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
+      if (!signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          void released.then(resolve);
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return { rejections: [] };
     });
     return release;
   }
@@ -165,14 +189,17 @@ describe("PipelineManager", () => {
   function holdPageWrite() {
     const writing = deferred();
     const gate = deferred();
-    const write = store.addScrapeResult.bind(store);
-    vi.spyOn(store, "addScrapeResult").mockImplementationOnce(async (...args) => {
-      writing.resolve();
-      await gate.promise;
-      return write(...args);
-    });
+    const write = store.addScrapeResultByVersionId.bind(store);
+    vi.spyOn(store, "addScrapeResultByVersionId").mockImplementationOnce(
+      async (...args) => {
+        writing.resolve();
+        await gate.promise;
+        return write(...args);
+      },
+    );
     scrape.mockImplementationOnce(async (_options, onProgress) => {
       await onProgress(storedPage());
+      return { rejections: [] };
     });
     return { writing: writing.promise, release: gate.resolve };
   }
@@ -243,7 +270,9 @@ describe("PipelineManager", () => {
     store = new DocumentManagementService(eventBus, appConfig);
     await store.initialize();
 
-    scrape = vi.spyOn(ScraperService.prototype, "scrape").mockResolvedValue(undefined);
+    scrape = vi
+      .spyOn(ScraperService.prototype, "scrape")
+      .mockResolvedValue({ rejections: [] });
     statusEvents = [];
     eventBus.on(EventType.JOB_STATUS_CHANGE, (job) => {
       statusEvents.push(job);
@@ -733,11 +762,12 @@ describe("PipelineManager", () => {
         for (const event of events) {
           await onProgress(event);
         }
+        return { rejections: [] };
       });
     }
 
     it("keeps the latest progress on the job, in the store and on the event bus", async () => {
-      const progressEvents: ScraperProgressEvent[] = [];
+      const progressEvents: PublicScraperProgressEvent[] = [];
       eventBus.on(EventType.JOB_PROGRESS, ({ progress }) => {
         progressEvents.push(progress);
       });
@@ -761,7 +791,7 @@ describe("PipelineManager", () => {
     });
 
     it("leaves the processed page content out of the public job", async () => {
-      const publicProgress: Array<ScraperProgressEvent | null> = [];
+      const publicProgress: Array<PublicScraperProgressEvent | null> = [];
       eventBus.on(EventType.JOB_PROGRESS, ({ job, progress }) => {
         publicProgress.push(job.progress, progress);
       });
@@ -778,6 +808,45 @@ describe("PipelineManager", () => {
       });
       expect(listed.progress?.result).toBeNull();
       expect(publicProgress.map((event) => event?.result)).toEqual([null, null]);
+    });
+
+    describe("custom request headers", () => {
+      const SECRET = "Bearer s3cret-token";
+      const withHeaders = () => ({
+        ...scrapeOptions("libA"),
+        headers: { Authorization: SECRET },
+      });
+
+      it("leaves them out of getJob, getJobs and job events", async () => {
+        const reportedJobs: PipelineJob[] = [];
+        eventBus.on(EventType.JOB_PROGRESS, ({ job }) => {
+          reportedJobs.push(job);
+        });
+        scrapeReporting(progress(1, 1));
+        await manager.start();
+        const jobId = await manager.enqueueScrapeJob("libA", "1.0", withHeaders());
+        await manager.waitForJobCompletion(jobId);
+
+        reportedJobs.push(...statusEvents, ...(await manager.getJobs()));
+        const job = await manager.getJob(jobId);
+        if (job) reportedJobs.push(job);
+
+        expect(job?.scraperOptions?.url).toBe(SOURCE_URL);
+        expect(reportedJobs.length).toBeGreaterThan(3);
+        expect(JSON.stringify(reportedJobs)).not.toContain(SECRET);
+      });
+
+      it("still sends them with the scrape and keeps them in the stored options", async () => {
+        await manager.start();
+        const jobId = await manager.enqueueScrapeJob("libA", "1.0", withHeaders());
+        await manager.waitForJobCompletion(jobId);
+
+        expect(scrape.mock.calls[0][0].headers).toEqual({ Authorization: SECRET });
+        const versionId = await store.ensureVersion({ library: "libA", version: "1.0" });
+        expect((await store.getScraperOptions(versionId))?.options.headers).toEqual({
+          Authorization: SECRET,
+        });
+      });
     });
 
     it("keeps progress and completes the job when the store cannot record progress", async () => {
@@ -801,6 +870,7 @@ describe("PipelineManager", () => {
         for (const event of events) {
           await onProgress(event);
         }
+        return { rejections: [] };
       });
     }
 
@@ -810,9 +880,19 @@ describe("PipelineManager", () => {
       return (await store.getPagesByVersionId(versionId)).map((page) => page.url).sort();
     }
 
+    it("stores the page a stored progress event carries", async () => {
+      scrapeReporting(storedPage());
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.waitForJobCompletion(jobId);
+
+      expect(await statusOf(jobId)).toBe(PipelineJobStatus.COMPLETED);
+      expect(await storedUrls("libA")).toEqual([`${SOURCE_URL}/guide`]);
+    });
+
     it.each([
-      ["storing content", "addScrapeResult", storedPage("/first")],
-      ["recording an empty page", "addEmptyPage", emptyPage("/first")],
+      ["storing content", "addScrapeResultByVersionId", storedPage("/first")],
+      ["recording an empty page", "addEmptyPageByVersionId", emptyPage("/first")],
     ] as const)(
       "reports a failure %s and continues the job",
       async (_label, method, failingPage) => {
@@ -865,8 +945,8 @@ describe("PipelineManager", () => {
       });
       const [page] = await store.getPagesByVersionId(versionId);
       const writes = [
-        vi.spyOn(store, "addScrapeResult"),
-        vi.spyOn(store, "addEmptyPage"),
+        vi.spyOn(store, "addScrapeResultByVersionId"),
+        vi.spyOn(store, "addEmptyPageByVersionId"),
         vi.spyOn(store, "deletePage"),
       ];
       scrapeReporting(
@@ -884,7 +964,7 @@ describe("PipelineManager", () => {
     });
 
     it("stops a cancelled job at its next page without storing or reporting it", async () => {
-      const progressEvents: ScraperProgressEvent[] = [];
+      const progressEvents: PublicScraperProgressEvent[] = [];
       eventBus.on(EventType.JOB_PROGRESS, ({ progress }) => {
         progressEvents.push(progress);
       });
@@ -892,6 +972,7 @@ describe("PipelineManager", () => {
         const [job] = await manager.getJobs();
         if (job) await manager.cancelJob(job.id);
         await onProgress(storedPage());
+        return { rejections: [] };
       });
       await manager.start();
 

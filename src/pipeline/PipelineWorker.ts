@@ -4,7 +4,9 @@ import {
   type ScrapeResult,
   type ScraperProgressEvent as ScraperProgress,
   type ScraperProgressEvent,
+  type ScrapeSummary,
 } from "../scraper/types";
+import { describeLinkRejection } from "../scraper/utils/linkRejection";
 import type { DocumentManagementService } from "../store";
 import { EmbeddingError } from "../store/errors";
 import { logger } from "../utils/logger";
@@ -44,18 +46,26 @@ export class PipelineWorker {
    * Executes the given pipeline job.
    * @param job - The job to execute.
    * @param callbacks - Internal callbacks provided by the manager for reporting.
+   * @returns A warning when the job leaves its version without searchable
+   *   content, naming why links were rejected; otherwise null.
    */
-  async executeJob(job: InternalPipelineJob, callbacks: WorkerCallbacks): Promise<void> {
+  async executeJob(
+    job: InternalPipelineJob,
+    callbacks: WorkerCallbacks,
+  ): Promise<string | null> {
     const { id: jobId, library, version, scraperOptions, abortController } = job;
     const signal = abortController.signal;
 
     logger.debug(`[${jobId}] Worker starting job for ${library}@${version}`);
 
     try {
-      // Clear existing documents for this library/version before scraping
+      // Clear existing documents for this library/version before scraping.
+      // The clear addresses the claimed version by ID: the library can have
+      // been renamed since the claim, and resolving by name would silently
+      // clear nothing.
       // Skip this step for refresh operations or if clean is explicitly false
       if (!scraperOptions.isRefresh && scraperOptions.clean !== false) {
-        await this.store.removeAllDocuments(library, version);
+        await this.store.removeAllDocumentsByVersionId(job.versionId);
         logger.info(
           `💾 Cleared store for ${library}@${version || "latest"} before scraping.`,
         );
@@ -67,7 +77,7 @@ export class PipelineWorker {
       }
 
       // --- Core Job Logic ---
-      await this.scraperService.scrape(
+      const summary = await this.scraperService.scrape(
         scraperOptions,
         async (progress: ScraperProgressEvent) => {
           // Check for cancellation signal before processing each document
@@ -86,13 +96,19 @@ export class PipelineWorker {
           // becomes a compile error here rather than a silent no-op.
           switch (progress.outcome) {
             case PageOutcome.Empty:
-              await this.recordEmptyPage(job, callbacks, library, version, progress);
+              await this.recordEmptyPage(job, callbacks, progress);
               break;
             case PageOutcome.Absent:
               await this.removeDeletedPage(job, callbacks, progress);
               break;
+            case PageOutcome.Excluded:
+              await this.removeDeletedPage(job, callbacks, progress);
+              logger.info(
+                `🧹 [${job.id}] Removed page no longer admitted by the scrape options: ${progress.currentUrl}`,
+              );
+              break;
             case PageOutcome.Stored:
-              await this.storeResult(job, callbacks, library, version, progress);
+              await this.storeResult(job, callbacks, progress);
               break;
             // Nothing to persist: unchanged content stays, a skipped resource was
             // never downloaded, and a failure has already been reported. Listed
@@ -118,6 +134,9 @@ export class PipelineWorker {
 
       // If successful and not cancelled, the manager will handle status update
       logger.debug(`[${jobId}] Worker finished job successfully.`);
+
+      const chunks = await this.store.countChunksByVersionId(job.versionId);
+      return chunks === 0 ? emptyVersionWarning(job, summary) : null;
     } catch (error) {
       // Re-throw error to be caught by the manager in _runJob
       logger.warn(`⚠️  [${jobId}] Worker encountered error: ${error}`);
@@ -137,8 +156,6 @@ export class PipelineWorker {
   private async recordEmptyPage(
     job: InternalPipelineJob,
     callbacks: WorkerCallbacks,
-    library: string,
-    version: string,
     progress: ScraperProgressEvent,
   ): Promise<void> {
     const { emptyPage } = progress;
@@ -162,9 +179,8 @@ export class PipelineWorker {
       // The store retires it as part of the same transaction that decides
       // whether this write lands: deleting it up front would erase a stronger
       // representation before anything could compare the two.
-      await this.store.addEmptyPage(
-        library,
-        version,
+      await this.store.addEmptyPageByVersionId(
+        job.versionId,
         progress.depth,
         {
           url: emptyPage.url,
@@ -226,8 +242,6 @@ export class PipelineWorker {
   private async storeResult(
     job: InternalPipelineJob,
     callbacks: WorkerCallbacks,
-    library: string,
-    version: string,
     progress: ScraperProgressEvent,
   ): Promise<void> {
     if (!progress.result) return;
@@ -237,9 +251,8 @@ export class PipelineWorker {
       // here. Deleting it first would hide it from the precedence check, so a
       // refresh that re-fetches both representations of one page would keep
       // whichever finished last instead of the better one.
-      await this.store.addScrapeResult(
-        library,
-        version,
+      await this.store.addScrapeResultByVersionId(
+        job.versionId,
         progress.depth,
         progress.result,
         progress.pageId,
@@ -263,4 +276,26 @@ export class PipelineWorker {
       }
     }
   }
+}
+
+/**
+ * Words the warning for a job that left its version without searchable
+ * content, naming the most frequent reason links were rejected.
+ *
+ * @param job The finished job.
+ * @param summary What the scrape reported about rejected links.
+ * @returns The warning text.
+ */
+function emptyVersionWarning(job: InternalPipelineJob, summary: ScrapeSummary): string {
+  const name = `${job.library}@${job.version || "latest"}`;
+  const top = summary.rejections[0];
+  if (!top) {
+    return `No documents were stored for ${name}: the source yielded no indexable content.`;
+  }
+  const links = top.count === 1 ? "1 link was" : `${top.count} links were`;
+  const defaultsNote =
+    top.rejection.check === "exclude" && job.scraperOptions.excludePatterns === undefined
+      ? "; default exclude patterns apply unless excludePatterns is set"
+      : "";
+  return `No documents were stored for ${name}. ${links} skipped as ${describeLinkRejection(top.rejection)}${defaultsNote}.`;
 }

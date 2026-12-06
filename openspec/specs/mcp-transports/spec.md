@@ -37,11 +37,9 @@ Requirements that describe MCP processing apply only to requests that pass the e
 
 ### Requirement: Streamable HTTP endpoint serves protocol revision 2026-07-28 and earlier clients
 
-The server SHALL serve MCP over the Streamable HTTP transport at one endpoint, the public URL followed by `/mcp`, for protocol revision `2026-07-28`. It SHALL also serve clients on earlier, handshake-based revisions, statelessly: each request SHALL be answered on its own, without a session, as the endpoint did before this change.
+The server SHALL serve MCP over the Streamable HTTP transport at one endpoint, the public URL followed by `/mcp`, for protocol revision `2026-07-28`. It SHALL also serve clients on earlier, handshake-based revisions, statelessly: each request SHALL be answered on its own, without a session.
 
-- MCP messages SHALL be sent with POST.
-- Any other method, except a CORS preflight, SHALL get HTTP 405 with `Allow: POST`.
-- An `initialize` request for an earlier revision SHALL be answered with that revision, and SHALL NOT establish a session (no `Mcp-Session-Id`).
+An `initialize` request for an earlier revision SHALL be answered with that revision, and SHALL NOT establish a session (no `Mcp-Session-Id`).
 
 #### Scenario: Current-revision request succeeds
 
@@ -63,6 +61,10 @@ The server SHALL serve MCP over the Streamable HTTP transport at one endpoint, t
 
 - **WHEN** a client completes the `initialize` handshake for protocol version `2025-06-18` at the MCP endpoint
 - **THEN** it SHALL be able to list and call the server's tools
+
+### Requirement: The MCP endpoint accepts only POST
+
+MCP messages SHALL be sent with POST. Any other method, except a CORS preflight, SHALL get HTTP 405 with `Allow: POST`.
 
 #### Scenario: Methods other than POST
 
@@ -115,12 +117,8 @@ Only unknown paths outside these SHALL fall back to the web UI.
 
 While authentication is disabled, the server SHALL keep serving the deprecated HTTP+SSE transport for clients on earlier, handshake-based protocol revisions:
 
-- A GET to the public URL followed by `/sse` SHALL open an event stream. Its first event, `endpoint`, SHALL name the message URL: the public URL's path followed by `/messages` and a `sessionId` query parameter.
+- A GET to the public URL followed by `/sse` SHALL open an event stream whose first event names the message URL.
 - A POST to that message URL SHALL deliver a JSON-RPC message to the session, and responses SHALL arrive on the event stream.
-- An open stream SHALL receive keep-alive comments while idle, so proxies and clients don't close it.
-- The server SHALL keep at most 100 streams open at once. A GET to `/sse` beyond that SHALL get HTTP 503.
-- Both endpoints SHALL reject a request whose `Origin` header is present but not an allowed origin, as defined for the MCP endpoint, with HTTP 403.
-- The first connection after startup SHALL produce a deprecation warning that names the MCP endpoint as the replacement.
 
 When authentication is enabled, the server SHALL NOT serve this transport.
 
@@ -130,11 +128,23 @@ When authentication is enabled, the server SHALL NOT serve this transport.
 - **AND** a client opens `/sse` and completes the `initialize` handshake over the returned message URL
 - **THEN** the client SHALL be able to list and call the server's tools
 
+### Requirement: HTTP+SSE message URL
+
+The first event of an HTTP+SSE stream, `endpoint`, SHALL name the message URL: the public URL's path followed by `/messages` and a `sessionId` query parameter.
+
 #### Scenario: Message URL carries the base path
 
 - **WHEN** authentication is disabled and the public URL is `https://example.com/docs`
 - **AND** a client opens `https://example.com/docs/sse`
 - **THEN** the `endpoint` event SHALL name `/docs/messages?sessionId=…`
+
+### Requirement: HTTP+SSE streams are kept alive, capped and origin-checked
+
+While the deprecated HTTP+SSE transport is served:
+
+- An open stream SHALL receive keep-alive comments while idle, so proxies and clients don't close it.
+- The server SHALL keep at most 100 streams open at once. A GET to `/sse` beyond that SHALL get HTTP 503.
+- Both endpoints SHALL reject a request whose `Origin` header is present but not an allowed origin, as defined for the MCP endpoint, with HTTP 403.
 
 #### Scenario: Foreign origin
 
@@ -148,6 +158,10 @@ When authentication is enabled, the server SHALL NOT serve this transport.
 - **AND** 100 streams are open
 - **AND** a client sends GET `/sse`
 - **THEN** the response SHALL be HTTP 503
+
+### Requirement: HTTP+SSE use produces a deprecation warning
+
+While the deprecated HTTP+SSE transport is served, the first connection after startup SHALL produce a deprecation warning that names the MCP endpoint as the replacement.
 
 #### Scenario: Deprecation warning
 
@@ -201,12 +215,10 @@ A request without an `Origin` header SHALL be processed normally.
 
 ### Requirement: Browser-based clients can call the endpoint
 
-For requests from an allowed origin, the MCP endpoint SHALL support cross-origin use from browsers:
+The MCP endpoint SHALL support cross-origin browser use for requests from an allowed origin:
 
-- A CORS preflight (`OPTIONS` carrying `Access-Control-Request-Method`) SHALL be answered with a success status, without authentication. The answer SHALL allow the method POST and the request headers the preflight names.
-- Every other response, including 401 challenges, SHALL carry `Access-Control-Allow-Origin` set to the request's origin, and `Vary: Origin`, and SHALL expose the `WWW-Authenticate` header to the page.
-
-Responses to requests without an `Origin` header, or from an origin that is not allowed, SHALL NOT carry `Access-Control-Allow-Origin`.
+- A CORS preflight (`OPTIONS` carrying `Access-Control-Request-Method`) SHALL be answered with a success status, without authentication. The answer SHALL allow POST and the request headers the preflight names.
+- Every other response, including 401 challenges, SHALL carry `Access-Control-Allow-Origin` set to the request's origin and `Vary: Origin`, and SHALL expose `WWW-Authenticate` to the page.
 
 #### Scenario: Preflight from an allowed origin
 
@@ -222,6 +234,10 @@ Responses to requests without an `Origin` header, or from an origin that is not 
 - **AND** a browser on an allowed origin POSTs to the MCP endpoint without a token
 - **THEN** the 401 response SHALL carry `Access-Control-Allow-Origin` set to that origin
 - **AND** its `Access-Control-Expose-Headers` SHALL include `WWW-Authenticate`
+
+### Requirement: Other origins receive no CORS grant
+
+Responses to requests without an `Origin` header, or from an origin that is not allowed, SHALL NOT carry `Access-Control-Allow-Origin`.
 
 #### Scenario: Preflight from a foreign origin
 
