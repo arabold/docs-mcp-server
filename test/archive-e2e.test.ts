@@ -93,11 +93,11 @@ describe("Local archive E2E", () => {
         { url: member, initialQueue: [{ url: member, depth: 0, internalAllowedFileRoots: roots }] },
       ] as ScrapeRequest[];
 
+      // Checked after each scrape, because a replace deletes what the last one stored.
       for (const request of requests) {
         await h.scrape(request, { onExisting: "replace" });
+        expect(await h.storedUrls()).toEqual([]);
       }
-
-      expect(await h.storedUrls()).toEqual([]);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
