@@ -738,17 +738,16 @@ export class WebScraperStrategy extends BaseScraperStrategy {
 
     // Delegate to LocalFileStrategy
     const localUrl = `file://${tempFile}`;
-    const localItem = { ...item, url: localUrl };
-    const localOptions = {
-      ...options,
-      internalAllowedFileRoots: [...(options.internalAllowedFileRoots ?? []), tempFile],
+    // The temp copy is the application's own file, so it bypasses the file
+    // access policy. The bypass rides on the queue item, which callers never
+    // supply, rather than on the scraper options, which they do.
+    const localItem = {
+      ...item,
+      url: localUrl,
+      internalAllowedFileRoots: [...(item.internalAllowedFileRoots ?? []), tempFile],
     };
 
-    const result = await this.localFileStrategy.processItem(
-      localItem,
-      localOptions,
-      signal,
-    );
+    const result = await this.localFileStrategy.processItem(localItem, options, signal);
 
     // The members are `file://` URLs inside the temporary copy. This crawl
     // fetches every queued URL through this strategy, which cannot read them,

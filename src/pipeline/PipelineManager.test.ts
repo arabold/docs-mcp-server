@@ -849,43 +849,6 @@ describe("PipelineManager", () => {
       });
     });
 
-    describe("internalAllowedFileRoots", () => {
-      const withBypassRoots = () => ({
-        ...scrapeOptions("libA"),
-        internalAllowedFileRoots: ["/"],
-      });
-
-      it("drops caller-supplied roots from the scrape, the public job and the stored options", async () => {
-        scrapeReporting(progress(1, 1));
-        await manager.start();
-        const jobId = await manager.enqueueScrapeJob("libA", "1.0", withBypassRoots());
-        await manager.waitForJobCompletion(jobId);
-
-        expect(scrape.mock.calls[0][0].internalAllowedFileRoots).toBeUndefined();
-        const job = await manager.getJob(jobId);
-        expect(job?.scraperOptions?.internalAllowedFileRoots).toBeUndefined();
-        const versionId = await store.ensureVersion({ library: "libA", version: "1.0" });
-        // Stored options are plain JSON; the key is not part of the declared type.
-        const stored = (await store.getScraperOptions(versionId))?.options as
-          | { internalAllowedFileRoots?: string[] }
-          | undefined;
-        expect(stored?.internalAllowedFileRoots).toBeUndefined();
-      });
-
-      it("drops them again when stored options are replayed on re-index", async () => {
-        // Persist options carrying the bypass, as a run before it was dropped
-        // from caller input could have.
-        const versionId = await store.ensureVersion({ library: "libA", version: "1.0" });
-        await store.storeScraperOptions(versionId, withBypassRoots());
-
-        await manager.start();
-        const jobId = await manager.enqueueJobWithStoredOptions("libA", "1.0");
-        await manager.waitForJobCompletion(jobId);
-
-        expect(scrape.mock.calls[0][0].internalAllowedFileRoots).toBeUndefined();
-      });
-    });
-
     it("keeps progress and completes the job when the store cannot record progress", async () => {
       vi.spyOn(store, "updateVersionProgress").mockRejectedValue(new Error("DB error"));
       scrapeReporting(progress(2, 5));

@@ -166,10 +166,6 @@ export interface ScraperOptions {
    * @default true
    */
   clean?: boolean;
-  /**
-   * Internal-only allowlist roots for application-managed temporary files.
-   */
-  internalAllowedFileRoots?: string[];
 }
 
 /** Options that only steer a single run, never stored or resubmitted. */

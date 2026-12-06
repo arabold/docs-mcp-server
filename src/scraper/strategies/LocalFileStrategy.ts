@@ -108,7 +108,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   ): Promise<ProcessItemResult> {
     const resolvedAccess = await this.accessPolicy.resolveFileAccess(
       item.url,
-      options.internalAllowedFileRoots,
+      item.internalAllowedFileRoots,
     );
     const filePath = resolvedAccess.filePath;
 
@@ -462,10 +462,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
   private async createGitignoreFilter(
     options: ScraperOptions,
   ): Promise<GitignoreFilter | null> {
-    const { filePath } = await this.accessPolicy.resolveFileAccess(
-      options.url,
-      options.internalAllowedFileRoots,
-    );
+    const { filePath } = await this.accessPolicy.resolveFileAccess(options.url);
     const root = path.resolve(filePath);
     const rootStats = await fs.stat(root).catch((error: unknown) => {
       if (isMissingPathError(error)) return null;
