@@ -341,6 +341,31 @@ describe("HttpFetcher", () => {
           expect.soft(agent, label).toBeInstanceOf(https.Agent);
           expect.soft(agent?.options.rejectUnauthorized, label).toBe(false);
         } else {
+          expect.soft(agent?.options.rejectUnauthorized, label).not.toBe(false);
+        }
+      }
+    });
+
+    it("offers http/1.1 via ALPN on every https request", async () => {
+      const cases = [
+        { allowInvalidTls: false, url: "https://example.com/", offersAlpn: true },
+        { allowInvalidTls: true, url: "https://example.com/", offersAlpn: true },
+        { allowInvalidTls: false, url: "http://example.com/", offersAlpn: false },
+        { allowInvalidTls: true, url: "http://example.com/", offersAlpn: false },
+      ];
+
+      for (const { allowInvalidTls, url, offersAlpn } of cases) {
+        const label = `allowInvalidTls=${allowInvalidTls} on ${url}`;
+        mockedAxios.get.mockReset();
+        mockedAxios.get.mockResolvedValue(ok());
+
+        await new HttpFetcher(scraperConfig({ allowInvalidTls })).fetch(url);
+
+        const agent = requestConfig()?.httpsAgent;
+        if (offersAlpn) {
+          expect.soft(agent, label).toBeInstanceOf(https.Agent);
+          expect.soft(agent?.options.ALPNProtocols, label).toEqual(["http/1.1"]);
+        } else {
           expect.soft(agent, label).toBeUndefined();
         }
       }
