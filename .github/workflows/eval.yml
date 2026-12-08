@@ -24,6 +24,11 @@ on:
     # Mondays 07:00 UTC. Weekly cadence balances signal vs. judge cost.
     - cron: "0 7 * * 1"
 
+# Least privilege: the job checks out the repository and uploads its results
+# as a run artifact, which needs no contents write.
+permissions:
+  contents: read
+
 jobs:
   evaluate:
     name: Evaluate search quality
