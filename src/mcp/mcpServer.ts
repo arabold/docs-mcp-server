@@ -13,6 +13,7 @@ import type { JobInfo } from "../tools";
 import { ToolError } from "../tools/errors";
 import type { AppConfig } from "../utils/config";
 import { logger } from "../utils/logger";
+import { escapeMarkdownLinkText } from "../utils/string";
 import { buildDefaultInstructions } from "./defaultInstructions";
 import type { McpServerTools } from "./tools";
 import { createError, createResponse } from "./utils";
@@ -631,9 +632,7 @@ ${r.content}\n`,
         }
 
         const lines = result.pages.map((p) => {
-          const safeTitle = (p.title || p.url)
-            .replace(/\[/g, "\\[")
-            .replace(/\]/g, "\\]");
+          const safeTitle = escapeMarkdownLinkText(p.title || p.url);
           return `- [${safeTitle}](<${p.url}>)${p.depth !== null ? ` (depth: ${p.depth})` : ""}`;
         });
 

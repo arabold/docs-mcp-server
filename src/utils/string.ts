@@ -43,3 +43,17 @@ export function escapeHtml(value: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 }
+
+/**
+ * Escapes text for use as the link text of a Markdown link (`[text](url)`).
+ *
+ * The backslash is escaped first: escaping only the brackets leaves a title
+ * containing `\[` as an attacker-controlled escape that still closes the
+ * link-text span, which is the incomplete-sanitization failure this prevents.
+ *
+ * @param value Text to escape, typically a scraped page title or link label
+ * @returns The text with `\`, `[` and `]` backslash-escaped
+ */
+export function escapeMarkdownLinkText(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll("[", "\\[").replaceAll("]", "\\]");
+}
