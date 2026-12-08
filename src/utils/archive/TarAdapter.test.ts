@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,6 +33,7 @@ function tarHeader(name: string, size: number, typeflag: string): Buffer {
 interface FixtureEntry {
   name: string;
   content?: string;
+  data?: Buffer;
   directory?: boolean;
 }
 
@@ -40,7 +42,7 @@ function buildTar(entries: FixtureEntry[]): Buffer {
   for (const entry of entries) {
     const data = entry.directory
       ? Buffer.alloc(0)
-      : Buffer.from(entry.content ?? "", "utf8");
+      : (entry.data ?? Buffer.from(entry.content ?? "", "utf8"));
     chunks.push(tarHeader(entry.name, data.length, entry.directory ? "5" : "0"));
     if (data.length > 0) {
       chunks.push(data);
@@ -145,6 +147,51 @@ describe("TarAdapter", () => {
   it("reads entry content from the gzipped form of the archive", async () => {
     const content = await gzipAdapter.getContent("docs/readme.txt");
     expect(content.toString("utf8")).toBe("hello tar\n");
+  });
+
+  it("lists every entry of a gzipped archive whose compressed form spans multiple read chunks", async () => {
+    // Regression pin: the gzipped archive's compressed bytes (~256 KiB of
+    // incompressible data) far exceed the first 64 KiB read chunk. The
+    // whole compressed stream must reach gunzip; feeding it only the
+    // first chunk and then stalling leaves the listing hanging forever.
+    // The bytes are a SHA-256 hash chain over a fixed seed, so the
+    // fixture is incompressible yet means exactly the same thing on
+    // every run, like the hand-built headers above.
+    let block = crypto.createHash("sha256").update("bulk-fixture").digest();
+    const nextBytes = (length: number): Buffer => {
+      const out: Buffer[] = [];
+      let remaining = length;
+      while (remaining > 0) {
+        block = crypto.createHash("sha256").update(block).digest();
+        const take = Math.min(remaining, block.length);
+        out.push(block.subarray(0, take));
+        remaining -= take;
+      }
+      return Buffer.concat(out);
+    };
+    const bulk: FixtureEntry[] = [];
+    for (let i = 0; i < 4; i++) {
+      bulk.push({ name: `bulk/blob-${i}.bin`, data: nextBytes(65536) });
+    }
+    const gzipped = zlib.gzipSync(buildTar(bulk));
+    // Guard the pin: if a future edit lets the fixture compress below
+    // one read chunk, the regression it covers can no longer occur.
+    expect(gzipped.length).toBeGreaterThan(65536);
+    const gzipPath = path.join(tmpDir, "bulk.tgz");
+    fs.writeFileSync(gzipPath, gzipped);
+    const bulkGzipAdapter = new TarAdapter(gzipPath);
+    const entries = [];
+    for await (const entry of bulkGzipAdapter.listEntries()) {
+      entries.push(entry);
+    }
+    expect(entries).toEqual(
+      bulk.map((entry) => ({
+        path: entry.name,
+        type: "file",
+        size: 65536,
+      })),
+    );
+    await bulkGzipAdapter.close();
   });
 
   it("lists every entry of a multi-chunk archive for a slow consumer", async () => {

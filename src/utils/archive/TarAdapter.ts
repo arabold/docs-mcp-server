@@ -37,8 +37,32 @@ export class TarAdapter implements ArchiveAdapter {
       if (first[0] === 0x1f && first[1] === 0x8b) {
         const gunzip = zlib.createGunzip();
         fileStream.on("error", (err) => gunzip.destroy(err));
-        gunzip.write(first);
-        fileStream.pipe(gunzip);
+        // Feed gunzip from the same iterator that produced the first
+        // chunk. Piping the file stream at this point never flows: the
+        // iterator has already claimed the stream's readable side, so a
+        // pipe attached afterwards stays paused and decompression
+        // stalls forever once the compressed archive spans more than
+        // the first chunk. The feed runs alongside the consumer and
+        // honours gunzip's backpressure via `drain`.
+        const feed = (async () => {
+          try {
+            let chunk: Buffer | undefined = first;
+            while (chunk !== undefined) {
+              if (!gunzip.write(chunk)) {
+                await new Promise<void>((resolve, reject) => {
+                  gunzip.once("drain", resolve);
+                  gunzip.once("error", reject);
+                });
+              }
+              const step = await iterator.next();
+              chunk = step.done ? undefined : (step.value as Buffer);
+            }
+            gunzip.end();
+          } catch (err) {
+            gunzip.destroy(err as Error);
+          }
+        })();
+        void feed;
         yield* gunzip as AsyncIterable<Buffer>;
       } else {
         yield first;
