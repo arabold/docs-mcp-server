@@ -38,7 +38,9 @@ interface FixtureEntry {
 function buildTar(entries: FixtureEntry[]): Buffer {
   const chunks: Buffer[] = [];
   for (const entry of entries) {
-    const data = entry.directory ? Buffer.alloc(0) : Buffer.from(entry.content ?? "", "utf8");
+    const data = entry.directory
+      ? Buffer.alloc(0)
+      : Buffer.from(entry.content ?? "", "utf8");
     chunks.push(tarHeader(entry.name, data.length, entry.directory ? "5" : "0"));
     if (data.length > 0) {
       chunks.push(data);
