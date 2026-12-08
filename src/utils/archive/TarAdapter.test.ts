@@ -150,7 +150,10 @@ describe("TarAdapter", () => {
   it("lists every entry of a multi-chunk archive for a slow consumer", async () => {
     // Regression pin: the archive spans several read chunks, and the
     // consumer pauses between entries. No chunk may be lost while the
-    // consumer is paused.
+    // consumer is paused. The pause is 1 ms: long enough for a flowing
+    // producer to outrun the consumer and drop chunks (the failure this
+    // pins), short enough to keep the test inside the 100 ms unit-test
+    // budget in AGENTS.md.
     const many: FixtureEntry[] = [];
     for (let i = 0; i < 40; i++) {
       many.push({ name: `bulk/file-${i}.txt`, content: "x".repeat(8192) });
@@ -161,7 +164,7 @@ describe("TarAdapter", () => {
     const paths: string[] = [];
     for await (const entry of bulkAdapter.listEntries()) {
       paths.push(entry.path);
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => setTimeout(resolve, 1));
     }
     expect(paths).toEqual(many.map((entry) => entry.name));
     await bulkAdapter.close();
