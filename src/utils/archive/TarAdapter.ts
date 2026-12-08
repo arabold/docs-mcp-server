@@ -49,9 +49,22 @@ export class TarAdapter implements ArchiveAdapter {
             let chunk: Buffer | undefined = first;
             while (chunk !== undefined) {
               if (!gunzip.write(chunk)) {
+                // Wait for the drain, and remove the losing listener
+                // when the wait settles: a `once` listener that never
+                // fires stays registered, so one wait per chunk would
+                // accumulate an `error` listener per chunk for the
+                // whole archive.
                 await new Promise<void>((resolve, reject) => {
-                  gunzip.once("drain", resolve);
-                  gunzip.once("error", reject);
+                  const onDrain = () => {
+                    gunzip.removeListener("error", onError);
+                    resolve();
+                  };
+                  const onError = (err: Error) => {
+                    gunzip.removeListener("drain", onDrain);
+                    reject(err);
+                  };
+                  gunzip.once("drain", onDrain);
+                  gunzip.once("error", onError);
                 });
               }
               const step = await iterator.next();

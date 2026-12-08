@@ -194,6 +194,49 @@ describe("TarAdapter", () => {
     await bulkGzipAdapter.close();
   });
 
+  it("lists a large gzipped archive without accumulating gunzip error listeners", async () => {
+    // Regression pin: feeding gunzip waits on `drain` once per read
+    // chunk, and each wait used to leave its `error` listener behind,
+    // so a large archive accumulated one listener per chunk and Node
+    // reported a possible memory leak (MaxListenersExceededWarning)
+    // after the tenth. The fixture is gzipped at level 0 (stored), so
+    // its compressed form keeps the full ~1 MiB size and spans many
+    // read chunks whatever the entry bytes are.
+    const big: FixtureEntry[] = [
+      { name: "bulk/big.bin", data: Buffer.alloc(1024 * 1024, 0) },
+    ];
+    const gzipped = zlib.gzipSync(buildTar(big), { level: 0 });
+    // Guard the pin: the compressed form must span well over ten read
+    // chunks, or the leak this covers can no longer occur.
+    expect(gzipped.length).toBeGreaterThan(11 * 65536);
+    const gzipPath = path.join(tmpDir, "big.tgz");
+    fs.writeFileSync(gzipPath, gzipped);
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => {
+      warnings.push(warning);
+    };
+    process.on("warning", onWarning);
+    try {
+      const bigAdapter = new TarAdapter(gzipPath);
+      const entries = [];
+      for await (const entry of bigAdapter.listEntries()) {
+        entries.push(entry);
+      }
+      await bigAdapter.close();
+      expect(entries).toEqual([
+        { path: "bulk/big.bin", type: "file", size: 1024 * 1024 },
+      ]);
+      // Warnings are delivered asynchronously; give the event a tick
+      // to arrive before checking for it.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(warnings.map((warning) => warning.name)).not.toContain(
+        "MaxListenersExceededWarning",
+      );
+    } finally {
+      process.off("warning", onWarning);
+    }
+  });
+
   it("lists every entry of a multi-chunk archive for a slow consumer", async () => {
     // Regression pin: the archive spans several read chunks, and the
     // consumer pauses between entries. No chunk may be lost while the
