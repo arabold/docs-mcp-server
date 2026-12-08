@@ -1,4 +1,5 @@
 import { logger } from "../../utils/logger";
+import { isLoadableProtocol } from "../../utils/url";
 import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
 
 /**
@@ -78,7 +79,7 @@ export class HtmlLinkExtractorMiddleware implements ContentProcessorMiddleware {
         if (href && href.trim() !== "") {
           try {
             const urlObj = new URL(href, docBase);
-            if (!["http:", "https:", "file:"].includes(urlObj.protocol)) {
+            if (!isLoadableProtocol(urlObj.protocol)) {
               logger.debug(`Ignoring link with invalid protocol: ${href}`);
               return;
             }

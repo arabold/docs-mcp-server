@@ -13,6 +13,7 @@ import { firstErrorLine, RenderError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { withTimeout } from "../../utils/timeout";
+import { isLoadableUrl } from "../../utils/url";
 import { ManagedBrowser } from "../fetcher";
 import { DEFAULT_BROWSER_USER_AGENT, getHeader } from "../fetcher/headers";
 import { ScrapeMode } from "../types";
@@ -460,12 +461,10 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
    * @returns true if the iframe should be skipped
    */
   private shouldSkipIframeSrc(src: string | null): boolean {
-    return (
-      !src ||
-      src.startsWith("data:") ||
-      src.startsWith("javascript:") ||
-      src === "about:blank"
-    );
+    // Allowlist by parsed protocol (the shared helper), not a startsWith
+    // denylist: case and whitespace variants of javascript: and every other
+    // non-loadable scheme (data:, vbscript:, about:) are skipped alike.
+    return !src || !isLoadableUrl(src);
   }
 
   /**
@@ -572,20 +571,24 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     page: Page,
   ): Promise<Array<{ src: string; name?: string }>> {
     try {
-      return await page.evaluate(() => {
-        const frames: Array<{ src: string; name?: string }> = [];
+      // Collect every frame source in the page; the scheme allowlist is
+      // applied afterwards in Node, because page-side code cannot call the
+      // shared helper.
+      const frames = await page.evaluate(() => {
+        const collected: Array<{ src: string; name?: string }> = [];
         const frameElements = document.querySelectorAll("frame");
 
         for (const frame of frameElements) {
           const src = frame.getAttribute("src");
-          if (src?.trim() && !src.startsWith("javascript:") && src !== "about:blank") {
+          if (src?.trim()) {
             const name = frame.getAttribute("name") || undefined;
-            frames.push({ src: src.trim(), name });
+            collected.push({ src: src.trim(), name });
           }
         }
 
-        return frames;
+        return collected;
       });
+      return frames.filter((frame) => isLoadableUrl(frame.src));
     } catch (error) {
       logger.debug(`Error extracting frame URLs: ${error}`);
       return [];

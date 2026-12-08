@@ -94,6 +94,43 @@ export function validateUrl(url: string): void {
   }
 }
 
+const LOADABLE_PROTOCOLS: readonly string[] = ["http:", "https:", "file:"];
+
+/**
+ * Tests whether a parsed URL protocol is one the scraper will load.
+ *
+ * This is the single home of the loadable-scheme allowlist: link extraction
+ * and frame handling both decide by protocol, never by string prefix, so
+ * case and whitespace variants of a dangerous scheme cannot slip past.
+ *
+ * @param protocol A `URL` object's protocol, including the trailing colon.
+ * @returns True for `http:`, `https:` and `file:`; false for anything else.
+ */
+export function isLoadableProtocol(protocol: string): boolean {
+  return LOADABLE_PROTOCOLS.includes(protocol);
+}
+
+/**
+ * Tests whether a URL string names something the scraper will load.
+ *
+ * The string is parsed and its protocol tested against the allowlist, so
+ * `JaVaScRiPt:` and whitespace-padded variants are rejected just like the
+ * plain spelling — the failure mode of a `startsWith` denylist. A value that
+ * does not parse as an absolute URL carries no scheme of its own (a relative
+ * reference inherits the scheme of the page that contains it) and returns
+ * true; callers that must reject empty input do so separately.
+ *
+ * @param url The URL string to test.
+ * @returns False when the value parses with a non-loadable protocol.
+ */
+export function isLoadableUrl(url: string): boolean {
+  try {
+    return isLoadableProtocol(new URL(url).protocol);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Extracts the primary/registrable domain from a hostname using the public suffix list.
  * This properly handles complex TLDs like .co.uk, .com.au, etc.
