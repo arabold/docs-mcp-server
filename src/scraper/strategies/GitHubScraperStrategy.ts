@@ -742,7 +742,10 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     signal?: AbortSignal,
   ): Promise<ScrapeSummary> {
     const url = new URL(options.url);
-    if (!url.hostname.includes("github.com")) {
+    // Exact host or a true subdomain only: a substring test would also admit
+    // github.com.evil.example and notgithub.com, and this gate decides whether
+    // GitHub auth headers are attached to the scrape's requests.
+    if (url.hostname !== "github.com" && !url.hostname.endsWith(".github.com")) {
       throw new Error("URL must be a GitHub URL");
     }
 
