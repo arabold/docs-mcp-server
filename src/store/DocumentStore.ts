@@ -2952,7 +2952,7 @@ export class DocumentStore {
 
   /**
    * Finds documents matching a text query using hybrid search when vector search is enabled,
-   * or falls back to full-text search only when vector search is disabled.
+   * or falls back to full-text search only when vector search is disabled or query embedding fails.
    * Uses Reciprocal Rank Fusion for hybrid search or simple FTS ranking for fallback mode.
    */
   async findByContent(
@@ -2983,10 +2983,20 @@ export class DocumentStore {
 
       const { id: versionId, library_id: libraryId } = versionRow;
 
+      let embedding: number[] | null = null;
       if (this.isVectorSearchEnabled && this.embeddings !== null) {
+        try {
+          const rawEmbedding = await this.embeddings.embedQuery(query);
+          embedding = this.padVector(rawEmbedding);
+        } catch (error) {
+          logger.warn(
+            `Query embedding failed; falling back to full-text search: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+
+      if (embedding !== null) {
         // Hybrid search: vector + full-text search with RRF ranking
-        const rawEmbedding = await this.embeddings.embedQuery(query);
-        const embedding = this.padVector(rawEmbedding);
 
         // Apply overfetch factor to both vector and FTS searches for better recall
         const overfetchLimit = Math.max(1, limit * this.searchOverfetchFactor);

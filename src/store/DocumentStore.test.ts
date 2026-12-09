@@ -509,6 +509,59 @@ describe("DocumentStore - With Embeddings", () => {
       expectVersionFilteredFullTextPlan(plan);
     });
 
+    it("falls back to full-text search and logs a warning when query embedding fails", async () => {
+      await store.addDocuments(
+        "fallbacklib",
+        "1.0.0",
+        1,
+        createScrapeResult(
+          "JavaScript Programming Guide",
+          "https://example.com/js-guide",
+          "JavaScript programming tutorial with code examples and functions",
+        ),
+      );
+
+      const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+      const embeddings = (
+        store as unknown as {
+          embeddings: { embedQuery: MockedFunction<(q: string) => Promise<number[]>> };
+        }
+      ).embeddings;
+      embeddings.embedQuery.mockRejectedValueOnce(new Error("ECONNREFUSED"));
+
+      try {
+        const fallbackResults = await store.findByContent(
+          "fallbacklib",
+          "1.0.0",
+          "JavaScript programming",
+          10,
+        );
+
+        expect(fallbackResults.map((r) => r.url)).toEqual([
+          "https://example.com/js-guide",
+        ]);
+        expect(fallbackResults[0].fts_rank).toBe(1);
+        expect(fallbackResults[0].vec_rank).toBeUndefined();
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining("falling back to full-text search"),
+        );
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("ECONNREFUSED"));
+
+        const recoveredResults = await store.findByContent(
+          "fallbacklib",
+          "1.0.0",
+          "JavaScript programming",
+          10,
+        );
+        expect(recoveredResults.map((r) => r.url)).toEqual([
+          "https://example.com/js-guide",
+        ]);
+        expect(recoveredResults[0].vec_rank).toBe(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
     it("scores a chunk found by one search method with that method's RRF term alone", async () => {
       // Each method returns as many candidates as the limit, so with a limit
       // of 3 the vector search misses the farthest page.
