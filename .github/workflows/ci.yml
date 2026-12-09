@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege: every job below only checks out the repository and runs
+# local tooling (the Docker E2E job builds with load: true and never pushes),
+# so the workflow token needs nothing beyond reading the code.
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Lint
