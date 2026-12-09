@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   extractPrimaryDomain,
+  isLoadableProtocol,
+  isLoadableUrl,
   normalizeUrl,
   stripMarkdownExtension,
   type UrlNormalizerOptions,
@@ -200,5 +202,39 @@ describe("stripMarkdownExtension", () => {
     for (const url of cases) {
       expect.soft(stripMarkdownExtension(url), url).toBe(url);
     }
+  });
+});
+
+describe("isLoadableUrl", () => {
+  it("accepts http, https and file URLs", () => {
+    expect(isLoadableUrl("http://example.com/page")).toBe(true);
+    expect(isLoadableUrl("https://example.com/page")).toBe(true);
+    expect(isLoadableUrl("file:///docs/page.html")).toBe(true);
+  });
+
+  it("rejects script and data schemes a startsWith denylist would miss", () => {
+    expect(isLoadableUrl("javascript:alert(1)")).toBe(false);
+    expect(isLoadableUrl("JaVaScRiPt:alert(1)")).toBe(false);
+    expect(isLoadableUrl("  javascript:alert(1)")).toBe(false);
+    expect(isLoadableUrl("vbscript:msgbox(1)")).toBe(false);
+    expect(isLoadableUrl("data:text/html,<p>hi</p>")).toBe(false);
+    expect(isLoadableUrl("about:blank")).toBe(false);
+  });
+
+  it("accepts values with no scheme of their own", () => {
+    // A relative reference inherits the scheme of the page that contains it,
+    // so there is no scheme to allowlist.
+    expect(isLoadableUrl("/embed/player")).toBe(true);
+    expect(isLoadableUrl("frames/inner.html")).toBe(true);
+  });
+});
+
+describe("isLoadableProtocol", () => {
+  it("matches exactly the loadable protocol set", () => {
+    expect(isLoadableProtocol("http:")).toBe(true);
+    expect(isLoadableProtocol("https:")).toBe(true);
+    expect(isLoadableProtocol("file:")).toBe(true);
+    expect(isLoadableProtocol("javascript:")).toBe(false);
+    expect(isLoadableProtocol("data:")).toBe(false);
   });
 });
