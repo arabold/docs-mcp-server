@@ -1,3 +1,16 @@
+## [3.6.1](https://github.com/arabold/docs-mcp-server/compare/v3.6.0...v3.6.1) (2026-12-09)
+
+### Bug fixes
+
+- Tar archives now handle slow consumers and multi-chunk gzip streams without stalling. ([#663](https://github.com/arabold/docs-mcp-server/issues/663), [#32](https://github.com/arabold/docs-mcp-server/issues/32), [#33](https://github.com/arabold/docs-mcp-server/issues/33), [#34](https://github.com/arabold/docs-mcp-server/issues/34))
+- Scraping now accepts GitHub URLs only when the host is `github.com` or a subdomain, and validates URL schemes through a shared allowlist. ([#668](https://github.com/arabold/docs-mcp-server/issues/668), [#669](https://github.com/arabold/docs-mcp-server/issues/669))
+- MCP `list_pages` results now escape backslashes in page titles. ([#670](https://github.com/arabold/docs-mcp-server/issues/670))
+- HTTPS scraping offers HTTP/1.1 during TLS negotiation, avoiding misdirected-request errors from servers that require it. ([#658](https://github.com/arabold/docs-mcp-server/issues/658), [#657](https://github.com/arabold/docs-mcp-server/issues/657))
+
+### Internal changes
+
+- Dependency updates address reported security advisories and keep the server’s supporting packages current. ([#664](https://github.com/arabold/docs-mcp-server/issues/664), [#665](https://github.com/arabold/docs-mcp-server/issues/665), [#666](https://github.com/arabold/docs-mcp-server/issues/666), [#671](https://github.com/arabold/docs-mcp-server/issues/671), [#673](https://github.com/arabold/docs-mcp-server/issues/673))
+
 # [3.6.0](https://github.com/arabold/docs-mcp-server/compare/v3.5.0...v3.6.0) (2026-12-06)
 
 ### Features
