@@ -191,6 +191,33 @@ describe("GitHubScraperStrategy", () => {
     );
   });
 
+  it("rejects a hostname that only contains github.com as a suffix of another domain", async () => {
+    const strategy = new GitHubScraperStrategy(config);
+    await expect(
+      strategy.scrape(
+        options({ url: "https://github.com.evil.example/owner/repo" }),
+        () => {},
+      ),
+    ).rejects.toThrow("URL must be a GitHub URL");
+  });
+
+  it("rejects a hostname that only contains github.com as a substring", async () => {
+    const strategy = new GitHubScraperStrategy(config);
+    await expect(
+      strategy.scrape(options({ url: "https://notgithub.com/owner/repo" }), () => {}),
+    ).rejects.toThrow("URL must be a GitHub URL");
+  });
+
+  it("lets a genuine github.com subdomain through the hostname gate", async () => {
+    // The path is not a repository path, so the scrape stops at URL parsing —
+    // after the hostname gate, before any request is made. Reaching the parse
+    // error proves the subdomain passed the gate.
+    const strategy = new GitHubScraperStrategy(config);
+    await expect(
+      strategy.scrape(options({ url: "https://api.github.com/invalid" }), () => {}),
+    ).rejects.toThrow("Invalid GitHub repository URL");
+  });
+
   describe("a single-file blob URL", () => {
     const FILE_URL = blobUrl("docs/guide.md");
     const RAW_PATH = "/owner/repo/main/docs/guide.md";
