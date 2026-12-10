@@ -2,6 +2,13 @@ import { MinimumChunkSizeError } from "../errors";
 import type { ContentSplitter, ContentSplitterOptions } from "./types";
 
 /**
+ * A pipe that separates two cells: one after an even number of backslashes.
+ * After an odd number, the last backslash escapes the pipe. The pipe is matched
+ * before the lookbehind runs, so a long run of backslashes is read only once.
+ */
+const CELL_DELIMITER = /\|(?<=(?<!\\)(?:\\\\)*\|)/;
+
+/**
  * Interface representing the structure of a parsed markdown table
  */
 interface ParsedTable {
@@ -79,14 +86,19 @@ export class TableContentSplitter implements ContentSplitter {
   }
 
   /**
-   * Parses a table row into cells
+   * Parses a table row into cells. The optional outer pipes are dropped, but
+   * empty cells are kept: without them, the cells after them would move into
+   * the wrong column.
    */
   private parseRow(row: string): string[] | null {
     if (!row.includes("|")) return null;
-    return row
-      .split("|")
-      .map((cell) => cell.trim())
-      .filter((cell) => cell !== "");
+    const cells = row
+      .trim()
+      .split(CELL_DELIMITER)
+      .map((cell) => cell.trim());
+    const start = cells[0] === "" ? 1 : 0;
+    const end = cells[cells.length - 1] === "" ? -1 : undefined;
+    return cells.slice(start, end);
   }
 
   /**
