@@ -80,7 +80,55 @@ docker run --rm -i \
 
 **Local folders:** A container reads only the folders you mount into it, and the image has no `Documents` folder for the default allowed root. Mount the folder and set `DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS` to its path inside the container. [Basic Usage](../guides/basic-usage.md#docker) shows the command.
 
-**Non-root runtime:** The container runs as the unprivileged `node` user (uid 1000). Named volumes, such as `docs-mcp-data` and `docs-mcp-config` above, take this ownership automatically. If you bind-mount a host directory instead (`-v ./data:/data`), make it writable by uid 1000: run `chown 1000:1000 ./data` once, or start the container with `--user "$(id -u):$(id -g)"` to match your host user.
+**Non-root runtime:** The container runs as the unprivileged `node` user (uid 1000). Named volumes, such as `docs-mcp-data` and `docs-mcp-config` above, take this ownership automatically. If you bind-mount a host directory instead (`-v ./data:/data`), make it writable by uid 1000: run `chown 1000:1000 ./data` once, or start the container with `--user "$(id -u):$(id -g)"` to match your host user. `/data` and `/config` also belong to group 0 with the owner's permissions, so OpenShift, which runs the image with a random uid in group 0, can write them.
+
+### Option 3: Kubernetes or OpenShift with Helm
+
+The chart deploys the unified Docs MCP Server image with persistent volumes for
+`/data` and `/config`:
+
+```bash
+helm upgrade --install docs-mcp ./deployment/helm/docs-mcp-server   --namespace docs-mcp --create-namespace
+```
+
+On Kubernetes the pod runs as the image's `node` user (uid 1000) with
+`fsGroup: 1000`. On OpenShift, add `--set openshift.enabled=true`: the chart
+then leaves `runAsUser`, `runAsGroup`, and `fsGroup` to the SCC, which runs the
+pod with a uid from the namespace's range in group 0. The root filesystem is
+read-only; the chart mounts writable storage at `/data`, `/config`, `/tmp`, and
+`/home/node`.
+
+For an existing NFS PV, the server-side ownership remains authoritative. If
+the export is group-writable, supply its numeric GID without pinning the
+OpenShift-assigned UID:
+
+```yaml
+podSecurityContext:
+  supplementalGroups:
+    - 1000000 # replace with the NFS export directory's GID
+```
+
+After recreating the pod, `id` must include that group. NFS exports that remain
+unwritable require server-side owner, group, mode, export, or SELinux changes;
+image-layer permissions and a different mount path cannot change an NFS
+export. See the [chart's NFS guidance](../../deployment/helm/docs-mcp-server/README.md#nfs-persistent-volumes).
+
+Enable an OpenShift Route with a values file:
+
+```yaml
+route:
+  enabled: true
+  host: docs-mcp.apps.example.com
+  tls:
+    enabled: true
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+```
+
+The chart also accepts `extraResources`, a list of administrator-supplied
+Kubernetes objects whose strings may reference the Helm release context. See
+the [chart README](../../deployment/helm/docs-mcp-server/README.md) for storage,
+Route, local-document mount, and extension examples.
 
 ### Vector Search
 
