@@ -5,7 +5,8 @@
  * refresh, regardless of which page is open:
  * - `JOB_PROGRESS` fires once per scraped page and carries the updated job, so
  *   it writes that job straight into the cached job list (Jobs queue, Overview
- *   active jobs, sidebar active-job badge) without a refetch.
+ *   active jobs, sidebar active-job badge) without a refetch. Progress for a
+ *   job the cache does not hold yet falls back to the debounced refetch.
  * - `JOB_STATUS_CHANGE` and `JOB_LIST_CHANGE` refresh the job list after a
  *   short debounce.
  * - `LIBRARY_CHANGE` — emitted when a version's status or content changes —
@@ -61,8 +62,13 @@ export function useLiveInvalidation(): void {
     (event: { type: string; payload: unknown }) => {
       if (event.type === EventType.JOB_PROGRESS) {
         const { job } = event.payload as EventPayloads[EventType.JOB_PROGRESS];
-        utils.getJobs.setData(undefined, (current) => replaceJob(current, job));
-        return;
+        const cached = utils.getJobs.getData(undefined);
+        if (cached?.jobs.some((j) => j.id === job.id)) {
+          utils.getJobs.setData(undefined, (current) => replaceJob(current, job));
+          return;
+        }
+        // Unknown job (for example one started while the socket was
+        // disconnected): fall through to the debounced refetch below.
       }
       if (event.type === EventType.LIBRARY_CHANGE) {
         if (libraryTimer.current != null) return;
