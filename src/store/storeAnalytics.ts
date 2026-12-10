@@ -13,11 +13,12 @@ import type {
  * Lists stored chunks for a resolved version with pagination and an optional
  * case-insensitive content filter. Powers the admin dashboard's chunk explorer.
  *
- * Position (`chunkIndex`/`pageChunkCount`) is computed with window functions
- * over `sort_order` rather than trusted verbatim, so results stay correct
- * even if a page's chunks were ever stored with non-contiguous ordering.
- * Token counts are never fabricated: the current schema has no per-chunk
- * token column, so every item's `tokenCount` is `null`.
+ * Position (`chunkIndex`/`pageChunkCount`) is computed against all stored chunks
+ * of each returned chunk's page (ordered by `sort_order, id`) rather than only
+ * the filtered subset, so filtering to a single chunk still reports its true
+ * position within its page and stays correct even with non-contiguous
+ * `sort_order` values. Token counts are never fabricated: the current schema
+ * has no per-chunk token column, so every item's `tokenCount` is `null`.
  *
  * @param db - Open better-sqlite3 database handle.
  * @param versionId - Resolved `versions.id`.
@@ -48,20 +49,45 @@ export function listVersionChunks(
   const countRow = countStmt.get(...whereParams) as { count: number };
   const total = countRow.count;
 
+  // Paginate first, then compute each returned chunk's 1-based position and
+  // page total from `idx_documents_sort_order(page_id, sort_order)` so content
+  // filtering never renumbers chunks and unfiltered queries avoid sorting every
+  // chunk's content in a window partition.
   const dataStmt = db.prepare(
-    `SELECT
-       d.id,
-       d.content,
-       (d.embedding IS NOT NULL) as has_embedding,
-       p.url as url,
-       p.content_type as mime_type,
-       ROW_NUMBER() OVER (PARTITION BY d.page_id ORDER BY d.sort_order, d.id) as chunk_index,
-       COUNT(*) OVER (PARTITION BY d.page_id) as page_chunk_count
-     FROM documents d
-     JOIN pages p ON d.page_id = p.id
-     ${whereClause}
-     ORDER BY p.url, d.sort_order, d.id
-     LIMIT ? OFFSET ?`,
+    `WITH matched AS (
+       SELECT
+         d.id,
+         d.page_id,
+         d.content,
+         d.sort_order,
+         (d.embedding IS NOT NULL) as has_embedding,
+         p.url as url,
+         p.content_type as mime_type
+       FROM documents d
+       JOIN pages p ON d.page_id = p.id
+       ${whereClause}
+       ORDER BY p.url, d.sort_order, d.id
+       LIMIT ? OFFSET ?
+     )
+     SELECT
+       m.id,
+       m.content,
+       m.has_embedding,
+       m.url,
+       m.mime_type,
+       (
+         SELECT COUNT(*)
+         FROM documents c
+         WHERE c.page_id = m.page_id
+           AND (c.sort_order < m.sort_order OR (c.sort_order = m.sort_order AND c.id <= m.id))
+       ) as chunk_index,
+       (
+         SELECT COUNT(*)
+         FROM documents c
+         WHERE c.page_id = m.page_id
+       ) as page_chunk_count
+     FROM matched m
+     ORDER BY m.url, m.sort_order, m.id`,
   );
   const rows = dataStmt.all(...whereParams, options.limit, offset) as Array<{
     id: number;

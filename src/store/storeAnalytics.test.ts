@@ -240,6 +240,22 @@ describe("storeAnalytics - Chunk Explorer", () => {
       );
     });
 
+    it("preserves stored page chunkIndex and pageChunkCount when a content filter matches a subset of a page", async () => {
+      const result = await store.listVersionChunks(library, version, {
+        limit: 10,
+        filter: "Advanced",
+      });
+
+      expect(result.total).toBe(1);
+      expect(result.chunks).toHaveLength(1);
+      expect(result.chunks[0]).toMatchObject({
+        url: "https://example.com/guide",
+        content: "Advanced widget usage",
+        chunkIndex: 3,
+        pageChunkCount: 3,
+      });
+    });
+
     it("treats LIKE wildcard characters in the filter as literal text", async () => {
       await store.addDocuments(
         library,
