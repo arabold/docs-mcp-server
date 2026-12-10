@@ -524,6 +524,7 @@ export class MimeTypeUtils {
 
       // JVM languages
       "text/x-java": "java",
+      "text/x-java-source": "java", // what the mime package returns for .java
       "text/x-kotlin": "kotlin",
       "text/x-scala": "scala",
       "text/x-groovy": "groovy",

@@ -32,7 +32,7 @@ Intro paragraph   -> level 0, path []
 ### Setup         -> level 3, path ["Guide", "Setup"]
 ```
 
-In source code, code outside any declaration sits at the root. The first chunk of a class, interface, enum or namespace is typed `structural`; the rest of its lines carry the same path without that type. Source code in a language without a parser, or that fails to parse, stays at the root. [Source Code Splitter](source-code-splitter.md) covers how boundaries are found.
+In source code, code outside any declaration sits at the root. The first chunk of a class, interface, enum or namespace is typed `structural`, except in Java, where types are content and only the first line of a nested type is typed `structural`, when nothing else starts on that line; the rest of its lines carry the same path without that type. Source code in a language without a parser, or that fails to parse, stays at the root. [Source Code Splitter](source-code-splitter.md) covers how boundaries are found.
 
 In JSON, a value nested deeper than `splitter.json.maxNestingDepth` stays one chunk at its own path. A file that would produce more than `splitter.json.maxChunks` chunks is split as plain text instead.
 

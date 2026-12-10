@@ -101,8 +101,6 @@ Some formats reach this pipeline that the name does not suggest:
 - Lightweight markup, such as reStructuredText (`.rst`), AsciiDoc (`.adoc`, `.asciidoc`), Org (`.org`), Textile, Pod, RDoc, wiki markup and R Markdown (`.rmd`), is indexed as source text. It is not converted the way Markdown is.
 - YAML (`.yaml`, `.yml`), TOML (`.toml`) and XML (`.xml` and its relatives such as `.xsd`, `.xslt` and `.wsdl`) are indexed as source text too.
 
-Java is an exception. The `mime` package gives `.java` the type `text/x-java-source`, which has no language mapping, so `TextPipeline` indexes Java files.
-
 ### Languages Split at Declarations
 
 These languages have a tree-sitter parser. Each function, method, class or other declaration becomes its own chunk; [Source Code Splitter](source-code-splitter.md) describes the rules.
@@ -114,6 +112,7 @@ These languages have a tree-sitter parser. Each function, method, class or other
 | JavaScript | `.js`, `.cjs`, `.mjs` |
 | JSX | `.jsx` |
 | Python | `.py`, `.pyw`, `.pyi` |
+| Java | `.java` |
 
 Every other language is split by size only: a file that fits in `splitter.maxChunkSize` stays one chunk, and a larger one is cut at blank lines, then line breaks, then spaces.
 
