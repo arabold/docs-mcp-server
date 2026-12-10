@@ -120,8 +120,19 @@ class RenderError extends ScraperError {
   }
 }
 
+/**
+ * Error indicating that an operation was cancelled.
+ */
+class CancellationError extends Error {
+  constructor(message = "Operation cancelled") {
+    super(message);
+    this.name = this.constructor.name;
+  }
+}
+
 export {
   AccessPolicyError,
+  CancellationError,
   ChallengeError,
   firstErrorLine,
   HttpStatusError,

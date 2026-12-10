@@ -1,10 +1,16 @@
-import { Minimatch } from "minimatch";
+import {
+  getGlobMatcher,
+  isRegexPattern,
+  matchesAnyHostPattern,
+  patternToRegExp,
+} from "../../utils/patternMatcher";
 import type { LinkRejection } from "../types";
 import { getEffectiveExclusionPatterns } from "./defaultPatterns";
 
+export { isRegexPattern, matchesAnyHostPattern, patternToRegExp };
+
 /**
  * Utility functions for pattern matching (glob and regex) for URL filtering.
- * Supports auto-detection and conversion of glob patterns to RegExp.
  *
  * Default exclusion patterns are applied when no user-provided exclude patterns are specified.
  * This includes common documentation files (CHANGELOG.md, LICENSE, etc.) and folders
@@ -15,69 +21,6 @@ import { getEffectiveExclusionPatterns } from "./defaultPatterns";
  *
  * @module patternMatcher
  */
-
-/**
- * Compiled-pattern caches.
- *
- * Every discovered URL is matched against the full exclusion set — around 70
- * default patterns, tested against both the full URL and the pathname — so
- * recompiling each pattern per URL dominates the cost of link filtering.
- * Compilation depends only on the pattern string (options are fixed), and the
- * key space is the set of distinct patterns in use rather than anything
- * URL-derived, so these stay naturally bounded.
- */
-const regExpCache = new Map<string, RegExp>();
-const globCache = new Map<string, Minimatch>();
-
-/**
- * Returns a compiled matcher for a glob pattern, reusing a previous one when the
- * same pattern has been seen before.
- *
- * @param pattern The glob pattern to compile.
- * @returns A reusable Minimatch instance.
- */
-function getGlobMatcher(pattern: string): Minimatch {
-  let matcher = globCache.get(pattern);
-  if (!matcher) {
-    matcher = new Minimatch(pattern, { dot: true });
-    globCache.set(pattern, matcher);
-  }
-  return matcher;
-}
-
-/**
- * Detects if a pattern is a regex (starts and ends with '/')
- */
-export function isRegexPattern(pattern: string): boolean {
-  return pattern.length > 2 && pattern.startsWith("/") && pattern.endsWith("/");
-}
-
-/**
- * Converts a regex pattern string (wrapped in `/.../`) to a RegExp instance.
- *
- * Glob patterns cannot be converted: minimatch v11 removed `makeRe`, and no
- * RegExp equivalent exists. Use {@link matchesAnyPattern} or
- * {@link matchesAnyHostPattern} for glob matching instead; this function is
- * only for the `/.../` regex form (its internal callers branch on
- * {@link isRegexPattern} first, so they never hit the glob branch).
- *
- * @param pattern The pattern to convert; must be a `/.../` regex pattern.
- * @returns A compiled RegExp for the pattern.
- */
-export function patternToRegExp(pattern: string): RegExp {
-  const cached = regExpCache.get(pattern);
-  if (cached) return cached;
-
-  if (!isRegexPattern(pattern)) {
-    throw new Error(
-      `Invalid regex pattern: ${pattern}. Glob patterns cannot be converted to RegExp (minimatch v11 removed makeRe); use matchesAnyPattern for glob matching.`,
-    );
-  }
-  const re = new RegExp(pattern.slice(1, -1));
-
-  regExpCache.set(pattern, re);
-  return re;
-}
 
 /**
  * Matches an absolute URL with a scheme (e.g. `https://`, `file://`).
@@ -127,23 +70,6 @@ export function matchesAnyPattern(path: string, patterns?: string[]): boolean {
   if (!patterns || patterns.length === 0) return false;
   const target = toMatchTarget(path);
   return patterns.some((pattern) => matchesTarget(target, pattern));
-}
-
-/**
- * Matches a flat string (hostname, label, etc.) against patterns without any
- * path normalization. Patterns use the same syntax as URL patterns: a glob
- * processed by minimatch, or a regex wrapped in `/.../`. Matching is
- * case-insensitive, which matches DNS semantics for the hostname use case.
- */
-export function matchesAnyHostPattern(value: string, patterns?: string[]): boolean {
-  if (!patterns || patterns.length === 0) return false;
-  const normalized = value.toLowerCase();
-  return patterns.some((pattern) => {
-    if (isRegexPattern(pattern)) {
-      return patternToRegExp(pattern).test(value);
-    }
-    return getGlobMatcher(pattern.toLowerCase()).match(normalized);
-  });
 }
 
 /** The normalized strings one link is matched against. */

@@ -4,10 +4,10 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import axios from "axios";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CancellationError } from "../../pipeline/errors";
 import { type AppConfig, DEFAULT_CONFIG } from "../../utils/config";
 import {
   AccessPolicyError,
+  CancellationError,
   ChallengeError,
   HttpStatusError,
   RedirectError,

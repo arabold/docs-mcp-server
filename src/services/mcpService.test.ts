@@ -17,12 +17,12 @@ import {
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripBasePath } from "../app/basePath";
-import { createOriginPolicy } from "../app/originPolicy";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import type { AppConfig } from "../utils/config";
 import { logger } from "../utils/logger";
 import { LEGACY_SSE_MAX_SESSIONS, registerMcpService } from "./mcpService";
+import { createOriginPolicy } from "./originPolicy";
 
 vi.mock("../mcp/tools", () => ({
   initializeTools: vi.fn().mockResolvedValue({

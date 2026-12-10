@@ -1,8 +1,10 @@
+import type { StatusVariant } from "../utils/status";
+
 /**
  * Small square-ish status indicator (`.dot-sq`), used standalone in the
  * sidebar/tables and embedded inside {@link Pill}.
  */
-export type StatusVariant = "ok" | "run" | "queued" | "err" | "idle";
+export type { StatusVariant };
 
 export interface StatusDotProps {
   /** Color variant. @default "idle" */

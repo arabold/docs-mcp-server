@@ -17,10 +17,10 @@ import { DocumentManagementClient } from "../store/DocumentManagementClient";
 import { DocumentManagementService } from "../store/DocumentManagementService";
 import { EmbeddingModelChangedError } from "../store/errors";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
-import { TelemetryService } from "../telemetry/TelemetryService";
 import type { AppConfig } from "../utils/config";
 import { logger } from "../utils/logger";
 import { createApiClient, pingApi } from "./apiClient";
+import { TelemetryService } from "./TelemetryService";
 
 /**
  * How much of the pipeline a caller needs:

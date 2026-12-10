@@ -1,10 +1,9 @@
 import path from "node:path";
 import { pathToFileURL, URL } from "node:url";
-import { CancellationError } from "../../pipeline/errors";
 import type { ProgressCallback } from "../../types";
 import { fileUrlToPathLoose } from "../../utils/accessPolicy";
 import type { AppConfig } from "../../utils/config";
-import { ScraperError } from "../../utils/errors";
+import { CancellationError, ScraperError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { normalizeUrl, type UrlNormalizerOptions } from "../../utils/url";
 import { FetchStatus } from "../fetcher/types";

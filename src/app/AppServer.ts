@@ -27,6 +27,14 @@ import {
   type McpEndpointAuth,
   registerMcpService,
 } from "../services/mcpService";
+import {
+  createHostPolicy,
+  createOriginPolicy,
+  type HostPolicy,
+  isLoopbackBindHost,
+  type OriginPolicy,
+  setCorsPreflightHeaders,
+} from "../services/originPolicy";
 import { buildSystemInfo, type SystemInfo } from "../services/systemInfo";
 import { applyTrpcWebSocketHandler, registerTrpcService } from "../services/trpcService";
 import { TelemetryEvent, telemetry } from "../telemetry";
@@ -48,14 +56,6 @@ import {
   servesSpaShell,
   stripBasePath,
 } from "./basePath";
-import {
-  createHostPolicy,
-  createOriginPolicy,
-  type HostPolicy,
-  isLoopbackBindHost,
-  type OriginPolicy,
-  setCorsPreflightHeaders,
-} from "./originPolicy";
 
 /** Distinct refused host names that get a warning; later ones are only refused. */
 const MAX_REFUSED_HOST_WARNINGS = 20;

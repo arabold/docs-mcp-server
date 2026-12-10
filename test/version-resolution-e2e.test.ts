@@ -206,7 +206,7 @@ describe("Version resolution end-to-end", () => {
           docService,
           eventBus: new EventBusService(),
           systemInfo: buildSystemInfo(
-            { enableWebInterface: true, enableMcpServer: true, enableApiServer: true, port: 0 },
+            { enableWebInterface: true, enableMcpServer: true, enableApiServer: true },
             appConfig,
             "http://127.0.0.1:6280/mcp",
             undefined,

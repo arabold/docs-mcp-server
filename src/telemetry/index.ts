@@ -9,6 +9,7 @@
  */
 
 export type * from "./eventTypes";
+export { TelemetryEvent } from "./eventTypes";
 export * from "./sanitizer";
 // Configuration and privacy
 export {
@@ -16,6 +17,5 @@ export {
   shouldEnableTelemetry,
   TelemetryConfig,
 } from "./TelemetryConfig";
-export { TelemetryService } from "./TelemetryService";
 // Core telemetry and tracking
-export { initTelemetry, TelemetryEvent, telemetry } from "./telemetry";
+export { initTelemetry, telemetry } from "./telemetry";
