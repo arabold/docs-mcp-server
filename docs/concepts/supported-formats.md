@@ -114,6 +114,7 @@ These languages have a tree-sitter parser. Each function, method, class or other
 | JavaScript | `.js`, `.cjs`, `.mjs` |
 | JSX | `.jsx` |
 | Python | `.py`, `.pyw`, `.pyi` |
+| Go | `.go` |
 
 Every other language is split by size only: a file that fits in `splitter.maxChunkSize` stays one chunk, and a larger one is cut at blank lines, then line breaks, then spaces.
 
