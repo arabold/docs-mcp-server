@@ -25,6 +25,8 @@ describe("SourceCodePipeline", () => {
       ["text/x-tsx", true],
       ["text/x-jsx", true],
       ["text/x-go", true],
+      ["text/x-java-source", true],
+      ["text/x-java", true],
       ["text/plain", false],
       ["text/markdown", false],
       ["text/html", false],
@@ -179,6 +181,47 @@ func (r *Repository) FindByID(id int64) (*User, error) {
     expect(
       result.chunks?.some(
         (chunk) => chunk.section.path.join(".") === "Repository.FindByID",
+      ),
+    ).toBe(true);
+  });
+
+  it("should split Java into chunks that carry the class and method in their path", async () => {
+    const javaCode = `package org.example;
+
+import java.util.List;
+
+/** Repository of users. */
+public class UserRepository {
+  private final Database db;
+
+  public UserRepository(Database db) {
+    this.db = db;
+  }
+
+  public User findById(long id) {
+    List<User> rows = db.query("SELECT * FROM users WHERE id = ?", id);
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+}
+`;
+
+    const result = await pipeline.process(
+      {
+        content: Buffer.from(javaCode, "utf-8"),
+        mimeType: "text/x-java-source",
+        charset: "utf-8",
+        source: "UserRepository.java",
+        status: FetchStatus.SUCCESS,
+      },
+      baseOptions,
+    );
+
+    expect(result.textContent).toBe(javaCode);
+    expect(result.errors).toEqual([]);
+    expect(result.chunks?.map((chunk) => chunk.content).join("")).toBe(javaCode);
+    expect(
+      result.chunks?.some(
+        (chunk) => chunk.section.path.join(".") === "UserRepository.findById",
       ),
     ).toBe(true);
   });
