@@ -1,28 +1,27 @@
 import { statSync } from "node:fs";
-import type { Embeddings } from "@langchain/core/embeddings";
-import type Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import type { ScrapeResult, ScraperOptions } from "../scraper/types";
 import { withoutRunOnlyOptions } from "../scraper/types";
-import { type AppConfig, isVectorDimensionExplicit } from "../utils/config";
+import type { AppConfig } from "../utils/config";
 import { logger } from "../utils/logger";
 import { MimeTypeUtils } from "../utils/mimeTypeUtils";
 import { compareVersionsDescending } from "../utils/version";
 import { applyMigrations } from "./applyMigrations";
-import { EmbeddingConfig, type EmbeddingModelConfig } from "./embeddings/EmbeddingConfig";
 import {
-  areCredentialsAvailable,
-  createEmbeddingModel,
+  escapeLikePattern,
+  parseMetadata,
+  parseMetadataArray,
+  type SearchConfig,
+  searchVersionContent,
+} from "./documentSearch";
+import type { EmbeddingModelConfig } from "./embeddings/EmbeddingConfig";
+import {
   ModelConfigurationError,
   UnsupportedProviderError,
 } from "./embeddings/EmbeddingFactory";
-import { FixedDimensionEmbeddings } from "./embeddings/FixedDimensionEmbeddings";
 import {
   ConnectionError,
-  DimensionError,
-  EmbeddingError,
-  EmbeddingModelChangedError,
   InvalidLibraryNameError,
   LibraryAlreadyExistsError,
   LibraryBusyError,
@@ -31,6 +30,12 @@ import {
   VersionAlreadyExistsError,
 } from "./errors";
 import { openDatabase } from "./openDatabase";
+import {
+  getActivityHistory as queryActivityHistory,
+  listVersionChunks as queryVersionChunks,
+  getVersionComposition as queryVersionComposition,
+  getVersionStats as queryVersionStats,
+} from "./storeAnalytics";
 import type {
   ActivityHistory,
   CompactResult,
@@ -42,12 +47,10 @@ import type {
   PageListItem,
   ResolvedVersion,
   StoredScraperOptions,
-  VersionChunkListItem,
   VersionChunkStats,
   VersionComposition,
 } from "./types";
 import {
-  type DbChunk,
   type DbLibraryVersion,
   type DbPage,
   type DbPageChunk,
@@ -64,113 +67,7 @@ import {
   type VersionScraperOptions,
   VersionStatus,
 } from "./types";
-
-/**
- * How many full-text candidates are sorted by score alone before the
- * deterministic tie-break, as a multiple of the candidates kept. Sorting every
- * match by URL would read each match's page; sorting a window this size reads
- * a few dozen, and only a tie spanning more rows than the window at the
- * cut-off could still fall back to storage order.
- */
-const FTS_TIE_WINDOW_FACTOR = 2;
-
-/**
- * The shortest beginning of a text worth halving again when the provider keeps
- * rejecting it as too large. A provider that still refuses this little has a
- * limit far below any chunk size, which is a configuration fault to report
- * rather than retry.
- */
-const MIN_TRUNCATED_EMBEDDING_CHARS = 256;
-
-/**
- * Orders search results that score the same: by page URL, then by position on
- * the page. Without it, ties fall to storage order, which depends on when and
- * how fast each page was indexed.
- */
-function compareTies(
-  a: { url?: string; sort_order?: number },
-  b: { url?: string; sort_order?: number },
-): number {
-  // Code-point order, as SQLite's default BINARY collation sorts them
-  const urlA = a.url ?? "";
-  const urlB = b.url ?? "";
-  if (urlA !== urlB) return urlA < urlB ? -1 : 1;
-  return (a.sort_order ?? 0) - (b.sort_order ?? 0);
-}
-
-interface RawSearchResult extends DbChunk {
-  // Page fields joined from pages table
-  url?: string;
-  title?: string | null;
-  source_content_type?: string | null;
-  content_type?: string | null;
-  content_url?: string | null;
-  // Search scoring fields, null when that search method did not return the chunk
-  vec_score?: number | null;
-  fts_score?: number | null;
-}
-
-interface RankedResult extends RawSearchResult {
-  vec_rank?: number;
-  fts_rank?: number;
-  rrf_score: number;
-}
-
-/**
- * Limits a `documents_fts f` scan to one version's chunks. Binds the version id.
- *
- * The id list comes from the covering indexes on `pages(version_id, url)` and
- * `documents(page_id, sort_order)`, so a full-text hit in another library is
- * dropped without reading its row. Joining documents and pages per hit
- * instead costs a lookup for every match in the store (#550).
- *
- * The unary `+` keeps SQLite from handing the `IN` list to FTS5 as a rowid
- * constraint, which would rerun the whole match once per id (the plan shows
- * `INDEX 0:=M4` instead of `0:M4`).
- */
-const VERSION_FTS_FILTER = `+f.rowid IN (
-  SELECT vd.id FROM pages vp JOIN documents vd ON vd.page_id = vp.id
-  WHERE vp.version_id = ?
-)`;
-
-interface EmbeddingBatchContext {
-  url: string;
-  batchIndex: number;
-  batchTextCount: number;
-  batchChars: number;
-  totalChunks: number;
-}
-
-/**
- * English stop words that full-text search does not look up on their own.
- *
- * FTS5 has no stop words, so a word like "the" or "to" matches most chunks of
- * every library. Looking it up as its own OR term reads its whole doclist across
- * the store twice (once to match, once for bm25's row counts), yet it barely
- * moves the ranking: bm25 gives a term found in more than half the rows a weight
- * of 1e-6. These words still count inside the exact full-query phrase and inside
- * phrases the user put in quotes.
- *
- * This is the default English stop word list of Apache Lucene
- * (`EnglishAnalyzer.ENGLISH_STOP_WORDS_SET`, also Elasticsearch's `_english_`).
- * Longer lists such as Snowball's also drop "how", "what", "I" and "do". Those
- * are in far fewer chunks, so they still carry real bm25 weight and dropping
- * them reorders results. Entries are compared after lower-casing the query word
- * and trimming punctuation from it.
- */
-const FTS_STOP_WORDS: ReadonlySet<string> = new Set(
-  (
-    "a an and are as at be but by for if in into is it no not of on or such " +
-    "that the their then there these they this to was will with"
-  ).split(" "),
-);
-
-/** Whether a word from an unquoted part of a search query is in `FTS_STOP_WORDS`. */
-function isFtsStopWord(word: string): boolean {
-  return FTS_STOP_WORDS.has(
-    word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""),
-  );
-}
+import { VectorIndex } from "./VectorIndex";
 
 /**
  * Whether a competing representation should be turned away.
@@ -213,152 +110,25 @@ interface PageIdRow {
 export class DocumentStore {
   private readonly config: AppConfig;
   private readonly dbPath: string;
-
   private readonly db: DatabaseType;
-  private embeddings: Embeddings | null = null;
-  private dbDimension: number;
-  private readonly searchWeightVec: number;
-  private readonly searchWeightFts: number;
-  private readonly searchOverfetchFactor: number;
-  private readonly vectorSearchMultiplier: number;
-  private readonly splitterMaxChunkSize: number;
-  private readonly embeddingBatchSize: number;
-  private readonly embeddingBatchChars: number;
-  private readonly embeddingInitTimeoutMs: number;
-  private modelDimension: number | null = null;
-  private readonly embeddingConfig?: EmbeddingModelConfig | null;
-  private isVectorSearchEnabled: boolean = false;
+  private readonly vectorIndex: VectorIndex;
+  private readonly searchConfig: SearchConfig;
 
   /**
    * Returns the active embedding configuration if vector search is enabled,
    * or null if embeddings are disabled (no config provided or credentials unavailable).
    */
   getActiveEmbeddingConfig(): EmbeddingModelConfig | null {
-    if (!this.isVectorSearchEnabled || !this.embeddingConfig) {
-      return null;
-    }
-    return this.embeddingConfig;
+    return this.vectorIndex.getActiveEmbeddingConfig();
   }
 
-  private statements!: {
-    getById: Database.Statement<[bigint]>;
-    // Updated for new schema - documents table now uses page_id
-    insertDocument: Database.Statement<[number, string, string, number]>;
-    // Updated for new schema - embeddings stored directly in documents table
-    insertEmbedding: Database.Statement<[Buffer, bigint]>;
-    // New statement for pages table
-    insertPage: Database.Statement<
-      [
-        number,
-        string,
-        string,
-        string | null,
-        string | null,
-        string | null,
-        string | null,
-        number | null,
-        string | null,
-      ]
-    >;
-    getPageId: Database.Statement<[number, string]>;
-    deleteDocuments: Database.Statement<[string, string]>;
-    deleteDocumentsByPageId: Database.Statement<[number]>;
-    deleteDocumentsByVersionId: Database.Statement<[number]>;
-    deletePage: Database.Statement<[number]>;
-    deletePages: Database.Statement<[string, string]>;
-    deletePagesByVersionId: Database.Statement<[number]>;
-    queryVersions: Database.Statement<[string]>;
-    checkExists: Database.Statement<[string, string]>;
-    queryLibraryVersions: Database.Statement<[]>;
-    getChildChunks: Database.Statement<
-      [string, string, string, number, string, bigint, number]
-    >;
-    getPrecedingSiblings: Database.Statement<
-      [string, string, string, bigint, string, number]
-    >;
-    getSubsequentSiblings: Database.Statement<
-      [string, string, string, bigint, string, number]
-    >;
-    getParentChunk: Database.Statement<[string, string, string, string, bigint]>;
-    insertLibrary: Database.Statement<[string, string]>;
-    getLibraryIdByName: Database.Statement<[string]>;
-    renameLibrary: Database.Statement<[string, string, number]>;
-    getActiveVersionStatusesByLibraryId: Database.Statement<[number]>;
-    getLibraryById: Database.Statement<[number]>;
-    // New version-related statements
-    insertVersion: Database.Statement<[number, string | null]>;
-    markVersionQueued: Database.Statement<[number]>;
-    resolveVersionId: Database.Statement<[number, string | null]>;
-    getVersionById: Database.Statement<[number]>;
-    queryVersionsByLibraryId: Database.Statement<[number]>;
-    // Status tracking statements
-    updateVersionStatus: Database.Statement<[string, string | null, number]>;
-    updateVersionProgress: Database.Statement<[number, number, number | null, number]>;
-    getVersionsByStatus: Database.Statement<string[]>;
-    markVersionsAlive: Database.Statement<[string]>;
-    claimInterruptedVersion: Database.Statement<[number, string | null]>;
-    // Scraper options statements
-    updateVersionScraperOptions: Database.Statement<[string, string, number]>;
-    getVersionWithOptions: Database.Statement<[number]>;
-    getVersionsBySourceUrl: Database.Statement<[string]>;
-    // Version and library deletion statements
-    deleteVersionById: Database.Statement<[number]>;
-    deleteLibraryById: Database.Statement<[number]>;
-    countVersionsByLibraryId: Database.Statement<[number]>;
-    getVersionId: Database.Statement<[string, string]>;
-    getPagesByVersionId: Database.Statement<[number]>;
-  };
+  private preparedStatements: ReturnType<DocumentStore["buildStatements"]> | undefined;
 
-  /**
-   * Calculates Reciprocal Rank Fusion score for a result with configurable weights
-   */
-  private calculateRRF(vecRank?: number, ftsRank?: number, k = 60): number {
-    let rrf = 0;
-    if (vecRank !== undefined) {
-      rrf += this.searchWeightVec / (k + vecRank);
+  private get statements() {
+    if (!this.preparedStatements) {
+      throw new StoreError("DocumentStore is not initialized");
     }
-    if (ftsRank !== undefined) {
-      rrf += this.searchWeightFts / (k + ftsRank);
-    }
-    return rrf;
-  }
-
-  /**
-   * Assigns ranks to search results based on their scores. A result gets a
-   * rank only from the search methods that returned it, so a chunk found by
-   * one method scores that method's RRF term alone.
-   */
-  private assignRanks(results: RawSearchResult[]): RankedResult[] {
-    // Create maps to store ranks
-    const vecRanks = new Map<number, number>();
-    const ftsRanks = new Map<number, number>();
-
-    // Sort by vector scores and assign ranks
-    results
-      .filter((r) => r.vec_score != null)
-      .sort((a, b) => (b.vec_score ?? 0) - (a.vec_score ?? 0) || compareTies(a, b))
-      .forEach((result, index) => {
-        vecRanks.set(Number(result.id), index + 1);
-      });
-
-    // Sort by BM25 scores and assign ranks
-    results
-      .filter((r) => r.fts_score != null)
-      .sort((a, b) => (b.fts_score ?? 0) - (a.fts_score ?? 0) || compareTies(a, b))
-      .forEach((result, index) => {
-        ftsRanks.set(Number(result.id), index + 1);
-      });
-
-    // Combine results with ranks and calculate RRF
-    return results.map((result) => ({
-      ...result,
-      vec_rank: vecRanks.get(Number(result.id)),
-      fts_rank: ftsRanks.get(Number(result.id)),
-      rrf_score: this.calculateRRF(
-        vecRanks.get(Number(result.id)),
-        ftsRanks.get(Number(result.id)),
-      ),
-    }));
+    return this.preparedStatements;
   }
 
   constructor(dbPath: string, appConfig: AppConfig) {
@@ -367,44 +137,27 @@ export class DocumentStore {
     }
     this.dbPath = dbPath;
     this.config = appConfig;
-    this.dbDimension = this.config.embeddings.vectorDimension;
-    this.searchWeightVec = this.config.search.weightVec;
-    this.searchWeightFts = this.config.search.weightFts;
-    this.searchOverfetchFactor = this.config.search.overfetchFactor;
-    this.vectorSearchMultiplier = this.config.search.vectorMultiplier;
-    this.splitterMaxChunkSize = this.config.splitter.maxChunkSize;
-    this.embeddingBatchSize = this.config.embeddings.batchSize;
-    this.embeddingBatchChars = this.config.embeddings.batchChars;
-    this.embeddingInitTimeoutMs = this.config.embeddings.initTimeoutMs;
+    this.searchConfig = {
+      weightVec: this.config.search.weightVec,
+      weightFts: this.config.search.weightFts,
+      overfetchFactor: this.config.search.overfetchFactor,
+      vectorMultiplier: this.config.search.vectorMultiplier,
+    };
 
     // Only establish database connection in constructor
     this.db = openDatabase(dbPath);
-
-    // Store embedding config for later initialization
-    this.embeddingConfig = this.resolveEmbeddingConfig(appConfig.app.embeddingModel);
-  }
-
-  private resolveEmbeddingConfig(modelSpec: string): EmbeddingModelConfig | null {
-    const resolvedSpec = modelSpec;
-    if (!resolvedSpec) {
-      logger.debug("No embedding model specified. Embeddings are disabled.");
-      return null;
-    }
-
-    try {
-      logger.debug(`Resolving embedding configuration for model: ${resolvedSpec}`);
-      return EmbeddingConfig.parseEmbeddingConfig(resolvedSpec);
-    } catch (error) {
-      logger.debug(`Failed to resolve embedding configuration: ${error}`);
-      return null;
-    }
+    this.vectorIndex = new VectorIndex(this.db, appConfig);
   }
 
   /**
    * Sets up prepared statements for database queries
    */
   private prepareStatements(): void {
-    const statements = {
+    this.preparedStatements = this.buildStatements();
+  }
+
+  private buildStatements() {
+    return {
       getById: this.db.prepare<[bigint]>(
         `SELECT d.id, d.page_id, d.content, json(d.metadata) as metadata, d.sort_order, d.created_at, p.url, p.title, p.source_content_type, p.content_type, p.content_url 
          FROM documents d
@@ -462,9 +215,6 @@ export class DocumentStore {
         "SELECT id FROM versions WHERE library_id = ? AND name = ?",
       ),
       getVersionById: this.db.prepare<[number]>("SELECT * FROM versions WHERE id = ?"),
-      queryVersionsByLibraryId: this.db.prepare<[number]>(
-        "SELECT * FROM versions WHERE library_id = ? ORDER BY name",
-      ),
       deleteDocuments: this.db.prepare<[string, string]>(
         `DELETE FROM documents 
          WHERE page_id IN (
@@ -491,16 +241,6 @@ export class DocumentStore {
       ),
       deletePagesByVersionId: this.db.prepare<[number]>(
         "DELETE FROM pages WHERE version_id = ?",
-      ),
-      getDocumentBySort: this.db.prepare<[string, string]>(
-        `SELECT d.id
-         FROM documents d
-         JOIN pages p ON d.page_id = p.id
-         JOIN versions v ON p.version_id = v.id
-         JOIN libraries l ON v.library_id = l.id
-         WHERE l.name = ?
-         AND COALESCE(v.name, '') = COALESCE(?, '')
-         LIMIT 1`,
       ),
       queryVersions: this.db.prepare<[string]>(
         `SELECT DISTINCT v.name
@@ -653,23 +393,6 @@ export class DocumentStore {
         "SELECT * FROM pages WHERE version_id = ?",
       ),
     };
-    this.statements = statements;
-  }
-
-  /**
-   * Pads a vector to the fixed database dimension by appending zeros.
-   * Throws an error if the input vector is longer than the database dimension.
-   */
-  private padVector(vector: number[]): number[] {
-    if (vector.length > this.dbDimension) {
-      throw new Error(
-        `Vector dimension ${vector.length} exceeds database dimension ${this.dbDimension}`,
-      );
-    }
-    if (vector.length === this.dbDimension) {
-      return vector;
-    }
-    return [...vector, ...new Array(this.dbDimension - vector.length).fill(0)];
   }
 
   /**
@@ -677,474 +400,29 @@ export class DocumentStore {
    * Returns null for each value that doesn't exist (e.g., first run or pre-metadata database).
    */
   getEmbeddingMetadata(): { model: string | null; dimension: string | null } {
-    // Uses inline db.prepare() so this method works before prepareStatements() is called.
-    // This is necessary because checkEmbeddingModelChange() runs before ensureVectorTable(),
-    // and prepareStatements() cannot run until documents_vec exists (triggers reference it).
-    const modelRow = this.db
-      .prepare<[string]>("SELECT value FROM metadata WHERE key = ?")
-      .get("embedding_model") as { value: string } | undefined;
-    const dimensionRow = this.db
-      .prepare<[string]>("SELECT value FROM metadata WHERE key = ?")
-      .get("embedding_dimension") as { value: string } | undefined;
-    return {
-      model: modelRow?.value ?? null,
-      dimension: dimensionRow?.value ?? null,
-    };
+    return this.vectorIndex.getMetadata();
   }
 
   /**
    * Persists the active embedding model and dimension to the metadata table.
-   * Uses upsert (INSERT ON CONFLICT UPDATE) so it works for both first-run and subsequent updates.
-   * Uses inline db.prepare() so this method works before prepareStatements() is called.
    */
   setEmbeddingMetadata(model: string, dimension: number): void {
-    const stmt = this.db.prepare<[string, string]>(
-      "INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    );
-    const persist = this.db.transaction(() => {
-      stmt.run("embedding_model", model);
-      stmt.run("embedding_dimension", String(dimension));
-    });
-    persist();
-  }
-
-  private getStoredDimensionForCurrentModel(): number | null {
-    const config = this.embeddingConfig;
-    if (!config) {
-      return null;
-    }
-
-    const stored = this.getEmbeddingMetadata();
-    if (stored.model !== config.modelSpec || stored.dimension === null) {
-      return null;
-    }
-
-    const dimension = Number(stored.dimension);
-    return Number.isInteger(dimension) && dimension >= 1 ? dimension : null;
+    this.vectorIndex.setMetadata(model, dimension);
   }
 
   /**
    * Compares the configured embedding model and dimension against stored metadata.
    * Throws EmbeddingModelChangedError if either has changed since the last run.
-   *
-   * Skipped when:
-   * - No metadata exists (first run / upgrade from pre-metadata DB → silent initialization)
-   * - No embedding model is configured (FTS-only mode)
-   * - Credentials are unavailable for the configured provider (will fall back to FTS-only)
    */
   checkEmbeddingModelChange(): void {
-    // Skip if no embedding config (FTS-only mode)
-    if (!this.embeddingConfig) {
-      return;
-    }
-
-    // Skip if credentials are unavailable (will fall back to FTS-only in initializeEmbeddings)
-    if (!areCredentialsAvailable(this.embeddingConfig.provider)) {
-      return;
-    }
-
-    const stored = this.getEmbeddingMetadata();
-
-    // First run: no stored metadata → skip check (silent initialization)
-    if (stored.model === null) {
-      return;
-    }
-
-    const currentModel = this.embeddingConfig.modelSpec;
-    const currentDimension = String(this.dbDimension);
-
-    const modelChanged = stored.model !== currentModel;
-    const dimensionChanged =
-      stored.dimension !== null && stored.dimension !== currentDimension;
-
-    if (modelChanged || dimensionChanged) {
-      // A changed model is not probed before confirmation, so the dimension of
-      // one that is neither a known model nor configured is not known yet
-      const currentDimensionKnown =
-        !modelChanged ||
-        this.embeddingConfig.dimensions !== null ||
-        isVectorDimensionExplicit(this.config);
-      throw new EmbeddingModelChangedError(
-        stored.model,
-        stored.dimension,
-        currentModel,
-        currentDimensionKnown ? currentDimension : null,
-      );
-    }
+    this.vectorIndex.checkModelChange();
   }
 
   /**
    * Invalidates all existing embedding vectors after a confirmed model/dimension change.
-   * Sets all document embeddings to NULL, drops and recreates the vec table as empty,
-   * and updates the metadata with the new model and dimension.
-   *
-   * After invalidation, FTS search continues working; vector search returns no results
-   * until libraries are re-scraped.
    */
   invalidateAllVectors(newModel: string, newDimension: number): void {
-    logger.warn(
-      `⚠️  Invalidating all embedding vectors due to model/dimension change.\n` +
-        `   All libraries must be re-scraped to restore vector search.\n` +
-        `   Full-text search remains available for all existing documents.`,
-    );
-
-    // Clear all stored embedding blobs
-    this.db.exec("UPDATE documents SET embedding = NULL");
-
-    // Drop and recreate vec table as empty with the new dimension
-    this.db.exec("DROP TABLE IF EXISTS documents_vec");
-    this.createVectorTable(newDimension);
-
-    // Update metadata to reflect the new configuration
-    this.setEmbeddingMetadata(newModel, newDimension);
-
-    logger.info(
-      `✅ Embedding vectors invalidated. Metadata updated to: ${newModel} (${newDimension}d)`,
-    );
-  }
-
-  /**
-   * Initialize the embeddings client using the provided config.
-   * If no embedding config is provided (null or undefined), embeddings will not be initialized.
-   * This allows DocumentStore to be used without embeddings for FTS-only operations.
-   *
-   * Environment variables per provider:
-   * - openai: OPENAI_API_KEY (and optionally OPENAI_API_BASE, OPENAI_ORG_ID)
-   * - vertex: GOOGLE_APPLICATION_CREDENTIALS (path to service account JSON)
-   * - gemini: GOOGLE_API_KEY
-   * - aws: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION
-   * - microsoft: Azure OpenAI credentials (AZURE_OPENAI_API_*)
-   */
-  private async initializeEmbeddings(): Promise<void> {
-    // If embedding config is explicitly null or undefined, skip embedding initialization
-    if (this.embeddingConfig === null || this.embeddingConfig === undefined) {
-      logger.debug(
-        "Embedding initialization skipped (no config provided - FTS-only mode)",
-      );
-      return;
-    }
-
-    const config = this.embeddingConfig;
-
-    // Check if credentials are available for the provider
-    if (!areCredentialsAvailable(config.provider)) {
-      logger.warn(
-        `⚠️  No credentials found for ${config.provider} embedding provider. Vector search is disabled.\n` +
-          `   Only full-text search will be available. To enable vector search, please configure the required\n` +
-          `   environment variables for ${config.provider} or choose a different provider.\n` +
-          `   See README.md for configuration options or run with --help for more details.`,
-      );
-      return; // Skip initialization, keep isVectorSearchEnabled = false
-    }
-
-    // Create embedding model
-    try {
-      if (this.embeddings === null) {
-        this.embeddings = this.createEmbeddingClient(this.dbDimension);
-      }
-
-      const modelDimension = this.modelDimension ?? this.dbDimension;
-
-      // For models wrapped in FixedDimensionEmbeddings with truncation enabled
-      // (e.g., Gemini with MRL support), the effective output dimension is capped
-      // at the target dimension. Use the effective dimension for validation.
-      if (
-        this.embeddings instanceof FixedDimensionEmbeddings &&
-        this.embeddings.allowTruncate
-      ) {
-        this.modelDimension = Math.min(modelDimension, this.dbDimension);
-      } else {
-        this.modelDimension = modelDimension;
-      }
-
-      if (this.modelDimension > this.dbDimension) {
-        throw new DimensionError(config.modelSpec, this.modelDimension, this.dbDimension);
-      }
-
-      // If we reach here, embeddings are successfully initialized
-      this.isVectorSearchEnabled = true;
-      logger.debug(
-        `Embeddings initialized: ${config.provider}:${config.model} (${this.dbDimension}d)`,
-      );
-
-      // Persist the active embedding model identity for change detection on next startup
-      this.setEmbeddingMetadata(config.modelSpec, this.dbDimension);
-    } catch (error) {
-      this.throwEmbeddingInitializationError(error, config);
-    }
-  }
-
-  private createEmbeddingClient(vectorDimension: number): Embeddings {
-    const config = this.embeddingConfig;
-    if (!config) {
-      throw new StoreError("Cannot create embedding client without configuration");
-    }
-
-    return createEmbeddingModel(config.modelSpec, {
-      requestTimeoutMs: this.config.embeddings.requestTimeoutMs,
-      vectorDimension,
-    });
-  }
-
-  private async detectEmbeddingDimension(embeddings: Embeddings): Promise<number> {
-    const testPromise = embeddings.embedQuery("test");
-    let timeoutId: NodeJS.Timeout | undefined;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(
-          new Error(
-            `Embedding service connection timed out after ${this.embeddingInitTimeoutMs / 1000} seconds`,
-          ),
-        );
-      }, this.embeddingInitTimeoutMs);
-    });
-
-    try {
-      const testVector = await Promise.race([testPromise, timeoutPromise]);
-      return testVector.length;
-    } finally {
-      if (timeoutId !== undefined) {
-        clearTimeout(timeoutId);
-      }
-    }
-  }
-
-  private async resolveEffectiveEmbeddingDimension(
-    options: { ignoreStoredMetadata?: boolean } = {},
-  ): Promise<void> {
-    this.validateVectorDimension(this.dbDimension);
-
-    if (this.embeddingConfig === null || this.embeddingConfig === undefined) {
-      return;
-    }
-
-    const config = this.embeddingConfig;
-    if (!areCredentialsAvailable(config.provider)) {
-      return;
-    }
-
-    try {
-      const storedDimension = options.ignoreStoredMetadata
-        ? null
-        : this.getStoredDimensionForCurrentModel();
-      if (storedDimension !== null) {
-        if (!isVectorDimensionExplicit(this.config)) {
-          this.dbDimension = storedDimension;
-        }
-        this.modelDimension = this.dbDimension;
-        logger.debug(
-          `Vector dimension loaded from metadata: ${this.dbDimension} for ${config.provider}:${config.model}`,
-        );
-        return;
-      }
-
-      const stored = this.getEmbeddingMetadata();
-      if (
-        !options.ignoreStoredMetadata &&
-        stored.model !== null &&
-        stored.model !== config.modelSpec
-      ) {
-        if (!isVectorDimensionExplicit(this.config) && config.dimensions !== null) {
-          this.validateDetectedVectorDimension(
-            config.dimensions,
-            "known model dimension lookup",
-          );
-          this.dbDimension = config.dimensions;
-          this.modelDimension = config.dimensions;
-        }
-        return;
-      }
-
-      let nativeDimension = config.dimensions;
-      let nativeDimensionSource = "known model dimension lookup";
-
-      if (nativeDimension === null) {
-        this.embeddings = this.createEmbeddingClient(this.dbDimension);
-        nativeDimension = await this.detectEmbeddingDimension(this.embeddings);
-        nativeDimensionSource = "embedding provider probe";
-      }
-
-      this.validateDetectedVectorDimension(nativeDimension, nativeDimensionSource);
-
-      if (config.dimensions === null) {
-        EmbeddingConfig.setKnownModelDimensions(config.model, nativeDimension);
-      }
-
-      this.modelDimension = nativeDimension;
-
-      if (!isVectorDimensionExplicit(this.config)) {
-        this.dbDimension = nativeDimension;
-        logger.info(
-          `📐 Vector dimension auto-resolved to ${this.dbDimension} for ${config.provider}:${config.model}`,
-        );
-      }
-    } catch (error) {
-      this.throwEmbeddingInitializationError(error, config);
-    }
-  }
-
-  private validateVectorDimension(dim: number): void {
-    if (typeof dim !== "number" || !Number.isInteger(dim) || dim < 1) {
-      throw new StoreError(
-        `Invalid embeddings.vectorDimension: ${dim}. Must be a positive integer.`,
-      );
-    }
-  }
-
-  private validateDetectedVectorDimension(dim: number, source: string): void {
-    if (typeof dim !== "number" || !Number.isInteger(dim) || dim < 1) {
-      throw new StoreError(
-        `Invalid detected embedding dimension from ${source}: ${dim}. Must be a positive integer.`,
-      );
-    }
-  }
-
-  private throwEmbeddingInitializationError(
-    error: unknown,
-    config: EmbeddingModelConfig,
-  ): never {
-    if (error instanceof Error) {
-      if (
-        error.message.includes("does not exist") ||
-        error.message.includes("MODEL_NOT_FOUND")
-      ) {
-        throw new ModelConfigurationError(
-          `Invalid embedding model: ${config.model}\n` +
-            `   The model "${config.model}" is not available or you don't have access to it.\n` +
-            "   See README.md for supported models or run with --help for more details.",
-        );
-      }
-      if (
-        error.message.includes("API key") ||
-        error.message.includes("401") ||
-        error.message.includes("authentication")
-      ) {
-        throw new ModelConfigurationError(
-          `Authentication failed for ${config.provider} embedding provider\n` +
-            "   Please check your API key configuration.\n" +
-            "   See README.md for configuration options or run with --help for more details.",
-        );
-      }
-      if (
-        error.message.includes("timed out") ||
-        error.message.includes("ECONNREFUSED") ||
-        error.message.includes("ENOTFOUND") ||
-        error.message.includes("ETIMEDOUT") ||
-        error.message.includes("ECONNRESET") ||
-        error.message.includes("network") ||
-        error.message.includes("fetch failed")
-      ) {
-        throw new ModelConfigurationError(
-          `Failed to connect to ${config.provider} embedding service\n` +
-            `   ${error.message}\n` +
-            `   Please check that the embedding service is running and accessible.\n` +
-            `   If using a local model (e.g., Ollama), ensure the service is started.`,
-        );
-      }
-    }
-
-    throw error;
-  }
-
-  /**
-   * Generates a safe FTS query by tokenizing the input and escaping for FTS5.
-   *
-   * Strategy:
-   * - Quotes toggle between "phrase mode" and "word mode" (simple state machine)
-   * - Text inside quotes becomes a single phrase token
-   * - Text outside quotes is split by whitespace into word tokens
-   * - All tokens are escaped (double quotes -> "") and wrapped in quotes for safety
-   *
-   * This prevents FTS5 syntax errors while supporting intuitive phrase searches.
-   *
-   * Query construction:
-   * - Exact match of full input: `"escaped full query"`
-   * - Individual terms: `"term1" OR "term2" OR "phrase"`
-   * - Combined: `"full query" OR "term1" OR "term2"`
-   *
-   * Unquoted words in `FTS_STOP_WORDS` ("the", "to", "is", ...) are left out of
-   * the individual terms. They stay in the exact match and in quoted phrases. A
-   * query with nothing but stop words and punctuation keeps every word as a term.
-   *
-   * Examples:
-   * - `foo bar` -> `"foo bar" OR "foo" OR "bar"`
-   * - `"hello world"` -> `"hello world"`
-   * - `test "exact phrase" word` -> `"test exact phrase word" OR "test" OR "exact phrase" OR "word"`
-   * - `how to use the hooks` -> `"how to use the hooks" OR "how" OR "use" OR "hooks"`
-   * - `"is it" in the docs` -> `"is it in the docs" OR "is it" OR "docs"`
-   * - `is it in the` -> `"is it in the" OR "is" OR "it" OR "in" OR "the"`
-   * - `is it in the ?` -> `"is it in the ?" OR "is" OR "it" OR "in" OR "the" OR "?"`
-   */
-  private escapeFtsQuery(query: string): string {
-    // Tokenize the query using a simple quote-toggle state machine
-    const tokens: { text: string; quoted: boolean }[] = [];
-    let currentToken = "";
-    let inQuote = false;
-
-    for (let i = 0; i < query.length; i++) {
-      const char = query[i];
-
-      if (char === '"') {
-        // Save the accumulated token: a phrase on a closing quote, a word on an opening one
-        if (currentToken.length > 0) {
-          tokens.push({ text: currentToken, quoted: inQuote });
-          currentToken = "";
-        }
-        inQuote = !inQuote;
-      } else if (char === " " && !inQuote) {
-        // Whitespace outside quotes: token separator
-        if (currentToken.length > 0) {
-          tokens.push({ text: currentToken, quoted: false });
-          currentToken = "";
-        }
-      } else {
-        // Regular character: accumulate
-        currentToken += char;
-      }
-    }
-
-    // Save any remaining token (an unclosed quote still counts as a phrase)
-    if (currentToken.length > 0) {
-      tokens.push({ text: currentToken, quoted: inQuote });
-    }
-
-    // Handle empty query or only whitespace
-    if (tokens.length === 0) {
-      return '""';
-    }
-
-    // Escape and quote each token for FTS5 safety
-    const quote = (text: string) => `"${text.replace(/"/g, '""')}"`;
-
-    // If single token, just return it
-    if (tokens.length === 1) {
-      return quote(tokens[0].text);
-    }
-
-    // Build query: (Exact match of semantic content) OR (Terms ORed together)
-    // Join tokens with space to match the semantic phrase, not the syntactic quotes
-    const exactMatch = quote(tokens.map((token) => token.text).join(" "));
-    const keptTokens = tokens.filter(
-      (token) => token.quoted || !isFtsStopWord(token.text),
-    );
-    // FTS5 ignores tokens without letters or digits (`?`, `/`), so they don't
-    // count as something left to search for
-    const hasSearchableTerm = keptTokens.some((token) =>
-      /[\p{L}\p{N}]/u.test(token.text),
-    );
-    const termTokens = hasSearchableTerm ? keptTokens : tokens;
-    const termsQuery = termTokens.map((token) => quote(token.text)).join(" OR ");
-
-    return `${exactMatch} OR ${termsQuery}`;
-  }
-
-  /**
-   * Escapes SQL LIKE wildcard characters (`%`, `_`) and the escape character
-   * itself so a user-supplied filter is matched as a literal substring rather
-   * than interpreted as a pattern. Pair with `LIKE ? ESCAPE '\'`.
-   */
-  private escapeLikePattern(value: string): string {
-    return value.replace(/[\\%_]/g, (match) => `\\${match}`);
+    this.vectorIndex.invalidateAllVectors(newModel, newDimension);
   }
 
   /**
@@ -1162,25 +440,22 @@ export class DocumentStore {
       });
 
       // 3. Resolve the effective vector dimension before metadata checks or table DDL.
-      await this.resolveEffectiveEmbeddingDimension();
+      await this.vectorIndex.resolveEffectiveDimension();
 
-      // 4. Check embedding model/dimension metadata for changes
-      //    Uses inline db.prepare() so it works before prepareStatements().
+      // 4. Check embedding model/dimension metadata for changes.
       //    Throws EmbeddingModelChangedError if mismatch detected.
-      //    The CLI layer catches this to prompt (TTY) or fail (non-interactive).
-      this.checkEmbeddingModelChange();
+      this.vectorIndex.checkModelChange();
 
-      // 5. Create vector table at runtime with resolved dimension
+      // 5. Create vector table at runtime with resolved dimension.
       //    Must run before prepareStatements() because triggers on `documents`
       //    reference `documents_vec`.
-      this.ensureVectorTable();
+      this.vectorIndex.ensureVectorTable();
 
       // 6. Initialize prepared statements (after vec table exists)
       this.prepareStatements();
 
-      // 7. Initialize embeddings client (await to catch errors)
-      //    On success, persists model identity to metadata table.
-      await this.initializeEmbeddings();
+      // 7. Initialize embeddings client (persists model identity on success)
+      await this.vectorIndex.initialize();
     } catch (error) {
       // Re-throw StoreError, ModelConfigurationError, and UnsupportedProviderError directly
       if (
@@ -1197,31 +472,21 @@ export class DocumentStore {
   /**
    * Resolves a model change by invalidating all vectors and completing initialization.
    * Called by the CLI layer after the user confirms a model/dimension change.
-   * Assumes initialize() was previously called and threw EmbeddingModelChangedError,
-   * meaning steps 1-2 (load extensions, apply migrations) completed successfully.
-   * Steps 3+ (ensureVectorTable, prepareStatements, initializeEmbeddings) are
-   * completed here after invalidation.
+   * Assumes initialize() was previously called and threw EmbeddingModelChangedError.
    */
   async resolveModelChange(): Promise<void> {
-    await this.resolveEffectiveEmbeddingDimension({ ignoreStoredMetadata: true });
+    await this.vectorIndex.resolveEffectiveDimension({ ignoreStoredMetadata: true });
 
     const currentModel = this.config.app.embeddingModel;
-    const currentDimension = this.dbDimension;
+    const currentDimension = this.vectorIndex.dimension;
 
     // Invalidate all existing vectors and update metadata
-    this.invalidateAllVectors(currentModel, currentDimension);
+    this.vectorIndex.invalidateAllVectors(currentModel, currentDimension);
 
-    // Complete the remaining initialization steps that were skipped when
-    // checkEmbeddingModelChange() threw in initialize():
-
-    // Re-create vector table (no-op since invalidateAllVectors already did it with correct dimension)
-    this.ensureVectorTable();
-
-    // Initialize prepared statements (must run after vec table exists)
+    // Reconcile vector table, prepare statements, and initialize embeddings client
+    this.vectorIndex.ensureVectorTable();
     this.prepareStatements();
-
-    // Initialize embeddings client (will also persist metadata on success)
-    await this.initializeEmbeddings();
+    await this.vectorIndex.initialize();
   }
 
   /**
@@ -1331,145 +596,6 @@ export class DocumentStore {
     } catch (error) {
       throw new ConnectionError("Failed to compact document store", error);
     }
-  }
-
-  /**
-   * Creates or reconciles the documents_vec virtual table with configurable dimension.
-   * Called after migrations and model change detection. The table is initially created
-   * by migrations with a fixed 1536 dimension; this method reconciles it at runtime
-   * if the configured dimension or partition-key schema differs.
-   * Idempotent: if the table already has the expected dimension and partition keys,
-   * no-op; otherwise, drops and recreates so any embedding provider works and KNN
-   * queries can use selective partition filters.
-   *
-   * Compatible existing vectors are preserved, and missing rows are backfilled from
-   * documents.embedding when available. Old vectors from a different dimension or model
-   * are handled by the model change detection system (checkEmbeddingModelChange).
-   */
-  private ensureVectorTable(): void {
-    const dim = this.dbDimension;
-    this.validateVectorDimension(dim);
-
-    const existingSql = this.db
-      .prepare(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'documents_vec';",
-      )
-      .get() as { sql: string } | undefined;
-
-    if (existingSql) {
-      const match = existingSql.sql.match(/embedding\s+FLOAT\s*\[\s*(\d+)\s*]/i);
-      const existingDim = match ? Number(match[1]) : null;
-      if (existingDim === dim && this.hasVectorPartitionKeys(existingSql.sql)) {
-        return;
-      }
-    }
-
-    logger.info(
-      existingSql
-        ? "🔄 Rebuilding vector index with partition-key schema"
-        : "🔄 Creating vector index with partition-key schema",
-    );
-    this.rebuildVectorTable(dim, Boolean(existingSql));
-  }
-
-  private hasVectorPartitionKeys(sql: string): boolean {
-    return (
-      this.hasVectorPartitionKeyColumn(sql, "library_id") &&
-      this.hasVectorPartitionKeyColumn(sql, "version_id")
-    );
-  }
-
-  private hasVectorPartitionKeyColumn(sql: string, columnName: string): boolean {
-    const quotedColumnName = columnName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const columnDefinition = sql.match(
-      new RegExp(
-        String.raw`(?:^|[(,])\s*(?:"${quotedColumnName}"|\[${quotedColumnName}\]|${quotedColumnName})\s+([^,]*)`,
-        "i",
-      ),
-    )?.[1];
-
-    return (
-      columnDefinition !== undefined &&
-      /\bINTEGER\b/i.test(columnDefinition) &&
-      /\bpartition\s+key\b/i.test(columnDefinition)
-    );
-  }
-
-  private createVectorTable(dimension: number): void {
-    this.db.exec(`
-      CREATE VIRTUAL TABLE documents_vec USING vec0(
-        library_id INTEGER partition key,
-        version_id INTEGER partition key,
-        embedding FLOAT[${dimension}]
-      );
-    `);
-  }
-
-  private backfillVectorTable(dimension: number): void {
-    this.db
-      .prepare<[number]>(`
-        INSERT OR REPLACE INTO documents_vec (rowid, library_id, version_id, embedding)
-        SELECT
-          d.id,
-          v.library_id,
-          v.id,
-          d.embedding
-        FROM documents d
-        JOIN pages p ON d.page_id = p.id
-        JOIN versions v ON p.version_id = v.id
-        WHERE d.embedding IS NOT NULL
-          AND vec_length(d.embedding) = ?
-          AND NOT EXISTS (
-            SELECT 1 FROM documents_vec existing WHERE existing.rowid = d.id
-          )
-      `)
-      .run(dimension);
-  }
-
-  private rebuildVectorTable(dimension: number, preserveExisting: boolean): void {
-    const transaction = this.db.transaction(() => {
-      this.db.exec("DROP TABLE IF EXISTS _documents_vec_migration");
-
-      if (preserveExisting) {
-        this.db
-          .prepare<[number]>(`
-            CREATE TABLE _documents_vec_migration AS
-            SELECT
-              d.id AS rowid,
-              v.library_id,
-              v.id AS version_id,
-              dv.embedding
-            FROM documents_vec dv
-            JOIN documents d ON dv.rowid = d.id
-            JOIN pages p ON d.page_id = p.id
-            JOIN versions v ON p.version_id = v.id
-            WHERE vec_length(dv.embedding) = ?
-          `)
-          .run(dimension);
-        this.db.exec("DROP TABLE documents_vec");
-      } else {
-        this.db.exec(`
-          CREATE TABLE _documents_vec_migration(
-            rowid INTEGER PRIMARY KEY,
-            library_id INTEGER NOT NULL,
-            version_id INTEGER NOT NULL,
-            embedding BLOB NOT NULL
-          )
-        `);
-      }
-
-      this.createVectorTable(dimension);
-
-      this.db.exec(`
-        INSERT OR REPLACE INTO documents_vec (rowid, library_id, version_id, embedding)
-        SELECT rowid, library_id, version_id, embedding
-        FROM _documents_vec_migration
-      `);
-      this.backfillVectorTable(dimension);
-      this.db.exec("DROP TABLE _documents_vec_migration");
-    });
-
-    transaction();
   }
 
   /**
@@ -1978,169 +1104,6 @@ export class DocumentStore {
   }
 
   /**
-   * Helper method to detect if an error is related to input size limits.
-   * Checks for common error messages from various embedding providers.
-   */
-  private isInputSizeError(error: unknown): boolean {
-    if (!(error instanceof Error)) return false;
-
-    const message = error.message.toLowerCase();
-    return (
-      message.includes("maximum context length") ||
-      message.includes("too long") ||
-      message.includes("token limit") ||
-      message.includes("input is too large") ||
-      message.includes("exceeds") ||
-      (message.includes("max") && message.includes("token"))
-    );
-  }
-
-  private getEmbeddingErrorHint(error: unknown): string | null {
-    if (this.isInputSizeError(error)) {
-      return "The embedding input appears to exceed provider or model limits. Check model context size and reduce embedding batch size if needed.";
-    }
-
-    if (error instanceof Error) {
-      const message = error.message.toLowerCase();
-      if (message.includes("rate limit") || message.includes("429")) {
-        return "The embedding provider appears to be rate limiting requests. Reduce concurrency or retry after the provider quota resets.";
-      }
-      if (
-        message.includes("timed out") ||
-        message.includes("econnrefused") ||
-        message.includes("enotfound") ||
-        message.includes("etimedout") ||
-        message.includes("econnreset") ||
-        message.includes("network") ||
-        message.includes("fetch failed")
-      ) {
-        return "The embedding service appears unreachable. Check that the provider endpoint is running and accessible.";
-      }
-    }
-
-    return null;
-  }
-
-  private createEmbeddingConnectionError(
-    error: unknown,
-    context: EmbeddingBatchContext,
-  ): EmbeddingError {
-    const modelSpec = this.embeddingConfig?.modelSpec ?? "unknown";
-    const errorHint = this.getEmbeddingErrorHint(error);
-    const providerHint = this.embeddingConfig
-      ? "Verify embedding provider configuration, model availability, credentials, quota, request size, and backend logs."
-      : null;
-    const hints = [errorHint, providerHint].filter((hint) => hint !== null);
-    const hintText = hints.length > 0 ? `\n   ${hints.join("\n   ")}` : "";
-
-    return new EmbeddingError(
-      `Failed to generate embeddings for ${context.url} using ${modelSpec}.\n` +
-        `   Batch ${context.batchIndex}: ${context.batchTextCount} text(s), ${context.batchChars} chars, ${context.totalChunks} page chunk(s).\n` +
-        `   Config: batchSize=${this.embeddingBatchSize}, batchChars=${this.embeddingBatchChars}, vectorDimension=${this.dbDimension}.` +
-        hintText,
-      error,
-    );
-  }
-
-  /**
-   * Creates embeddings for an array of texts with automatic retry logic for size-related errors.
-   * If a batch fails due to size limits:
-   * - Batches with multiple texts are split in half and retried recursively
-   * - A single text that is too large is cut to its first half, again and
-   *   again, until the provider accepts it. The stored chunk keeps its full
-   *   text; only its vector is computed from the beginning.
-   *
-   * @param texts Array of texts to embed
-   * @param isRetry Internal flag to prevent duplicate warning logs
-   * @returns Array of embedding vectors
-   */
-  private async embedDocumentsWithRetry(
-    texts: string[],
-    isRetry = false,
-  ): Promise<number[][]> {
-    if (texts.length === 0) {
-      return [];
-    }
-
-    const embeddings = this.embeddings;
-    if (embeddings === null) {
-      throw new StoreError("Embeddings are not initialized");
-    }
-
-    try {
-      // Try to embed the batch normally
-      return await embeddings.embedDocuments(texts);
-    } catch (error) {
-      // Check if this is a size-related error
-      if (this.isInputSizeError(error)) {
-        if (texts.length > 1) {
-          // Split batch in half and retry each half recursively
-          const midpoint = Math.floor(texts.length / 2);
-          const firstHalf = texts.slice(0, midpoint);
-          const secondHalf = texts.slice(midpoint);
-
-          // Only log if this is not already a retry
-          if (!isRetry) {
-            logger.warn(
-              `⚠️  Batch of ${texts.length} texts exceeded size limit, splitting into ${firstHalf.length} + ${secondHalf.length}`,
-            );
-          }
-
-          const [firstEmbeddings, secondEmbeddings] = await Promise.all([
-            this.embedDocumentsWithRetry(firstHalf, true),
-            this.embedDocumentsWithRetry(secondHalf, true),
-          ]);
-
-          return [...firstEmbeddings, ...secondEmbeddings];
-        }
-        return await this.embedBeginningOf(embeddings, texts[0]);
-      }
-
-      // Not a size error, re-throw
-      throw error;
-    }
-  }
-
-  /**
-   * Embeds the beginning of a single text the provider rejected as too large.
-   *
-   * The text is halved until the provider accepts it, since one halving is not
-   * enough when a text is several times over the limit. The first halving
-   * always runs; later ones stop below `MIN_TRUNCATED_EMBEDDING_CHARS`. The
-   * beginning holds the title, URL and path header and typically the most
-   * important context.
-   *
-   * @param embeddings The embedding model that rejected the text.
-   * @param text The rejected text.
-   * @returns The embedding of the longest beginning the provider accepted.
-   */
-  private async embedBeginningOf(
-    embeddings: Embeddings,
-    text: string,
-  ): Promise<number[][]> {
-    logger.warn(
-      `⚠️  Single text exceeded embedding size limit (${text.length} chars), embedding its beginning only.`,
-    );
-
-    let beginning = text.substring(0, Math.floor(text.length / 2));
-    let lastError: unknown;
-    do {
-      try {
-        return await embeddings.embedDocuments([beginning]);
-      } catch (error) {
-        lastError = error;
-        if (!this.isInputSizeError(error)) break;
-      }
-      beginning = beginning.substring(0, Math.floor(beginning.length / 2));
-    } while (beginning.length >= MIN_TRUNCATED_EMBEDDING_CHARS);
-
-    logger.error(
-      `❌ Failed to embed even after truncating. Original length: ${text.length}`,
-    );
-    throw lastError;
-  }
-
-  /**
    * Removes the row a refreshed page was read from, when it is not the row now
    * being written.
    *
@@ -2424,84 +1387,9 @@ export class DocumentStore {
     }
 
     // Generate embeddings in batch only if vector search is enabled
-    let paddedEmbeddings: number[][] = [];
-
-    if (this.isVectorSearchEnabled) {
-      const texts = chunks.map((chunk) => {
-        const header = `<title>${title}</title>\n<url>${url}</url>\n<path>${(chunk.section.path || []).join(" / ")}</path>\n`;
-        return `${header}${chunk.content}`;
-      });
-
-      // Validate chunk body sizes before creating embeddings.
-      // Note: We compare the chunk body (without the metadata header) against maxChunkSize,
-      // because the splitter's size budget applies to the content body only. The metadata
-      // header (title, URL, path) is expected overhead added after splitting.
-      for (let i = 0; i < chunks.length; i++) {
-        const bodySize = chunks[i].content.length;
-        if (bodySize > this.splitterMaxChunkSize) {
-          logger.warn(
-            `⚠️  Chunk ${i + 1}/${chunks.length} body exceeds max size: ${bodySize} > ${this.splitterMaxChunkSize} chars (URL: ${url})`,
-          );
-        }
-      }
-
-      // Batch embedding creation to avoid token limit errors
-      const maxBatchChars = this.embeddingBatchChars;
-      const rawEmbeddings: number[][] = [];
-
-      let currentBatch: string[] = [];
-      let currentBatchSize = 0;
-      let batchCount = 0;
-
-      const processEmbeddingBatch = async (isFinalBatch = false) => {
-        batchCount++;
-        const batchTexts = currentBatch;
-        const batchChars = currentBatchSize;
-        logger.debug(
-          `Processing ${isFinalBatch ? "final " : ""}embedding batch ${batchCount}: ${batchTexts.length} texts, ${batchChars} chars`,
-        );
-
-        try {
-          const batchEmbeddings = await this.embedDocumentsWithRetry(batchTexts);
-          rawEmbeddings.push(...batchEmbeddings);
-        } catch (error) {
-          throw this.createEmbeddingConnectionError(error, {
-            url,
-            batchIndex: batchCount,
-            batchTextCount: batchTexts.length,
-            batchChars,
-            totalChunks: chunks.length,
-          });
-        }
-
-        currentBatch = [];
-        currentBatchSize = 0;
-      };
-
-      for (const text of texts) {
-        const textSize = text.length;
-
-        // If adding this text would exceed the limit, process the current batch first
-        if (currentBatchSize + textSize > maxBatchChars && currentBatch.length > 0) {
-          await processEmbeddingBatch();
-        }
-
-        // Add text to current batch
-        currentBatch.push(text);
-        currentBatchSize += textSize;
-
-        // Also respect the count-based limit for APIs that have per-request item limits
-        if (currentBatch.length >= this.embeddingBatchSize) {
-          await processEmbeddingBatch();
-        }
-      }
-
-      // Process any remaining texts in the final batch
-      if (currentBatch.length > 0) {
-        await processEmbeddingBatch(true);
-      }
-      paddedEmbeddings = rawEmbeddings.map((vector) => this.padVector(vector));
-    }
+    const paddedEmbeddings = this.vectorIndex.isEnabled
+      ? await this.vectorIndex.embedPageChunks(url, title, chunks)
+      : [];
 
     // Insert documents in a transaction
     const transaction = this.db.transaction((): boolean => {
@@ -2593,7 +1481,7 @@ export class DocumentStore {
         const rowId = result.lastInsertRowid;
 
         // Insert into vector table only if vector search is enabled
-        if (this.isVectorSearchEnabled && paddedEmbeddings.length > 0) {
+        if (this.vectorIndex.isEnabled && paddedEmbeddings.length > 0) {
           this.statements.insertEmbedding.run(
             Buffer.from(new Float32Array(paddedEmbeddings[docIndex]).buffer),
             BigInt(rowId),
@@ -2792,7 +1680,7 @@ export class DocumentStore {
         .all(
           normalizeLibraryName(library),
           normalizeVersionLabel(version),
-          ...suffixes.map((suffix) => this.escapeLikePattern(suffix)),
+          ...suffixes.map((suffix) => escapeLikePattern(suffix)),
           limit,
         ) as Array<{ url: string }>;
       return rows.map((row) => row.url);
@@ -2819,7 +1707,7 @@ export class DocumentStore {
       const params: unknown[] = [
         normalizeLibraryName(library),
         normalizeVersionLabel(version),
-        ...(options.contains ? [this.escapeLikePattern(options.contains)] : []),
+        ...(options.contains ? [escapeLikePattern(options.contains)] : []),
       ];
       const from = `FROM pages p
         JOIN versions v ON p.version_id = v.id
@@ -2910,29 +1798,6 @@ export class DocumentStore {
   }
 
   /**
-   * Parses the metadata field from a JSON string to an object.
-   * This is necessary because better-sqlite3's json() function returns a string, not an object.
-   */
-  private parseMetadata<M extends {}, T extends { metadata: M }>(row: T): T {
-    if (row.metadata && typeof row.metadata === "string") {
-      try {
-        row.metadata = JSON.parse(row.metadata);
-      } catch (error) {
-        logger.warn(`Failed to parse metadata JSON: ${error}`);
-        row.metadata = {} as M;
-      }
-    }
-    return row;
-  }
-
-  /**
-   * Parses metadata for an array of rows.
-   */
-  private parseMetadataArray<M extends {}, T extends { metadata: M }>(rows: T[]): T[] {
-    return rows.map((row) => this.parseMetadata(row));
-  }
-
-  /**
    * Retrieves a document by its ID.
    * @param id The ID of the document.
    * @returns The document, or null if not found.
@@ -2944,7 +1809,7 @@ export class DocumentStore {
         return null;
       }
 
-      return this.parseMetadata(row);
+      return parseMetadata(row);
     } catch (error) {
       throw new ConnectionError(`Failed to get document by ID ${id}`, error);
     }
@@ -2962,16 +1827,11 @@ export class DocumentStore {
     limit: number,
   ): Promise<(DbPageChunk & DbChunkRank)[]> {
     try {
-      // Return empty array for empty or whitespace-only queries
       if (!query || typeof query !== "string" || query.trim().length === 0) {
         return [];
       }
 
-      const ftsQuery = this.escapeFtsQuery(query);
       const normalizedVersion = normalizeVersionLabel(version);
-
-      // Resolve library/version upfront so we can short-circuit missing versions
-      // and constrain FTS queries by version_id.
       const versionRow = this.statements.getVersionId.get(
         normalizeLibraryName(library),
         normalizedVersion,
@@ -2981,172 +1841,16 @@ export class DocumentStore {
         return [];
       }
 
-      const { id: versionId, library_id: libraryId } = versionRow;
-
-      if (this.isVectorSearchEnabled && this.embeddings !== null) {
-        // Hybrid search: vector + full-text search with RRF ranking
-        const rawEmbedding = await this.embeddings.embedQuery(query);
-        const embedding = this.padVector(rawEmbedding);
-
-        // Apply overfetch factor to both vector and FTS searches for better recall
-        const overfetchLimit = Math.max(1, limit * this.searchOverfetchFactor);
-
-        // Use a multiplier to cast a wider net in vector search before final ranking
-        const vectorSearchK = overfetchLimit * this.vectorSearchMultiplier;
-
-        const stmt = this.db.prepare(`
-          WITH vec_distances AS MATERIALIZED (
-            SELECT
-              dv.rowid as id,
-              dv.distance as vec_distance
-            FROM documents_vec dv
-            WHERE dv.library_id = ?
-              AND dv.version_id = ?
-              AND dv.embedding MATCH ?
-              AND dv.k = ?
-            ORDER BY dv.distance
-          ),
-          fts_window AS MATERIALIZED (
-            -- No join here; see VERSION_FTS_FILTER.
-            SELECT
-              f.rowid as id,
-              bm25(documents_fts, 10.0, 1.0, 5.0, 1.0) as fts_score
-            FROM documents_fts f
-            WHERE ${VERSION_FTS_FILTER}
-              AND documents_fts MATCH ?
-            ORDER BY fts_score
-            LIMIT ?
-          ),
-          fts_scores AS MATERIALIZED (
-            -- Ties at the cut-off go by URL and chunk position, not storage
-            -- order; see FTS_TIE_WINDOW_FACTOR.
-            SELECT w.id, w.fts_score
-            FROM fts_window w
-            JOIN documents d ON d.id = w.id
-            JOIN pages p ON p.id = d.page_id
-            ORDER BY w.fts_score, p.url, d.sort_order
-            LIMIT ?
-          ),
-          candidates AS (
-            -- Union of vector and full-text candidate ids so the final query is
-            -- driven by the small match set instead of scanning the entire
-            -- documents table. Keeps search cost proportional to matches, not
-            -- total database size.
-            --
-            -- Both source CTEs are referenced twice (here and in the LEFT JOINs
-            -- below) and are pinned with MATERIALIZED so they are evaluated
-            -- exactly once. Leaving this to the query planner is what caused
-            -- the search regression in #454.
-            SELECT id FROM vec_distances
-            UNION
-            SELECT id FROM fts_scores
-          )
-          SELECT
-            d.id,
-            d.content,
-            d.metadata,
-            d.sort_order,
-            p.url as url,
-            p.title as title,
-            p.source_content_type as source_content_type,
-            p.content_type as content_type,
-            p.content_url as content_url,
-            -- NULL when the method did not return the chunk, so it gets no
-            -- rank from that method (see assignRanks).
-            1 / (1 + v.vec_distance) as vec_score,
-            -MIN(f.fts_score, 0) as fts_score
-          FROM candidates c
-          JOIN documents d ON d.id = c.id
-          JOIN pages p ON d.page_id = p.id
-          LEFT JOIN vec_distances v ON d.id = v.id
-          LEFT JOIN fts_scores f ON d.id = f.id
-          WHERE NOT EXISTS (
-            SELECT 1 FROM json_each(json_extract(d.metadata, '$.types')) je
-            WHERE je.value = 'structural'
-          )
-        `);
-
-        const rawResults = stmt.all(
-          libraryId,
-          versionId,
-          JSON.stringify(embedding),
-          vectorSearchK,
-          versionId,
-          ftsQuery,
-          overfetchLimit * FTS_TIE_WINDOW_FACTOR,
-          overfetchLimit,
-        ) as RawSearchResult[];
-
-        // Apply RRF ranking with configurable weights
-        const rankedResults = this.assignRanks(rawResults);
-
-        // Sort by RRF score and take top results (truncate to original limit)
-        const topResults = rankedResults
-          .sort((a, b) => b.rrf_score - a.rrf_score || compareTies(a, b))
-          .slice(0, limit);
-
-        return topResults.map((row) => {
-          const result: DbPageChunk = {
-            ...this.parseMetadata(row),
-            url: row.url || "", // Ensure url is never undefined
-            title: row.title || null,
-            source_content_type: row.source_content_type || null,
-            content_type: row.content_type || null,
-          };
-          // Add search scores as additional properties (not in metadata)
-          return Object.assign(result, {
-            score: row.rrf_score,
-            vec_rank: row.vec_rank,
-            fts_rank: row.fts_rank,
-          });
-        });
-      } else {
-        // Fallback: full-text search only
-        const stmt = this.db.prepare(`
-          SELECT
-            d.id,
-            d.content,
-            d.metadata,
-            d.sort_order,
-            p.url as url,
-            p.title as title,
-            p.source_content_type as source_content_type,
-            p.content_type as content_type,
-            p.content_url as content_url,
-            bm25(documents_fts, 10.0, 1.0, 5.0, 1.0) as fts_score
-          FROM documents_fts f
-          JOIN documents d ON f.rowid = d.id
-          JOIN pages p ON d.page_id = p.id
-          WHERE ${VERSION_FTS_FILTER}
-            AND documents_fts MATCH ?
-            AND NOT EXISTS (
-              SELECT 1 FROM json_each(json_extract(d.metadata, '$.types')) je
-              WHERE je.value = 'structural'
-            )
-          ORDER BY fts_score, p.url, d.sort_order
-          LIMIT ?
-        `);
-
-        const rawResults = stmt.all(versionId, ftsQuery, limit) as (RawSearchResult & {
-          fts_score: number;
-        })[];
-
-        // Assign FTS ranks based on order (best score = rank 1)
-        return rawResults.map((row, index) => {
-          const result: DbPageChunk = {
-            ...this.parseMetadata(row),
-            url: row.url || "", // Ensure url is never undefined
-            title: row.title || null,
-            source_content_type: row.source_content_type || null,
-            content_type: row.content_type || null,
-          };
-          // Add search scores as additional properties (not in metadata)
-          return Object.assign(result, {
-            score: -row.fts_score, // Convert BM25 score to positive value for consistency
-            fts_rank: index + 1, // Assign rank based on order (1-based)
-          });
-        });
-      }
+      return await searchVersionContent(this.db, {
+        libraryId: versionRow.library_id,
+        versionId: versionRow.id,
+        query,
+        limit,
+        searchConfig: this.searchConfig,
+        embedQuery: this.vectorIndex.isEnabled
+          ? (q) => this.vectorIndex.embedQuery(q)
+          : undefined,
+      });
     } catch (error) {
       throw new ConnectionError(
         `Failed to find documents by content with query "${query}"`,
@@ -3190,7 +1894,7 @@ export class DocumentStore {
         limit,
       ) as Array<DbPageChunk>;
 
-      return this.parseMetadataArray(result);
+      return parseMetadataArray(result);
     } catch (error) {
       throw new ConnectionError(`Failed to find child chunks for ID ${id}`, error);
     }
@@ -3222,7 +1926,7 @@ export class DocumentStore {
         limit,
       ) as Array<DbPageChunk>;
 
-      return this.parseMetadataArray(result).reverse();
+      return parseMetadataArray(result).reverse();
     } catch (error) {
       throw new ConnectionError(
         `Failed to find preceding sibling chunks for ID ${id}`,
@@ -3257,7 +1961,7 @@ export class DocumentStore {
         limit,
       ) as Array<DbPageChunk>;
 
-      return this.parseMetadataArray(result);
+      return parseMetadataArray(result);
     } catch (error) {
       throw new ConnectionError(
         `Failed to find subsequent sibling chunks for ID ${id}`,
@@ -3302,7 +2006,7 @@ export class DocumentStore {
         return null;
       }
 
-      return this.parseMetadata(result);
+      return parseMetadata(result);
     } catch (error) {
       logger.warn(`Failed to find parent chunk for ID ${id}: ${error}`);
       return null;
@@ -3338,7 +2042,7 @@ export class DocumentStore {
         normalizedVersion,
         ...ids,
       ) as DbPageChunk[];
-      return this.parseMetadataArray(rows);
+      return parseMetadataArray(rows);
     } catch (error) {
       throw new ConnectionError("Failed to fetch documents by IDs", error);
     }
@@ -3370,7 +2074,7 @@ export class DocumentStore {
         normalizedVersion,
         url,
       ) as DbPageChunk[];
-      return this.parseMetadataArray(rows);
+      return parseMetadataArray(rows);
     } catch (error) {
       throw new ConnectionError(`Failed to fetch documents by URL ${url}`, error);
     }
@@ -3379,17 +2083,6 @@ export class DocumentStore {
   /**
    * Lists stored chunks for a library version with pagination and an optional
    * case-insensitive content filter. Powers the admin dashboard's chunk explorer.
-   *
-   * Position (`chunkIndex`/`pageChunkCount`) is computed with window functions
-   * over `sort_order` rather than trusted verbatim, so results stay correct
-   * even if a page's chunks were ever stored with non-contiguous ordering.
-   * Token counts are never fabricated: the current schema has no per-chunk
-   * token column, so every item's `tokenCount` is `null`.
-   *
-   * @param library Library name (case-insensitive).
-   * @param version Version string (empty string for unversioned).
-   * @param options Pagination (`limit`/`offset`) and optional content `filter`.
-   * @returns The requested page of chunks plus the total count matching the filter.
    */
   async listVersionChunks(
     library: string,
@@ -3407,63 +2100,7 @@ export class DocumentStore {
         return { chunks: [], total: 0 };
       }
 
-      const offset = options.offset ?? 0;
-      const trimmedFilter = options.filter?.trim();
-
-      const whereParams: (string | number)[] = [versionRow.id];
-      let whereClause = "WHERE p.version_id = ?";
-      if (trimmedFilter) {
-        whereClause += " AND LOWER(d.content) LIKE LOWER(?) ESCAPE '\\'";
-        whereParams.push(`%${this.escapeLikePattern(trimmedFilter)}%`);
-      }
-
-      const countStmt = this.db.prepare(
-        `SELECT COUNT(*) as count
-         FROM documents d
-         JOIN pages p ON d.page_id = p.id
-         ${whereClause}`,
-      );
-      const countRow = countStmt.get(...whereParams) as { count: number };
-      const total = countRow.count;
-
-      const dataStmt = this.db.prepare(
-        `SELECT
-           d.id,
-           d.content,
-           (d.embedding IS NOT NULL) as has_embedding,
-           p.url as url,
-           p.content_type as mime_type,
-           ROW_NUMBER() OVER (PARTITION BY d.page_id ORDER BY d.sort_order, d.id) as chunk_index,
-           COUNT(*) OVER (PARTITION BY d.page_id) as page_chunk_count
-         FROM documents d
-         JOIN pages p ON d.page_id = p.id
-         ${whereClause}
-         ORDER BY p.url, d.sort_order, d.id
-         LIMIT ? OFFSET ?`,
-      );
-      const rows = dataStmt.all(...whereParams, options.limit, offset) as Array<{
-        id: number;
-        content: string;
-        has_embedding: number;
-        url: string;
-        mime_type: string | null;
-        chunk_index: number;
-        page_chunk_count: number;
-      }>;
-
-      const chunks: VersionChunkListItem[] = rows.map((row) => ({
-        id: String(row.id),
-        url: row.url,
-        content: row.content,
-        mimeType: row.mime_type,
-        chunkIndex: row.chunk_index,
-        pageChunkCount: row.page_chunk_count,
-        charCount: row.content.length,
-        tokenCount: null,
-        hasEmbedding: Boolean(row.has_embedding),
-      }));
-
-      return { chunks, total };
+      return queryVersionChunks(this.db, versionRow.id, options);
     } catch (error) {
       throw new ConnectionError("Failed to list version chunks", error);
     }
@@ -3472,14 +2109,6 @@ export class DocumentStore {
   /**
    * Computes aggregate chunk/page/embedding statistics for a library version,
    * for the chunk explorer's header strip.
-   *
-   * `avgTokensPerChunk` is always `null`: the schema does not persist
-   * per-chunk token counts, so this is reported as unavailable rather than
-   * fabricated from character counts.
-   *
-   * @param library Library name (case-insensitive).
-   * @param version Version string (empty string for unversioned).
-   * @returns Aggregate statistics, or all-zero/`null` values if the version doesn't exist.
    */
   async getVersionStats(library: string, version: string): Promise<VersionChunkStats> {
     try {
@@ -3499,110 +2128,25 @@ export class DocumentStore {
         };
       }
 
-      const stmt = this.db.prepare(
-        `SELECT
-           COUNT(DISTINCT p.id) as page_count,
-           COUNT(d.id) as chunk_count,
-           SUM(CASE WHEN d.embedding IS NOT NULL THEN 1 ELSE 0 END) as embedded_chunk_count
-         FROM pages p
-         LEFT JOIN documents d ON d.page_id = p.id
-         WHERE p.version_id = ?`,
-      );
-      const row = stmt.get(versionRow.id) as {
-        page_count: number;
-        chunk_count: number;
-        embedded_chunk_count: number | null;
-      };
-
-      return {
-        pageCount: row.page_count,
-        chunkCount: row.chunk_count,
-        avgChunksPerPage: row.page_count > 0 ? row.chunk_count / row.page_count : null,
-        avgTokensPerChunk: null,
-        embeddedChunkCount: row.embedded_chunk_count ?? 0,
-      };
+      return queryVersionStats(this.db, versionRow.id);
     } catch (error) {
       throw new ConnectionError("Failed to get version stats", error);
     }
   }
 
   /**
-   * Returns per-day indexing activity over the trailing `days`-day window,
-   * derived from the `created_at` timestamps already stored on pages. Days
-   * with no activity are zero-filled so the returned series is contiguous.
-   *
-   * Rows are grouped by UTC calendar day to match SQLite's `date('now')`.
-   * A page's `created_at` reflects first insertion, and its chunks count on
-   * that same day, so a refresh that re-chunks an existing page does not
-   * inflate the counts (it is genuinely new content, not re-touched content,
-   * that registers as activity). The window is read through the
-   * `pages(created_at)` and `documents(page_id, sort_order)` indexes.
-   *
-   * @param days - Window length in days; clamped to 1..366.
+   * Returns per-day indexing activity over the trailing `days`-day window.
    */
   async getActivityHistory(days: number): Promise<ActivityHistory> {
     try {
-      const windowDays = Math.max(1, Math.min(366, Math.floor(days) || 1));
-      // A recursive calendar drives the zero-fill: every day in the window is
-      // emitted even when neither `pages` nor `documents` has a row for it.
-      const stmt = this.db.prepare(
-        `WITH RECURSIVE calendar(day) AS (
-           SELECT date('now', '-' || (@days - 1) || ' days')
-           UNION ALL
-           SELECT date(day, '+1 day') FROM calendar WHERE day < date('now')
-         )
-         SELECT
-           calendar.day AS date,
-           COALESCE(activity.pages, 0) AS pages,
-           COALESCE(activity.chunks, 0) AS chunks
-         FROM calendar
-         LEFT JOIN (
-           SELECT
-             date(p.created_at) AS day,
-             COUNT(*) AS pages,
-             SUM((SELECT COUNT(*) FROM documents c WHERE c.page_id = p.id)) AS chunks
-           FROM pages p
-           WHERE p.created_at >= date('now', '-' || (@days - 1) || ' days')
-           GROUP BY day
-         ) activity ON activity.day = calendar.day
-         ORDER BY calendar.day`,
-      );
-      const rows = stmt.all({ days: windowDays }) as Array<{
-        date: string;
-        pages: number;
-        chunks: number;
-      }>;
-
-      let totalPages = 0;
-      let totalChunks = 0;
-      for (const row of rows) {
-        totalPages += row.pages;
-        totalChunks += row.chunks;
-      }
-
-      return {
-        days: rows.map((row) => ({
-          date: row.date,
-          pages: row.pages,
-          chunks: row.chunks,
-        })),
-        since: rows[0]?.date ?? "",
-        until: rows[rows.length - 1]?.date ?? "",
-        totalPages,
-        totalChunks,
-      };
+      return queryActivityHistory(this.db, days);
     } catch (error) {
       throw new ConnectionError("Failed to get activity history", error);
     }
   }
 
   /**
-   * Returns a per-version content-type breakdown: pages grouped by MIME type
-   * (`content_type`, falling back to `source_content_type`, else `unknown`),
-   * most common first. Derived from the stored pages.
-   *
-   * @param library - Library name (case-insensitive).
-   * @param version - Version name (empty string for unversioned).
+   * Returns a per-version content-type breakdown: pages grouped by MIME type.
    */
   async getVersionComposition(
     library: string,
@@ -3616,21 +2160,7 @@ export class DocumentStore {
 
       if (!versionRow) return { mimeTypes: [] };
 
-      const mimeRows = this.db
-        .prepare(
-          `SELECT
-             COALESCE(NULLIF(p.content_type, ''), NULLIF(p.source_content_type, ''), 'unknown') AS label,
-             COUNT(*) AS pages
-           FROM pages p
-           WHERE p.version_id = ?
-           GROUP BY label
-           ORDER BY pages DESC, label`,
-        )
-        .all(versionRow.id) as Array<{ label: string; pages: number }>;
-
-      return {
-        mimeTypes: mimeRows.map((row) => ({ label: row.label, pages: row.pages })),
-      };
+      return queryVersionComposition(this.db, versionRow.id);
     } catch (error) {
       throw new ConnectionError("Failed to get version composition", error);
     }
