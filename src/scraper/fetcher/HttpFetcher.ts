@@ -1,9 +1,9 @@
 import https from "node:https";
 import axios, { type AxiosError, type AxiosRequestConfig } from "axios";
-import { CancellationError } from "../../pipeline/errors";
 import { ScraperAccessPolicy } from "../../utils/accessPolicy";
 import type { AppConfig } from "../../utils/config";
 import {
+  CancellationError,
   ChallengeError,
   HttpStatusError,
   RedirectError,

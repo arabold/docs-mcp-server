@@ -12,9 +12,9 @@ import {
   PipelineJobStatus,
   type PublicScraperProgressEvent,
 } from "../pipeline/types";
+import { sanitizeErrorMessage } from "../telemetry/sanitizer";
+import { TelemetryEvent, telemetry } from "../telemetry/telemetry";
 import { logger } from "../utils/logger";
-import { sanitizeErrorMessage } from "./sanitizer";
-import { TelemetryEvent, telemetry } from "./telemetry";
 
 export class TelemetryService {
   private eventBus: EventBusService;

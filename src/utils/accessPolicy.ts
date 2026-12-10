@@ -3,10 +3,10 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { matchesAnyHostPattern } from "../scraper/utils/patternMatcher";
 import type { AppConfig } from "./config";
 import { AccessPolicyError } from "./errors";
 import { logger } from "./logger";
+import { matchesAnyHostPattern } from "./patternMatcher";
 
 const SPECIAL_USE_IPV4_CIDRS = [
   "0.0.0.0/8",

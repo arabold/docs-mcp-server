@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CancellationError } from "../../pipeline/errors";
+import { CancellationError } from "../../utils/errors";
 import { HostBackoff, MAX_THROTTLE_DELAY_MS, parseRetryAfter } from "./HostBackoff";
 
 const PAGE_URL = "https://example.com/page";

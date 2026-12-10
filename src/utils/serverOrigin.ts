@@ -1,4 +1,14 @@
-import type { AppConfig } from "./config";
+/**
+ * Minimal slice of application configuration needed to resolve the server's
+ * public location. Accepted structurally by {@link AppConfig}.
+ */
+export interface ServerOriginConfig {
+  server: {
+    host: string;
+    publicUrl?: string;
+    publicOrigin?: string;
+  };
+}
 
 /**
  * Normalize a configured origin (`scheme://host[:port]`) into its canonical form.
@@ -166,7 +176,10 @@ export interface PublicLocation {
  * @throws Error when a configured value is invalid (configuration loading
  *   normally rejects those earlier).
  */
-export function resolvePublicLocation(config: AppConfig, port: number): PublicLocation {
+export function resolvePublicLocation(
+  config: ServerOriginConfig,
+  port: number,
+): PublicLocation {
   const configuredUrl =
     normalizePublicUrl(config.server.publicUrl) ??
     normalizePublicOrigin(config.server.publicOrigin);
@@ -187,7 +200,7 @@ export function resolvePublicLocation(config: AppConfig, port: number): PublicLo
  * @param config - The loaded application configuration.
  * @returns Warning messages; empty when nothing needs attention.
  */
-export function describePublicLocationWarnings(config: AppConfig): string[] {
+export function describePublicLocationWarnings(config: ServerOriginConfig): string[] {
   const hasUrl = Boolean(config.server.publicUrl?.trim());
   const hasOrigin = Boolean(config.server.publicOrigin?.trim());
   if (hasUrl && hasOrigin) {

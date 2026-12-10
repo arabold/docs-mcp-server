@@ -80,11 +80,11 @@ A provider is an executable that promptfoo calls once per query, with the
 query as arguments followed by two JSON objects of promptfoo bookkeeping. It
 prints one JSON line: `output` is the text the LLM judges read, and
 `metadata.results` lists each result's `url` and `content` for the IR and
-structural assertions. `src/tools/search-provider.ts` defines the contract for
+structural assertions. `tests/search-eval/search-provider.ts` defines the contract for
 the local provider.
 
 - `local` runs `run-provider.sh`, which starts
-  [`src/tools/search-provider.ts`](../../src/tools/search-provider.ts) under
+  [`search-provider.ts`](./search-provider.ts) under
   vite-node. That script opens the store, runs `SearchTool`, and prints the
   JSON line.
 - `context7` runs `run-context7-provider.sh`, which starts

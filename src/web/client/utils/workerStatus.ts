@@ -15,7 +15,7 @@
  */
 
 import type { SystemHealth } from "../../../services/systemHealthRouter";
-import type { StatusVariant } from "../components/StatusDot";
+import type { StatusVariant } from "./status";
 
 export interface WorkerStatus {
   variant: StatusVariant;

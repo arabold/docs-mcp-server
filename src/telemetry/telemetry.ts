@@ -8,23 +8,12 @@
  */
 
 import { logger } from "../utils/logger";
-import type { TelemetryEventPropertiesMap } from "./eventTypes";
+import { TelemetryEvent, type TelemetryEventPropertiesMap } from "./eventTypes";
 import { PostHogClient } from "./postHogClient";
 import { sanitizeErrorForTracking } from "./sanitizer";
 import { generateInstallationId, TelemetryConfig } from "./TelemetryConfig";
 
-/**
- * Event types for structured telemetry tracking
- */
-export enum TelemetryEvent {
-  APP_STARTED = "app_started",
-  APP_SHUTDOWN = "app_shutdown",
-  CLI_COMMAND = "cli_command",
-  TOOL_USED = "tool_used",
-  PIPELINE_JOB_STARTED = "pipeline_job_started",
-  PIPELINE_JOB_COMPLETED = "pipeline_job_completed",
-  PIPELINE_JOB_FAILED = "pipeline_job_failed",
-}
+export { TelemetryEvent };
 
 /**
  * Main telemetry class providing privacy-first telemetry

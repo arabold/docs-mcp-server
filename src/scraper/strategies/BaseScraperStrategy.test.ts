@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CancellationError } from "../../pipeline/errors";
 import { type AppConfig, loadConfig } from "../../utils/config";
+import { CancellationError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { FetchStatus } from "../fetcher/types";
 import {

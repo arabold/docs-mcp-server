@@ -9,9 +9,18 @@
  * remote worker is currently connected) is threaded through the tRPC context
  * separately; see {@link ./appRouter}.
  */
-import type { AppServerConfig } from "../app/AppServerConfig";
 import type { AppConfig } from "../utils/config";
 import { LEGACY_SSE_PATH, MCP_ENDPOINT_PATH } from "./mcpService";
+
+/**
+ * Minimal service-composition flags needed to derive {@link SystemInfo}.
+ * Accepted structurally by `AppServerConfig`.
+ */
+export interface ServerServiceFlags {
+  enableWebInterface: boolean;
+  enableMcpServer: boolean;
+  enableApiServer: boolean;
+}
 
 /** Which top-level services this process was started with. */
 export interface SystemInfoServices {
@@ -76,7 +85,7 @@ export interface SystemInfo {
  * @returns The distilled system info to thread through the tRPC context.
  */
 export function buildSystemInfo(
-  serverConfig: AppServerConfig,
+  serverConfig: ServerServiceFlags,
   appConfig: AppConfig,
   mcpEndpointUrl: string,
   workerUrl: string | undefined,

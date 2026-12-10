@@ -1,3 +1,5 @@
+export { CancellationError } from "../utils/errors";
+
 export class PipelineError extends Error {
   constructor(
     message: string,
@@ -12,12 +14,3 @@ export class PipelineError extends Error {
 }
 
 export class PipelineStateError extends PipelineError {}
-
-/**
- * Error indicating that an operation was cancelled.
- */
-export class CancellationError extends PipelineError {
-  constructor(message = "Operation cancelled") {
-    super(message);
-  }
-}

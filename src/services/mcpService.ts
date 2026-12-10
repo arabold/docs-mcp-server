@@ -29,12 +29,6 @@ import {
 } from "@modelcontextprotocol/server";
 import { SSEServerTransport } from "@modelcontextprotocol/server-legacy/sse";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import {
-  type OriginPolicy,
-  type OriginVerdict,
-  setCorsPreflightHeaders,
-  setCorsResponseHeaders,
-} from "../app/originPolicy";
 import { missingTokenChallenge } from "../auth/protectedResourceMetadata";
 import { createMcpServerFactory } from "../mcp/mcpServer";
 import { initializeTools } from "../mcp/tools";
@@ -43,6 +37,12 @@ import type { IDocumentManagement } from "../store/trpc/interfaces";
 import type { AppConfig } from "../utils/config";
 import { logger } from "../utils/logger";
 import type { PublicLocation } from "../utils/serverOrigin";
+import {
+  type OriginPolicy,
+  type OriginVerdict,
+  setCorsPreflightHeaders,
+  setCorsResponseHeaders,
+} from "./originPolicy";
 
 /** Path of the MCP endpoint, relative to the public URL. */
 export const MCP_ENDPOINT_PATH = "/mcp";

@@ -2,7 +2,7 @@
 /**
  * Context7 exec-provider for the search-quality benchmark.
  *
- * Exposes the same JSON contract as `src/tools/search-provider.ts` but fetches
+ * Exposes the same JSON contract as `tests/search-eval/search-provider.ts` but fetches
  * results from Context7's public `/v2/context` endpoint instead of the local
  * docs-mcp-server store. Promptfoo's exec provider calls this script, parses
  * stdout as JSON, and feeds the result through the same IR + LLM-judged

@@ -6,7 +6,7 @@
  * pauses the host rather than the one request that met it.
  */
 
-import { CancellationError } from "../../pipeline/errors";
+import { CancellationError } from "../../utils/errors";
 
 /**
  * The longest a host is paused for, whatever the server asks. A server asking

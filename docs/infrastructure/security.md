@@ -28,7 +28,7 @@ The MCP endpoint also checks the browser `Origin` header. It accepts loopback or
 
 The API at `/api` and its WebSocket apply the same origin check when the server binds a loopback address, where no proxy stands between the server and a local browser. On other binds they rely on the reverse proxy or the private network in front of the server.
 
-[What Authentication Protects](./authentication.md#what-authentication-protects) lists each surface and how to protect the ones authentication does not cover. `createHostPolicy` and `createOriginPolicy` in [src/app/originPolicy.ts](../../src/app/originPolicy.ts) implement both checks.
+[What Authentication Protects](./authentication.md#what-authentication-protects) lists each surface and how to protect the ones authentication does not cover. `createHostPolicy` and `createOriginPolicy` in [src/services/originPolicy.ts](../../src/services/originPolicy.ts) implement both checks.
 
 ## Outbound Network Access
 

@@ -20,7 +20,7 @@ Events are notifications, not state. A consumer that needs the current state rea
 - The events router ([src/events/trpc/router.ts](../../src/events/trpc/router.ts)) serves the `events.subscribe` subscription on the API's WebSocket. A subscriber names the event types it wants, or gets all of them. The web UI subscribes once in its app shell and invalidates the affected queries, which refetch over HTTP (`useLiveInvalidation` in [src/web/client/hooks/useLiveInvalidation.ts](../../src/web/client/hooks/useLiveInvalidation.ts)). A coordinator's `RemoteEventProxy` subscribes to its worker the same way.
 - `JobOutputFollower` ([src/cli/JobOutputFollower.ts](../../src/cli/JobOutputFollower.ts)) passes `scrape` and `refresh` the status and progress of the job they submitted, which they log. A shared worker reports other clients' jobs too, and a job can report before the command knows its id. The follower therefore subscribes before the job is submitted, buffers what arrives, and replays that job's events once it has the id.
 - `PipelineClient.waitForJobCompletion` listens for its job's `JOB_STATUS_CHANGE`.
-- `TelemetryService` ([src/telemetry/TelemetryService.ts](../../src/telemetry/TelemetryService.ts)) reports job events. A local backend starts it together with its pipeline, so only the process that runs a job reports it, and relayed copies are not reported again.
+- `TelemetryService` ([src/services/TelemetryService.ts](../../src/services/TelemetryService.ts)) reports job events. A local backend starts it together with its pipeline, so only the process that runs a job reports it, and relayed copies are not reported again.
 
 ## Local Event Flow
 

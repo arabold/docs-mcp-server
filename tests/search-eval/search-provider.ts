@@ -1,9 +1,9 @@
 import envPaths from "env-paths";
-import { EventBusService } from "../events/EventBusService";
-import { openBackend } from "../services/backend";
-import { SearchTool } from "../tools";
-import { loadConfig } from "../utils/config";
-import { LogLevel, setLogLevel } from "../utils/logger";
+import { EventBusService } from "../../src/events/EventBusService";
+import { openBackend } from "../../src/services/backend";
+import { SearchTool } from "../../src/tools";
+import { loadConfig } from "../../src/utils/config";
+import { LogLevel, setLogLevel } from "../../src/utils/logger";
 
 async function main() {
   // Silence logs to prevent pollution of stdout (JSON output)

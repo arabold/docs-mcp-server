@@ -3,7 +3,18 @@
  * Each event type has a corresponding interface defining its required properties.
  */
 
-import type { TelemetryEvent } from "./telemetry";
+/**
+ * Event types for structured telemetry tracking.
+ */
+export enum TelemetryEvent {
+  APP_STARTED = "app_started",
+  APP_SHUTDOWN = "app_shutdown",
+  CLI_COMMAND = "cli_command",
+  TOOL_USED = "tool_used",
+  PIPELINE_JOB_STARTED = "pipeline_job_started",
+  PIPELINE_JOB_COMPLETED = "pipeline_job_completed",
+  PIPELINE_JOB_FAILED = "pipeline_job_failed",
+}
 
 // Base interface for all telemetry events
 interface BaseTelemetryProperties {

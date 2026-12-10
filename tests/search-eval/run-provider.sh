@@ -32,7 +32,7 @@ TMP_STDERR=$(mktemp)
 # shellcheck disable=SC2064
 trap "rm -f '$TMP_STDOUT' '$TMP_STDERR'" EXIT
 
-if "$NODE_BIN" "$VITE_NODE_CLI" ../../src/tools/search-provider.ts "$@" \
+if "$NODE_BIN" "$VITE_NODE_CLI" ./search-provider.ts "$@" \
     > "$TMP_STDOUT" 2> "$TMP_STDERR"; then
   sed -n '/^{.*}$/p' "$TMP_STDOUT"
 else

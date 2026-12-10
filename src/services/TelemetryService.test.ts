@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
 import { type PipelineJob, PipelineJobStatus } from "../pipeline/types";
+import { TelemetryEvent, telemetry } from "../telemetry/telemetry";
 import { TelemetryService } from "./TelemetryService";
-import { TelemetryEvent, telemetry } from "./telemetry";
 
-vi.mock("./telemetry", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./telemetry")>()),
+vi.mock("../telemetry/telemetry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../telemetry/telemetry")>()),
   telemetry: { track: vi.fn() },
 }));
 
