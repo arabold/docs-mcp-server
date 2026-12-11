@@ -24,6 +24,7 @@ describe("SourceCodePipeline", () => {
       ["text/x-typescript", true],
       ["text/x-tsx", true],
       ["text/x-jsx", true],
+      ["text/x-go", true],
       ["text/plain", false],
       ["text/markdown", false],
       ["text/html", false],
@@ -140,6 +141,45 @@ class UserRepository implements Repository<User> {
     expect(result.chunks?.length).toBeGreaterThan(0);
     expect(
       result.chunks?.some((chunk) => chunk.section.path.includes("UserRepository")),
+    ).toBe(true);
+  });
+
+  it("should split Go into chunks that carry the declaration name in their path", async () => {
+    const goCode = `package users
+
+// Repository stores users.
+type Repository struct {
+\tdb *Database
+}
+
+// FindByID returns the user with the given id.
+func (r *Repository) FindByID(id int64) (*User, error) {
+\trows, err := r.db.Query("SELECT * FROM users WHERE id = ?", id)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\treturn rows.First(), nil
+}
+`;
+
+    const result = await pipeline.process(
+      {
+        content: Buffer.from(goCode, "utf-8"),
+        mimeType: "text/x-go",
+        charset: "utf-8",
+        source: "repository.go",
+        status: FetchStatus.SUCCESS,
+      },
+      baseOptions,
+    );
+
+    expect(result.textContent).toBe(goCode);
+    expect(result.errors).toEqual([]);
+    expect(result.chunks?.map((chunk) => chunk.content).join("")).toBe(goCode);
+    expect(
+      result.chunks?.some(
+        (chunk) => chunk.section.path.join(".") === "Repository.FindByID",
+      ),
     ).toBe(true);
   });
 });

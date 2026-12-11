@@ -138,6 +138,58 @@ console.log("done");
     }
   });
 
+  describe("Go", () => {
+    const source = `package shop
+
+// Till is a cash register.
+type Till struct {
+	// Cash in cents.
+	Cash int64
+	Open bool
+}
+
+// Add puts money in the till.
+func (t *Till) Add(cents int64) {
+	t.Cash += cents
+}
+
+// Clear empties the till.
+func (t *Till) Clear() {
+	t.Cash = 0
+}
+`;
+    let chunks: DbPageChunk[];
+
+    beforeEach(async () => {
+      const splitter = new TreesitterSourceCodeSplitter(config.splitter);
+      chunks = await storePage(
+        "till.go",
+        "text/x-go",
+        await splitter.splitText(source, "text/x-go"),
+      );
+    });
+
+    it("returns a method alone for a match inside it", async () => {
+      expect(await assemble(chunks, ["t.Cash = 0"])).toBe(
+        squash(`// Clear empties the till.
+func (t *Till) Clear() {
+	t.Cash = 0
+}`),
+      );
+    });
+
+    it("returns the whole type declaration for a match in a struct field", async () => {
+      expect(await assemble(chunks, ["Cash int64"])).toBe(
+        squash(`// Till is a cash register.
+type Till struct {
+	// Cash in cents.
+	Cash int64
+	Open bool
+}`),
+      );
+    });
+  });
+
   it("rebuilds the object or array around matches in JSON instead of the whole document", async () => {
     const document = {
       name: "demo",

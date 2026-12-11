@@ -6,6 +6,7 @@
  */
 
 import { defaults } from "../../utils/config";
+import { GoParser } from "./parsers/GoParser";
 import { PythonParser } from "./parsers/PythonParser";
 import { TypeScriptParser } from "./parsers/TypeScriptParser";
 import type { LanguageParser } from "./parsers/types";
@@ -71,5 +72,9 @@ export class LanguageParserRegistry {
     // Register Python parser
     const pythonParser = new PythonParser(limit);
     this.registerParser(pythonParser);
+
+    // Register Go parser
+    const goParser = new GoParser(limit);
+    this.registerParser(goParser);
   }
 }
