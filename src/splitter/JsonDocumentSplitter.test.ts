@@ -466,4 +466,22 @@ describe("JsonDocumentSplitter", () => {
       expect(parsed).toEqual(complexJson);
     });
   });
+
+  describe("valid JSON on join", () => {
+    /** Content that reassembly produces: chunks concatenated without a separator. */
+    const joined = (chunks: Chunk[]) => chunks.map((c) => c.content).join("");
+
+    it("keeps the comma after an oversized value stored as text past maxDepth", async () => {
+      const json = {
+        level1: { big: { text: "z ".repeat(4000) }, after: 1 },
+        sibling: true,
+      };
+      const chunks = await new JsonDocumentSplitter(mockConfig, {
+        maxDepth: 2,
+      }).splitText(JSON.stringify(json, null, 2));
+
+      expect(chunks.length).toBeGreaterThan(2);
+      expect(JSON.parse(joined(chunks))).toEqual(json);
+    });
+  });
 });

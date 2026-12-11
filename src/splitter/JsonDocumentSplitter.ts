@@ -351,13 +351,14 @@ export class JsonDocumentSplitter implements DocumentSplitter {
       const textChunks = await this.textFallbackSplitter.splitText(serialized);
 
       // Add each text chunk with the current path information
-      for (const textChunk of textChunks) {
+      textChunks.forEach((textChunk, index) => {
+        const isLastChunk = index === textChunks.length - 1;
         chunks.push({
           types: ["code"],
-          content: textChunk.content,
+          content: `${textChunk.content}${isLastChunk ? comma : ""}`,
           section: { level, path: [...path] },
         });
-      }
+      });
     } else {
       // Content is small enough, add as single chunk
       chunks.push({
