@@ -34,10 +34,16 @@ describe("TreesitterSourceCodeSplitter", () => {
     it("picks a tree-sitter parser by content type and falls back to size-based splitting", async () => {
       const javascript = 'function hello() {\n  return "world";\n}\n';
       const python = 'def hello():\n    return "world"\n';
+      const java = "class Greeter {\n  void hello() {}\n}\n";
       // A parsed file yields a chunk for the `hello` declaration; the fallback keeps the
       // whole file in one root-level chunk. Fallback rows use JavaScript, which the
       // TypeScript parser would split if the content type reached it.
       const parsed = [{ level: 1, path: ["hello"] }];
+      const parsedJava = [
+        { level: 1, path: ["Greeter"] },
+        { level: 2, path: ["Greeter", "hello"] },
+        { level: 1, path: ["Greeter"] },
+      ];
       const fallback = [{ level: 0, path: [] }];
       const cases: Array<
         [contentType: string | undefined, code: string, expected: typeof parsed]
@@ -60,6 +66,10 @@ describe("TreesitterSourceCodeSplitter", () => {
         ["TEXT/PYTHON", python, parsed],
         // A content type ending in a file extension picks the parser by extension.
         ["foo.py", python, parsed],
+        ["text/x-java-source", java, parsedJava],
+        ["text/x-java", java, parsedJava],
+        ["TEXT/X-JAVA-SOURCE", java, parsedJava],
+        ["Greeter.java", java, parsedJava],
         ["notes.rb", javascript, fallback],
         ["text/ruby", javascript, fallback],
         ["text/plain", javascript, fallback],
@@ -679,6 +689,281 @@ processor = DataProcessor(CONFIG_FILE)`;
       const codeChunks = chunks.filter((c) => c.types.includes("code"));
       expect(structuralChunks.length).toBeGreaterThan(0); // imports + class
       expect(codeChunks.length).toBeGreaterThan(0); // functions + methods
+    });
+  });
+
+  describe("Java", () => {
+    const javaSource = `package org.example.inventory;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Keeps track of the items in a warehouse.
+ */
+@SuppressWarnings("unused")
+public class Inventory {
+  private static final int LIMIT = 100;
+
+  private final List<String> items = new ArrayList<>();
+
+  static {
+    System.out.println("inventory loaded");
+  }
+
+  /** Creates an empty inventory. */
+  public Inventory() {}
+
+  /**
+   * Adds an item.
+   *
+   * @param name the item name
+   * @return true when the item was added
+   */
+  @Deprecated
+  public <T extends CharSequence> boolean add(T name) {
+    if (items.size() >= LIMIT) {
+      return false;
+    }
+    Runnable audit = () -> System.out.println("added " + name);
+    audit.run();
+    return items.add(name.toString());
+  }
+
+  public enum Kind {
+    TOOL,
+    PART;
+
+    boolean isTool() {
+      return this == TOOL;
+    }
+  }
+
+  public record Entry(String name, Kind kind) {
+    Entry {
+      if (name == null) {
+        throw new IllegalArgumentException("name");
+      }
+    }
+  }
+
+  interface Visitor {
+    void visit(String item);
+  }
+
+  public void accept(Visitor visitor) {
+    for (String item : items) {
+      visitor.visit(item);
+    }
+  }
+}
+`;
+
+    it("gives each declaration its own chunk with the enclosing types in its path", async () => {
+      const chunks = await splitter.splitText(javaSource, "text/x-java-source");
+
+      const paths = chunks.map((c) => c.section.path.join("."));
+      expect(paths).toEqual([
+        "", // package and imports
+        "Inventory", // Javadoc, annotation, header, fields, static initializer
+        "Inventory.Inventory", // constructor
+        "Inventory.add",
+        "Inventory.Kind", // first line of the enum
+        "Inventory.Kind", // constants
+        "Inventory.Kind.isTool",
+        "Inventory.Kind",
+        "Inventory.Entry",
+        "Inventory.Entry.Entry",
+        "Inventory.Entry",
+        "Inventory.Visitor",
+        "Inventory.Visitor.visit",
+        "Inventory.Visitor",
+        "Inventory.accept",
+        "Inventory",
+      ]);
+    });
+
+    it("starts a declaration's chunk with its Javadoc and annotations", async () => {
+      const chunks = await splitter.splitText(javaSource, "text/x-java-source");
+
+      const classChunk = chunks.find((c) => c.section.path.join(".") === "Inventory");
+      expect(classChunk?.content.startsWith("/**\n * Keeps track")).toBe(true);
+      expect(classChunk?.content).toContain('@SuppressWarnings("unused")');
+      const addChunk = chunks.find((c) => c.section.path.join(".") === "Inventory.add");
+      expect(addChunk?.content.trimStart().startsWith("/**\n   * Adds an item.")).toBe(
+        true,
+      );
+      expect(addChunk?.content).toContain("@Deprecated");
+      expect(addChunk?.content).toContain("audit.run();");
+    });
+
+    it("leaves the chunks of top-level types and methods searchable", async () => {
+      const chunks = await splitter.splitText(javaSource, "text/x-java-source");
+
+      const structuralPaths = chunks
+        .filter((c) => c.types.includes("structural"))
+        .map((c) => c.section.path.join("."));
+      expect(structuralPaths).not.toContain("Inventory");
+      expect(structuralPaths).not.toContain("Inventory.add");
+      expect(structuralPaths).not.toContain("");
+    });
+
+    it("anchors each nested type with a structural chunk and nothing else", async () => {
+      const chunks = await splitter.splitText(javaSource, "text/x-java-source");
+
+      const structural = chunks.filter((c) => c.types.includes("structural"));
+      expect(structural.map((c) => [c.section.path.join("."), c.content.trim()])).toEqual(
+        [
+          ["Inventory.Kind", "public enum Kind {"],
+          ["Inventory.Entry", "public record Entry(String name, Kind kind) {"],
+          ["Inventory.Visitor", "interface Visitor {"],
+        ],
+      );
+      expect(structural.every((c) => c.types.includes("code"))).toBe(true);
+    });
+
+    it("leaves a nested type on one line out of the structural chunks", async () => {
+      const code =
+        "class Outer {\n  record Pair(int left, int right) {}\n  void run() {}\n}\n";
+
+      const chunks = await splitter.splitText(code, "text/x-java-source");
+
+      const pair = chunks.find((c) => c.content.includes("record Pair"));
+      expect(pair?.section.path).toEqual(["Outer", "Pair"]);
+      expect(pair?.types).toEqual(["code"]);
+      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
+    });
+
+    it("keeps the Javadoc, fields and constants of types in chunks that are not structural", async () => {
+      const source = `/**
+ * Connection settings.
+ */
+public class Settings {
+  /** The default timeout in milliseconds. */
+  public static final int DEFAULT_TIMEOUT = 5000;
+
+  /** Name of the profile in use. */
+  private String profile = "default";
+
+  public String profile() {
+    return profile;
+  }
+
+  /**
+   * Retry policy.
+   */
+  static class Retry {
+    /** How often to retry. */
+    int attempts = 3;
+
+    void reset() {
+      attempts = 3;
+    }
+  }
+}
+`;
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      const searchable = chunks.filter((c) => !c.types.includes("structural"));
+      for (const text of [
+        "Connection settings.",
+        "The default timeout in milliseconds.",
+        "DEFAULT_TIMEOUT = 5000",
+        "Name of the profile in use.",
+        "Retry policy.",
+        "static class Retry",
+        "How often to retry.",
+        "int attempts = 3;",
+      ]) {
+        expect
+          .soft(
+            searchable.some((c) => c.content.includes(text)),
+            text,
+          )
+          .toBe(true);
+      }
+      expect(chunks.map((c) => c.content).join("")).toBe(source);
+    });
+
+    it("keeps the path of a nested type's chunks, anchor included", async () => {
+      const source = `class Outer {
+  /**
+   * Nested.
+   */
+  static class Inner {
+    int count;
+
+    void run() {}
+  }
+}
+`;
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      expect(
+        chunks.map((c) => [c.section.path.join("."), c.types.includes("structural")]),
+      ).toEqual([
+        ["Outer", false],
+        ["Outer.Inner", true],
+        ["Outer.Inner", false],
+        ["Outer.Inner.run", false],
+        ["Outer.Inner", false],
+        ["Outer", false],
+      ]);
+    });
+
+    it("reconstructs the file from its chunks and keeps every chunk within the max size", async () => {
+      const chunks = await splitter.splitText(javaSource, "text/x-java-source");
+
+      expect(chunks.map((c) => c.content).join("")).toBe(javaSource);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(mockConfig.maxChunkSize);
+      }
+    });
+
+    it("splits a method longer than the max size and keeps the pieces in the method's path", async () => {
+      const statements = Array.from(
+        { length: 80 },
+        (_, i) => `    total += compute(${i}, "step ${i}");`,
+      );
+      const source = [
+        "class Batch {",
+        "  long run() {",
+        "    long total = 0;",
+        ...statements,
+        "    return total;",
+        "  }",
+        "}",
+        "",
+      ].join("\n");
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      const runChunks = chunks.filter((c) => c.section.path.join(".") === "Batch.run");
+      expect(source.length).toBeGreaterThan(mockConfig.maxChunkSize);
+      expect(runChunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(mockConfig.maxChunkSize);
+      }
+      expect(chunks.map((c) => c.content).join("")).toBe(source);
+    });
+
+    it("uses the declarations around a syntax error", async () => {
+      const source = [
+        "class Broken {",
+        "  void ok() {}",
+        "  void bad( {",
+        "    int x = ;",
+        "  }",
+        "}",
+        "",
+      ].join("\n");
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      expect(chunks.map((c) => c.content).join("")).toBe(source);
+      expect(chunks.some((c) => c.section.path.join(".") === "Broken.ok")).toBe(true);
     });
   });
 });

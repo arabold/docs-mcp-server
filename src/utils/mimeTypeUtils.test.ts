@@ -241,6 +241,8 @@ describe("MimeTypeUtils", () => {
       { path: "main.nim", mimeType: "text/x-nim", language: "nim" },
 
       // JVM languages
+      { path: "Main.java", mimeType: "text/x-java-source", language: "java" },
+      { path: null, mimeType: "text/x-java", language: "java" },
       { path: "Main.kt", mimeType: "text/x-kotlin", language: "kotlin" },
       { path: "build.kts", mimeType: "text/x-kotlin", language: "kotlin" },
       { path: "Main.scala", mimeType: "text/x-scala", language: "scala" },
