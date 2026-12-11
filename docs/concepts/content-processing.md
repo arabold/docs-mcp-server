@@ -91,7 +91,7 @@ graph LR
 
 ### JSON
 
-`JsonPipeline` runs no middleware. It takes the title from a top-level `title`, `name`, `displayName` or `label` string. `JsonDocumentSplitter` emits a chunk for each structural piece of the document, such as an opening brace, a property or an array element, with a path built from the keys. The pieces are designed so that, joined in order, they form valid JSON again. A value nested deeper than `splitter.json.maxNestingDepth` stays one serialized chunk at its path instead of being broken down further. A document that would yield more than `splitter.json.maxChunks` chunks falls back to plain text splitting, and content that does not parse becomes a single chunk.
+`JsonPipeline` runs no middleware. It takes the title from a top-level `title`, `name`, `displayName` or `label` string. `JsonDocumentSplitter` descends into a node only when it does not fit: an object, array or property that fits within `splitter.preferredChunkSize` becomes one chunk, so a small document is a single chunk. When a property does not fit with its key but its value does, the key joins the value's chunk up to `splitter.maxChunkSize`. A larger node is cut into an opening chunk, its members and a closing chunk, and adjacent small members are merged up to the preferred size. Every chunk carries the path of the node it holds, built from the keys; a merged chunk carries the path of the node that holds its members. The chunks are designed so that, joined in order, they form valid JSON again. A value nested deeper than `splitter.json.maxNestingDepth` stays one serialized chunk at its path instead of being broken down further. A document that would yield more than `splitter.json.maxChunks` chunks falls back to plain text splitting, and content that does not parse becomes a single chunk.
 
 ### Source code
 
@@ -114,7 +114,7 @@ The second phase, `GreedySplitter`, merges small neighboring chunks toward `spli
 | `JsonPipeline` | `JsonDocumentSplitter` | none |
 | `SourceCodePipeline` | `TreesitterSourceCodeSplitter` | none |
 
-JSON and source code skip the second phase on purpose. Their chunks are structural units that `HierarchicalAssemblyStrategy` puts back together at search time, for example the whole class around a matched method, and merging neighbors would blur those units. [Search Result Reassembly](search-result-reassembly.md) describes how.
+JSON and source code skip the second phase on purpose. Their chunks are structural units that `HierarchicalAssemblyStrategy` puts back together at search time, for example the whole class around a matched method, and merging neighbors would blur those units. The JSON splitter merges only small members of the same parent, as described above. [Search Result Reassembly](search-result-reassembly.md) describes how.
 
 The splitters cut anything larger than `maxChunkSize`, with one exception: JSON that does not parse stays one chunk. `TextContentSplitter` keeps a fenced code block whole up to `maxChunkSize`, even inside Markdown where it splits prose at `preferredChunkSize`. It cuts a larger one at line boundaries: inside Markdown each piece is re-wrapped in the block's own fences, while plain text and source code get plain cuts that join back to the input, as the fence-balance note in [ARCHITECTURE.md](../../ARCHITECTURE.md#content-processing) describes.
 

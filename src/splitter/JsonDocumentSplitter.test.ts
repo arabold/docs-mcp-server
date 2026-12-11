@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { defaults } from "../utils/config";
-import { GreedySplitter } from "./GreedySplitter";
 import { JsonDocumentSplitter } from "./JsonDocumentSplitter";
 import type { Chunk, SplitterConfig } from "./types";
 
@@ -16,6 +15,10 @@ describe("JsonDocumentSplitter", () => {
   };
   const splitter = new JsonDocumentSplitter(mockConfig);
 
+  // A preferred size of 1 character lets no node fit, so every structural token is its own chunk
+  const tokenConfig: SplitterConfig = { ...mockConfig, preferredChunkSize: 1 };
+  const tokenSplitter = new JsonDocumentSplitter(tokenConfig);
+
   /** Each chunk as `[content, path]`, with a check that every level equals its path length. */
   const shape = (chunks: Chunk[]) => {
     for (const chunk of chunks) {
@@ -27,7 +30,7 @@ describe("JsonDocumentSplitter", () => {
   describe("concatenation-friendly chunking", () => {
     it("creates building-block chunks that concatenate to valid JSON", async () => {
       const content = '{"first": "value1", "second": "value2", "third": "value3"}';
-      const chunks = await splitter.splitText(content);
+      const chunks = await tokenSplitter.splitText(content);
 
       expect(JSON.parse(chunks.map((c) => c.content).join("\n"))).toEqual(
         JSON.parse(content),
@@ -47,7 +50,7 @@ describe("JsonDocumentSplitter", () => {
     it("indents nested objects and gives each property its full path", async () => {
       const content =
         '{"config": {"debug": true, "port": 8080, "db": {"host": "localhost"}}}';
-      const chunks = await splitter.splitText(content);
+      const chunks = await tokenSplitter.splitText(content);
 
       expect(JSON.parse(chunks.map((c) => c.content).join("\n"))).toEqual(
         JSON.parse(content),
@@ -70,7 +73,7 @@ describe("JsonDocumentSplitter", () => {
     it("gives array items an index path segment", async () => {
       const content =
         '{"items": [1, 2, 3], "users": [{"name": "Alice", "age": 30}, {"name": "Bob"}]}';
-      const chunks = await splitter.splitText(content);
+      const chunks = await tokenSplitter.splitText(content);
 
       expect(JSON.parse(chunks.map((c) => c.content).join("\n"))).toEqual(
         JSON.parse(content),
@@ -136,72 +139,6 @@ describe("JsonDocumentSplitter", () => {
       // With formatting disabled, should have minimal whitespace
       const hasIndentation = chunks.some((c) => c.content.startsWith("  "));
       expect(hasIndentation).toBe(false);
-    });
-  });
-
-  describe("integration with GreedySplitter", () => {
-    it("should create chunks that work well with GreedySplitter optimization", async () => {
-      const jsonSplitter = new JsonDocumentSplitter(mockConfig);
-      const greedySplitter = new GreedySplitter(jsonSplitter, 500, 1500, 5000);
-
-      const complexJson = {
-        application: {
-          name: "Complex Application Configuration",
-          version: "2.1.0",
-          services: {
-            database: {
-              primary: {
-                host: "primary-db.example.com",
-                port: 5432,
-                ssl: true,
-                poolSize: 20,
-              },
-              replica: {
-                host: "replica-db.example.com",
-                port: 5432,
-                ssl: true,
-                poolSize: 10,
-              },
-            },
-            cache: {
-              redis: {
-                host: "cache.example.com",
-                port: 6379,
-                database: 0,
-              },
-            },
-          },
-          features: {
-            authentication: true,
-            authorization: true,
-            monitoring: true,
-            logging: {
-              level: "info",
-              format: "json",
-            },
-          },
-        },
-      };
-
-      const content = JSON.stringify(complexJson, null, 2);
-
-      // Test JsonDocumentSplitter alone
-      const jsonChunks = await jsonSplitter.splitText(content);
-      expect(jsonChunks.length).toBeGreaterThan(5); // Should create many small chunks
-
-      // Test GreedySplitter optimization
-      const optimizedChunks = await greedySplitter.splitText(content);
-      expect(optimizedChunks.length).toBeLessThanOrEqual(jsonChunks.length); // Should consolidate
-
-      // Verify concatenation still produces valid JSON
-      const concatenated = optimizedChunks.map((c) => c.content).join("\n");
-      const parsed = JSON.parse(concatenated);
-      expect(parsed).toEqual(complexJson);
-
-      // Verify chunks are reasonably sized
-      optimizedChunks.forEach((chunk) => {
-        expect(chunk.content.length).toBeGreaterThan(0);
-      });
     });
   });
 
@@ -290,7 +227,7 @@ describe("JsonDocumentSplitter", () => {
       ];
 
       for (const [label, json, serialized] of cases) {
-        const limited = new JsonDocumentSplitter(mockConfig, { maxDepth: 3 });
+        const limited = new JsonDocumentSplitter(tokenConfig, { maxDepth: 3 });
         const chunks = await limited.splitText(JSON.stringify(json, null, 2));
 
         // Paths stop near maxDepth, allowing for the structure chunks around a value.
@@ -318,7 +255,7 @@ describe("JsonDocumentSplitter", () => {
         deepJson = { [`level${i}`]: deepJson };
       }
 
-      const splitter = new JsonDocumentSplitter(mockConfig);
+      const splitter = new JsonDocumentSplitter(tokenConfig);
       const chunks = await splitter.splitText(JSON.stringify(deepJson, null, 2));
 
       // Should have chunks but not excessive amounts
@@ -342,7 +279,7 @@ describe("JsonDocumentSplitter", () => {
         },
       };
 
-      const splitter = new JsonDocumentSplitter(mockConfig, { maxDepth: 5 });
+      const splitter = new JsonDocumentSplitter(tokenConfig, { maxDepth: 5 });
       const chunks = await splitter.splitText(JSON.stringify(shallowJson, null, 2));
 
       // All value chunks should be individual, not serialized together
@@ -373,7 +310,7 @@ describe("JsonDocumentSplitter", () => {
         };
       }
 
-      const splitter = new JsonDocumentSplitter(mockConfig, { maxChunks: 50 });
+      const splitter = new JsonDocumentSplitter(tokenConfig, { maxChunks: 50 });
       const chunks = await splitter.splitText(JSON.stringify(largeJson, null, 2));
 
       // Should fall back to text splitting, resulting in fewer chunks
@@ -404,7 +341,7 @@ describe("JsonDocumentSplitter", () => {
         ];
 
       for (const [label, maxChunks, json] of cases) {
-        const limited = new JsonDocumentSplitter(mockConfig, { maxChunks });
+        const limited = new JsonDocumentSplitter(tokenConfig, { maxChunks });
         const chunks = await limited.splitText(JSON.stringify(json, null, 2));
 
         expect
@@ -446,7 +383,7 @@ describe("JsonDocumentSplitter", () => {
         };
       }
 
-      const splitter = new JsonDocumentSplitter(mockConfig, {
+      const splitter = new JsonDocumentSplitter(tokenConfig, {
         maxDepth: 3,
         maxChunks: 200,
       });
@@ -464,6 +401,260 @@ describe("JsonDocumentSplitter", () => {
       const concatenated = chunks.map((c) => c.content).join("\n");
       const parsed = JSON.parse(concatenated);
       expect(parsed).toEqual(complexJson);
+    });
+  });
+
+  describe("size-aware splitting", () => {
+    /** Content that reassembly produces: chunks concatenated without a separator. */
+    const joined = (chunks: Chunk[]) => chunks.map((c) => c.content).join("");
+
+    it("keeps a document that fits in one chunk at the root path", async () => {
+      const json = { name: "demo", steps: [{ name: "build", target: "app" }], on: true };
+      const content = JSON.stringify(json, null, 2);
+      const chunks = await splitter.splitText(content);
+
+      expect(shape(chunks)).toEqual([[content, ["root"]]]);
+    });
+
+    it("keeps empty containers and primitives as single chunks", async () => {
+      const cases: Array<[label: string, content: string, chunks: string[]]> = [
+        ["empty object", "{}", ["{}"]],
+        ["empty array", "[]", ["[]"]],
+        ["string", '"text"', ['"text"']],
+        ["null", "null", ["null"]],
+      ];
+
+      for (const [label, content, expected] of cases) {
+        const chunks = await splitter.splitText(content);
+        expect
+          .soft(
+            chunks.map((c) => c.content),
+            label,
+          )
+          .toEqual(expected);
+        expect.soft(chunks[0].section.path, `${label}: path`).toEqual(["root"]);
+      }
+    });
+
+    it("descends only into the nodes that do not fit", async () => {
+      const config = { ...mockConfig, preferredChunkSize: 120 };
+      const note = "x".repeat(100);
+      const json = {
+        one: { a: 1, b: 2 },
+        two: { a: 3, b: 4 },
+        big: { id: 1, note },
+        tail: [1, 2],
+      };
+      const chunks = await new JsonDocumentSplitter(config).splitText(
+        JSON.stringify(json, null, 2),
+      );
+
+      expect(shape(chunks)).toEqual([
+        ["{", ["root"]],
+        [
+          '  "one": {\n    "a": 1,\n    "b": 2\n  },\n  "two": {\n    "a": 3,\n    "b": 4\n  },',
+          ["root"],
+        ],
+        ['  "big": ', ["root", "big"]],
+        ["  {", ["root", "big"]],
+        ['    "id": 1,', ["root", "big", "id"]],
+        [`    "note": "${note}"`, ["root", "big", "note"]],
+        ["  },", ["root", "big"]],
+        ['  "tail": [\n    1,\n    2\n  ]', ["root", "tail"]],
+        ["}", ["root"]],
+      ]);
+    });
+
+    it("splits along oversized nodes and keeps their paths", async () => {
+      const config = { ...mockConfig, preferredChunkSize: 100 };
+      const note = (letter: string) => letter.repeat(70);
+      const json = {
+        steps: [
+          { id: 1, note: note("a") },
+          { id: 2, note: note("b") },
+        ],
+        small: { a: 1 },
+      };
+      const chunks = await new JsonDocumentSplitter(config).splitText(
+        JSON.stringify(json, null, 2),
+      );
+
+      expect(shape(chunks)).toEqual([
+        ["{", ["root"]],
+        ['  "steps": ', ["root", "steps"]],
+        ["  [", ["root", "steps"]],
+        ["    {", ["root", "steps", "[0]"]],
+        ['      "id": 1,', ["root", "steps", "[0]", "id"]],
+        [`      "note": "${note("a")}"`, ["root", "steps", "[0]", "note"]],
+        ["    },", ["root", "steps", "[0]"]],
+        ["    {", ["root", "steps", "[1]"]],
+        ['      "id": 2,', ["root", "steps", "[1]", "id"]],
+        [`      "note": "${note("b")}"`, ["root", "steps", "[1]", "note"]],
+        ["    }", ["root", "steps", "[1]"]],
+        ["  ],", ["root", "steps"]],
+        ['  "small": {\n    "a": 1\n  }', ["root", "small"]],
+        ["}", ["root"]],
+      ]);
+    });
+
+    it("merges runs of small siblings up to the preferred size under the parent's path", async () => {
+      const config = { ...mockConfig, preferredChunkSize: 60 };
+      const json = Object.fromEntries(
+        Array.from({ length: 12 }, (_, i) => [`key${i}`, `value-${i}`]),
+      );
+      const chunks = await new JsonDocumentSplitter(config).splitText(
+        JSON.stringify(json, null, 2),
+      );
+
+      const body = chunks.slice(1, -1);
+      expect(body.length).toBeGreaterThan(1);
+      expect(body.length).toBeLessThan(12);
+      for (const chunk of body) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(60);
+        expect.soft(chunk.section.path).toEqual(["root"]);
+        expect.soft(chunk.section.level).toBe(1);
+      }
+      expect(JSON.parse(joined(chunks))).toEqual(json);
+    });
+
+    it("keeps a member that stands alone at its own path", async () => {
+      const config = { ...mockConfig, preferredChunkSize: 60 };
+      const json = { a: 1, a2: 2, b: { x: "x".repeat(40) }, c: 3, c2: 4 };
+      const chunks = await new JsonDocumentSplitter(config).splitText(
+        JSON.stringify(json, null, 2),
+      );
+
+      expect(shape(chunks)).toEqual([
+        ["{", ["root"]],
+        ['  "a": 1,\n  "a2": 2,', ["root"]],
+        [`  "b": {\n    "x": "${"x".repeat(40)}"\n  },`, ["root", "b"]],
+        ['  "c": 3,\n  "c2": 4', ["root"]],
+        ["}", ["root"]],
+      ]);
+    });
+
+    it("never merges above maxChunkSize", async () => {
+      const config = { ...mockConfig, preferredChunkSize: 400, maxChunkSize: 300 };
+      const json = {
+        items: Array.from({ length: 30 }, (_, i) => `item-${i}`),
+        more: Array.from({ length: 30 }, (_, i) => ({ id: i })),
+      };
+      const chunks = await new JsonDocumentSplitter(config).splitText(
+        JSON.stringify(json, null, 2),
+      );
+
+      expect(chunks.length).toBeGreaterThan(2);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(300);
+      }
+      expect(JSON.parse(joined(chunks))).toEqual(json);
+    });
+
+    it("keeps a value larger than maxChunkSize split under its key", async () => {
+      const config = { ...mockConfig, preferredChunkSize: 400, maxChunkSize: 300 };
+      const json = { long: "z".repeat(1000), after: 1 };
+      const chunks = await new JsonDocumentSplitter(config).splitText(
+        JSON.stringify(json, null, 2),
+      );
+
+      const longChunks = chunks.filter((c) => c.section.path.join("/") === "root/long");
+      expect(longChunks.length).toBeGreaterThan(2);
+      expect(longChunks[0].content).toBe('  "long": ');
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(300);
+      }
+      expect(JSON.parse(joined(chunks))).toEqual(json);
+    });
+
+    it("round-trips nested structures, empty containers and odd keys", async () => {
+      const json = {
+        'quo"te': { "^\\d+$": [1, [], {}, null, [[{ deep: [true] }]]] },
+        empty: {},
+        list: [],
+        text: "line\nbreak",
+        users: Array.from({ length: 8 }, (_, i) => ({
+          name: `user-${i}`,
+          tags: ["a", "b"],
+        })),
+      };
+      const content = JSON.stringify(json, null, 2);
+
+      for (const preferredChunkSize of [1, 20, 80, 300, 5000]) {
+        for (const preserveFormatting of [true, false]) {
+          const chunks = await new JsonDocumentSplitter(
+            { ...mockConfig, preferredChunkSize },
+            { preserveFormatting },
+          ).splitText(content);
+          const label = `preferred ${preferredChunkSize}, formatting ${preserveFormatting}`;
+          expect.soft(JSON.parse(joined(chunks)), label).toEqual(json);
+          expect
+            .soft(JSON.parse(chunks.map((c) => c.content).join("\n")), label)
+            .toEqual(json);
+        }
+      }
+    });
+
+    it("splits fewer chunks than the token-level layout, so fewer files hit maxChunks", async () => {
+      const largeJson: Record<string, unknown> = {};
+      for (let i = 0; i < 100; i++) {
+        largeJson[`property${i}`] = { sub1: `value${i}a`, sub2: `value${i}b` };
+      }
+      const content = JSON.stringify(largeJson, null, 2);
+
+      const tokens = await new JsonDocumentSplitter(tokenConfig, {
+        maxChunks: 50,
+      }).splitText(content);
+      const sized = await new JsonDocumentSplitter(mockConfig, {
+        maxChunks: 50,
+      }).splitText(content);
+
+      // The token layout exceeds the limit and falls back to text chunks without a path
+      expect(tokens.every((c) => c.section.path.length === 0)).toBe(true);
+      expect(sized.every((c) => c.section.path[0] === "root")).toBe(true);
+      expect(JSON.parse(joined(sized))).toEqual(largeJson);
+    });
+  });
+
+  describe("valid JSON on join", () => {
+    /** Content that reassembly produces: chunks concatenated without a separator. */
+    const joined = (chunks: Chunk[]) => chunks.map((c) => c.content).join("");
+
+    it("keeps the comma after an oversized value stored as text past maxDepth", async () => {
+      const json = {
+        level1: { big: { text: "z ".repeat(4000) }, after: 1 },
+        sibling: true,
+      };
+      const content = JSON.stringify(json, null, 2);
+
+      for (const config of [mockConfig, tokenConfig]) {
+        const chunks = await new JsonDocumentSplitter(config, {
+          maxDepth: 2,
+        }).splitText(content);
+        expect.soft(chunks.length).toBeGreaterThan(2);
+        expect.soft(JSON.parse(joined(chunks))).toEqual(json);
+      }
+    });
+
+    it("escapes property names that contain quotes, backslashes or control characters", async () => {
+      const json = {
+        'quo"te': { "^\\d+$": 1, "back\\slash": [true, null], "new\nline": "x" },
+        "u\u2028": { 'k"ey': "y".repeat(40) },
+        plain: 2,
+      };
+      const content = JSON.stringify(json, null, 2);
+
+      // Keys in a primitive property, before a bracket and before an oversized value
+      for (const maxChunkSize of [5000, 30]) {
+        for (const config of [mockConfig, tokenConfig]) {
+          const chunks = await new JsonDocumentSplitter(
+            { ...config, maxChunkSize },
+            { maxDepth: 5 },
+          ).splitText(content);
+          expect
+            .soft(JSON.parse(joined(chunks)), `maxChunkSize ${maxChunkSize}`)
+            .toEqual(json);
+        }
+      }
     });
   });
 });
