@@ -224,7 +224,7 @@ export class JsonDocumentSplitter implements DocumentSplitter {
       // For complex values (objects/arrays), create a property opening chunk
       chunks.push({
         types: ["code"],
-        content: `${indent}"${key}": `,
+        content: `${indent}${JSON.stringify(key)}: `,
         section: { level, path },
       });
 
@@ -234,7 +234,7 @@ export class JsonDocumentSplitter implements DocumentSplitter {
       // For primitive values, create a complete property chunk and ensure it respects max chunk size
       const comma = isLastProperty ? "" : ",";
       const formattedValue = JSON.stringify(value);
-      const fullContent = `${indent}"${key}": ${formattedValue}${comma}`;
+      const fullContent = `${indent}${JSON.stringify(key)}: ${formattedValue}${comma}`;
 
       if (fullContent.length > this.maxChunkSize) {
         // Use text splitter for oversized primitive values while keeping property context
@@ -243,7 +243,7 @@ export class JsonDocumentSplitter implements DocumentSplitter {
         // Emit property prefix once, then split value across chunks
         chunks.push({
           types: ["code"],
-          content: `${indent}"${key}": `,
+          content: `${indent}${JSON.stringify(key)}: `,
           section: { level, path },
         });
 

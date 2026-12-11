@@ -483,5 +483,23 @@ describe("JsonDocumentSplitter", () => {
       expect(chunks.length).toBeGreaterThan(2);
       expect(JSON.parse(joined(chunks))).toEqual(json);
     });
+
+    it("escapes property names that contain quotes, backslashes or control characters", async () => {
+      const json = {
+        'quo"te': { "^\\d+$": 1, "back\\slash": [true, null], "new\nline": "x" },
+        "u\u2028": { 'k"ey': "y".repeat(40) },
+        plain: 2,
+      };
+      const content = JSON.stringify(json, null, 2);
+
+      // Keys in a primitive property, before a bracket and before an oversized value
+      for (const maxChunkSize of [5000, 30]) {
+        const chunks = await new JsonDocumentSplitter(
+          { ...mockConfig, maxChunkSize },
+          { maxDepth: 5 },
+        ).splitText(content);
+        expect(JSON.parse(joined(chunks)), `maxChunkSize ${maxChunkSize}`).toEqual(json);
+      }
+    });
   });
 });
