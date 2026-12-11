@@ -42,3 +42,39 @@ For JSON, the system SHALL NOT promote to the top level, which is the whole docu
 - **GIVEN** a JSON document no longer than `splitter.preferredChunkSize`
 - **WHEN** a search matches any value in it
 - **THEN** the system SHALL return the whole document
+
+### Requirement: Enclosing Scope Chunks
+For each scope that encloses the promoted ancestor (limited by `assembly.maxParentChainDepth`, default 10), the strategy SHALL add its **opening and closing chunks** (its own-path chunks before its first and after its last nested member; for JSON only its key, opening bracket and closing line) but none of its other members. A scope SHALL open at the first chunk of the run inside its path that precedes the ancestor, so what lies between its declaration and the ancestor is not included.
+
+#### Scenario: Class inside a namespace
+- **WHEN** a search matches a method of a class declared inside a namespace
+- **THEN** the system SHALL return the whole class and the namespace's opening and closing lines
+- **AND** SHALL NOT include the namespace's other members
+
+#### Scenario: Match on a class declaration inside a namespace
+- **WHEN** a search matches the declaration line of a class declared inside a namespace
+- **THEN** the system SHALL return the whole class and the namespace's opening and closing lines
+- **AND** SHALL NOT include the namespace's other members
+
+#### Scenario: Statement between a scope's declaration and the match
+- **WHEN** a namespace declares a class, then a statement, then a second class, and a search matches a method of the second class
+- **THEN** the system SHALL return the namespace's declaration line, the whole second class and the namespace's closing brace
+- **AND** SHALL NOT include the statement or the first class
+
+#### Scenario: Match in a group of a nested JSON object
+- **GIVEN** a `resources` object whose members are grouped, inside a `stack` object whose members are grouped too
+- **WHEN** a search matches a value inside one member of `resources`
+- **THEN** the system SHALL return that member's group inside the keys, opening brackets and closing lines of `resources` and `stack`
+- **AND** SHALL NOT include the other groups of `stack`
+
+#### Scenario: Enclosing scope without its own chunk
+- **WHEN** a scope that encloses the promoted ancestor has no chunk at its own path
+- **THEN** that scope SHALL add nothing to the result
+
+### Requirement: Common Ancestor Members
+For multiple matches in the same document, the strategy SHALL find the **common ancestor path** (longest common prefix of the matches' paths) and, within the scope at that path, include the chunks at the path itself, such as fields or statements, or for JSON its key, brackets and closing line. When the matches share no path, this adds nothing; each match still comes back inside its own scopes' opening and closing chunks.
+
+#### Scenario: Multiple matches without a common path
+- **WHEN** a search matches a method of one top-level class and a method of another
+- **THEN** the system SHALL return each method inside its own class's opening and closing lines
+- **AND** SHALL NOT include the code between the two classes

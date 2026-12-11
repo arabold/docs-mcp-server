@@ -52,7 +52,7 @@ A node that does not fit SHALL be split into an opening chunk, its members and a
 
 ### Requirement: Chunks join into the document
 
-The chunks of a document, joined in order with no separator or with a line break, SHALL parse as JSON and equal the original document. This SHALL hold for every value of `splitter.preferredChunkSize` and `splitter.maxChunkSize`, for keys that contain quotes, backslashes or control characters, and for a value stored as text because of the nesting limit, including when a sibling follows it.
+The chunks of a document, joined in order with no separator, SHALL parse as JSON and equal the original document. This SHALL hold for every value of `splitter.preferredChunkSize` and `splitter.maxChunkSize`, for keys that contain quotes, backslashes or control characters, and for a value stored as text because of the nesting limit, including when a sibling follows it.
 
 #### Scenario: Keys that need escaping
 - **WHEN** a document with the keys `quo"te`, `^\d+$` and `back\slash` is split
@@ -65,7 +65,7 @@ The chunks of a document, joined in order with no separator or with a line break
 
 ### Requirement: Limits that bound the layout
 
-A node larger than `splitter.preferredChunkSize` that lies deeper than `splitter.json.maxNestingDepth` SHALL stay one chunk at its path, and SHALL be cut by the text splitter only when it is longer than `splitter.maxChunkSize`. A document that would yield more chunks than `splitter.json.maxChunks` SHALL be split as plain text instead. Content that does not parse as JSON SHALL be one chunk with the path `["invalid-json"]`.
+A node larger than `splitter.preferredChunkSize` that lies deeper than `splitter.json.maxNestingDepth` SHALL stay one chunk at its path, and SHALL be cut into pieces of plain text only when it is longer than `splitter.maxChunkSize`. A document that would yield more chunks than `splitter.json.maxChunks` SHALL be split as plain text instead. Content that does not parse as JSON SHALL be one chunk with the path `["invalid-json"]`.
 
 #### Scenario: Chunk count limit
 - **GIVEN** a document that yields more than `splitter.json.maxChunks` chunks at the structured layout
