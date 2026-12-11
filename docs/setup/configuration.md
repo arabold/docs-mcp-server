@@ -380,11 +380,11 @@ Settings for splitting documents into chunks.
 | Option | Default | Description |
 |:-------|:--------|:------------|
 | `minChunkSize` | `500` | Minimum characters per chunk body. Chunks below this threshold are merged with adjacent chunks by the greedy optimizer. |
-| `preferredChunkSize` | `1500` | Soft target for chunk body size in characters. The greedy optimizer splits when combining two chunks would exceed this value, provided both sides are already above `minChunkSize`. |
+| `preferredChunkSize` | `1500` | Soft target for chunk body size in characters. The greedy optimizer splits when combining two chunks would exceed this value, provided both sides are already above `minChunkSize`. The JSON splitter keeps a node in one chunk when it fits within this value and merges small sibling members up to it. |
 | `maxChunkSize` | `5000` | Upper limit for chunk body size in characters. The splitters cut larger content, except inside a fenced code block and in JSON that does not parse, which can produce larger chunks. |
 | `treeSitterSizeLimit` | `30000` | Source files longer than this many characters are parsed for structure only up to this point. |
-| `json.maxNestingDepth` | `5` | JSON nested deeper than this is split as plain text. |
-| `json.maxChunks` | `1000` | A JSON file that would produce more chunks than this is split as plain text. |
+| `json.maxNestingDepth` | `5` | Depth at which the JSON splitter stops descending into a node. A node that fits in `preferredChunkSize` is one chunk at any depth. A larger node nested deeper than this stays one chunk at its path, cut by the text splitter only when it exceeds `maxChunkSize`. |
+| `json.maxChunks` | `1000` | A JSON file that would produce more chunks than this, after small members are merged, is split as plain text. |
 
 These limits apply to the text body of each chunk. Before embedding, the server prepends a short header (page title, URL, section path), so the text sent to the embedding model is longer. Token counts depend on the model's tokenizer. For a model with a small context window, lower `maxChunkSize` to leave room for the header.
 

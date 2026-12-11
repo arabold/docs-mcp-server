@@ -34,11 +34,11 @@ Intro paragraph   -> level 0, path []
 
 In source code, code outside any declaration sits at the root. The first chunk of a class, interface, enum or namespace is typed `structural`; the rest of its lines carry the same path without that type. Source code in a language without a parser, or that fails to parse, stays at the root. [Source Code Splitter](source-code-splitter.md) covers how boundaries are found.
 
-In JSON, a value nested deeper than `splitter.json.maxNestingDepth` stays one chunk at its own path. A file that would produce more than `splitter.json.maxChunks` chunks is split as plain text instead.
+In JSON, an object, array or property that fits within `splitter.preferredChunkSize`, with its indentation and comma, is one chunk at its own path, so a small file is a single chunk at `root`. A key whose value fits alone but not together with the key is folded into the value's chunk, up to `splitter.maxChunkSize`. A larger node keeps an opening chunk, its members and a closing chunk, all at its path. Adjacent members of that node that are one chunk each are merged up to `splitter.preferredChunkSize`, and a merged chunk takes the path of the node that holds them. A value nested deeper than `splitter.json.maxNestingDepth` stays one chunk at its own path. A file that would produce more than `splitter.json.maxChunks` chunks is split as plain text instead.
 
 ## Merging
 
-Markdown, HTML, converted documents and plain text pass through `GreedySplitter` ([src/splitter/GreedySplitter.ts](../../src/splitter/GreedySplitter.ts)), which joins neighbouring chunks until they reach a useful size for embedding. Source code and JSON skip it. Their pipelines (`SourceCodePipeline`, `JsonPipeline`) keep one chunk per structure, so that search can rebuild the exact structure around a match.
+Markdown, HTML, converted documents and plain text pass through `GreedySplitter` ([src/splitter/GreedySplitter.ts](../../src/splitter/GreedySplitter.ts)), which joins neighbouring chunks until they reach a useful size for embedding. Source code and JSON skip it. Their pipelines (`SourceCodePipeline`, `JsonPipeline`) keep chunks aligned with the structure, so that search can rebuild the exact structure around a match. The JSON splitter does its own size merging, within one parent.
 
 A merged chunk needs one position. It takes the lower, more general level of the two. Its path depends on how the two paths relate:
 

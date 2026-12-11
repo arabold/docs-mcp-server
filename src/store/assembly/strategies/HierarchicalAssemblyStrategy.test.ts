@@ -148,9 +148,11 @@ console.log("done");
       target: {},
       list: [],
     };
-    const splitter = new JsonDocumentSplitter(config.splitter, {
-      preserveFormatting: true,
-    });
+    // A tiny preferred size keeps every key, bracket and member in its own chunk
+    const splitter = new JsonDocumentSplitter(
+      { ...config.splitter, preferredChunkSize: 10 },
+      { preserveFormatting: true },
+    );
     const chunks = await storePage(
       "config.json",
       "application/json",
@@ -163,8 +165,8 @@ console.log("done");
     const cases: [label: string, match: string, expected: string][] = [
       ["a value brings the object that contains it", '"timeout"', server],
       ["a key brings the object it opens", '"server"', server],
-      ["a key brings an empty object", '"target"', '{ "target": { },}'],
-      ["a key brings an empty array", '"list"', '{ "list": [ ]}'],
+      ["a key brings an empty object", '"target"', '{ "target": {},}'],
+      ["a key brings an empty array", '"list"', '{ "list": []}'],
       ["a key brings an object the splitter stored as text", '"deep"', deep],
       ["a value inside an object stored as text brings that object", '"x": 1', deep],
     ];
@@ -172,6 +174,156 @@ console.log("done");
     for (const [label, match, expected] of cases) {
       expect.soft(await assemble(chunks, [match]), label).toBe(expected);
     }
+  });
+
+  it("rebuilds the structure around matches in size-merged JSON chunks", async () => {
+    const note = (letter: string) => letter.repeat(60);
+    const document = {
+      name: "demo",
+      small: { a: 1, b: 2 },
+      big: {
+        first: { id: 1, note: note("x") },
+        c: 3,
+        d: 4,
+        second: { id: 2, note: note("y") },
+        e: 5,
+        f: 6,
+      },
+    };
+    const splitter = new JsonDocumentSplitter(
+      { ...config.splitter, preferredChunkSize: 100 },
+      { preserveFormatting: true },
+    );
+    const chunks = await storePage(
+      "merged.json",
+      "application/json",
+      await splitter.splitText(JSON.stringify(document, null, 2)),
+    );
+    const second = `"second": { "id": 2, "note": "${note("y")}" }`;
+
+    // A run of members carries the path of its object. It comes back with that object's
+    // key, brackets and closing line, and with the brackets of the objects around it, but
+    // not with the other runs or members next to it
+    const cases: [label: string, matches: string[], expected: string][] = [
+      [
+        "a run at the root comes back inside the document's brackets",
+        ['"small"'],
+        '{ "name": "demo", "small": { "a": 1, "b": 2 },}',
+      ],
+      [
+        "a merged run brings the brackets of the object that holds it",
+        ['"d": 4'],
+        '{ "big": { "c": 3, "d": 4, }}',
+      ],
+      [
+        "a member too big to merge brings its own object",
+        ['"id": 2'],
+        `{ "big": { ${second}, }}`,
+      ],
+      [
+        "matches in two runs of one object keep that object's brackets",
+        ['"c": 3', '"e": 5'],
+        '{ "big": { "c": 3, "d": 4, "e": 5, "f": 6 }}',
+      ],
+    ];
+
+    for (const [label, matches, expected] of cases) {
+      expect.soft(await assemble(chunks, matches), label).toBe(expected);
+    }
+  });
+
+  describe("a map of small objects", () => {
+    /** A template-like document: a map of 40 small objects, with a property before it. */
+    const template = {
+      version: "2010-09-09",
+      resources: Object.fromEntries(
+        Array.from({ length: 40 }, (_, i) => [
+          `R${i}`,
+          { type: "bucket", properties: { name: `bucket-${i}`, versioned: true } },
+        ]),
+      ),
+    };
+
+    /** Stores the template split with the given preferred size and returns its chunks. */
+    async function storeTemplate(preferredChunkSize: number): Promise<DbPageChunk[]> {
+      const splitter = new JsonDocumentSplitter(
+        { ...config.splitter, preferredChunkSize },
+        { preserveFormatting: true },
+      );
+      return storePage(
+        `template-${preferredChunkSize}.json`,
+        "application/json",
+        await splitter.splitText(JSON.stringify(template, null, 2)),
+      );
+    }
+
+    /** Returns the chunk that holds the text, to check which layout a test runs on. */
+    function holding(chunks: DbPageChunk[], text: string): DbPageChunk {
+      const found = chunks.find((stored) => stored.content.includes(text));
+      if (!found) throw new Error(`No chunk contains ${text}`);
+      return found;
+    }
+
+    it("brings a matched run with the map's brackets, not the whole map", async () => {
+      const chunks = await storeTemplate(config.splitter.preferredChunkSize);
+      const run = holding(chunks, '"bucket-20"');
+      expect(run.metadata.path).toEqual(["root", "resources"]);
+      expect(run.content).not.toContain('"bucket-0"');
+
+      const result = await assemble(chunks, ['"bucket-20"']);
+
+      expect(result).toBe(squash(`{ "resources": { ${run.content} }}`));
+      expect(result.length).toBeLessThan(2 * config.splitter.preferredChunkSize);
+    });
+
+    it("brings only the runs of several matches in the map", async () => {
+      const chunks = await storeTemplate(config.splitter.preferredChunkSize);
+      const first = holding(chunks, '"bucket-5"');
+      const second = holding(chunks, '"bucket-30"');
+      expect(first.id).not.toBe(second.id);
+
+      const result = await assemble(chunks, ['"bucket-5"', '"bucket-30"']);
+
+      expect(result).toBe(
+        squash(`{ "resources": { ${first.content} ${second.content} }}`),
+      );
+    });
+
+    it("brings a member that stays in its own chunk alone inside the map's brackets", async () => {
+      // No two members fit in one chunk, so each stays at its own path
+      const chunks = await storeTemplate(150);
+      const member = holding(chunks, '"bucket-20"');
+      expect(member.metadata.path).toEqual(["root", "resources", "R20"]);
+
+      const result = await assemble(chunks, ['"bucket-20"']);
+
+      expect(result).toBe(squash(`{ "resources": { ${member.content} }}`));
+    });
+  });
+
+  it("brings a property that the splitter kept in one chunk with its key", async () => {
+    const document = {
+      one: { alpha: "a".repeat(20), n: 1 },
+      two: { beta: "b".repeat(20), n: 2 },
+      three: { gamma: "c".repeat(20), n: 3 },
+    };
+    // Each property fits in one chunk, but two of them do not
+    const splitter = new JsonDocumentSplitter(
+      { ...config.splitter, preferredChunkSize: 100 },
+      { preserveFormatting: true },
+    );
+    const chunks = await storePage(
+      "properties.json",
+      "application/json",
+      await splitter.splitText(JSON.stringify(document, null, 2)),
+    );
+    expect(chunks.find((c) => c.content.includes('"two"'))?.content).toMatch(
+      /^ {2}"two": \{\n/,
+    );
+
+    expect(await assemble(chunks, ['"beta"'])).toBe(
+      `{ "two": { "beta": "${"b".repeat(20)}", "n": 2 },}`,
+    );
   });
 
   it("skips a level that has no chunk of its own", async () => {
