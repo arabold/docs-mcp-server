@@ -326,6 +326,45 @@ ${tableRows}
     }
   });
 
+  it("keeps table cells in their columns", async () => {
+    const splitter = new SemanticMarkdownSplitter(100, 5000);
+    const cases: Array<[label: string, markdown: string, expected: string]> = [
+      [
+        "empty header cell",
+        "|  | Free | Pro |\n|---|---|---|\n| Storage | 1 GB | 100 GB |",
+        "|  | Free | Pro |\n|---|---|---|\n| Storage | 1 GB | 100 GB |",
+      ],
+      [
+        "pipe in a cell",
+        "| Name | Type |\n|---|---|\n| width | `string \\| number` |",
+        "| Name | Type |\n|---|---|\n| width | string \\| number |",
+      ],
+      [
+        "pipe in a header cell",
+        "| A \\| B | Result |\n|---|---|\n| 1 | 2 |",
+        "| A \\| B | Result |\n|---|---|\n| 1 | 2 |",
+      ],
+      [
+        // The cell text is `a\|b`: without its own escape, the backslash would
+        // cancel the one that escapes the pipe.
+        "backslash before a pipe",
+        "| Pattern | Use |\n|---|---|\n| a\\\\\\|b | either |",
+        "| Pattern | Use |\n|---|---|\n| a\\\\\\|b | either |",
+      ],
+      [
+        "other backslashes",
+        "| Path | Digits |\n|---|---|\n| `C:\\temp\\` | `\\d+` |",
+        "| Path | Digits |\n|---|---|\n| C:\\temp\\ | \\d+ |",
+      ],
+    ];
+
+    for (const [label, markdown, expected] of cases) {
+      const result = await splitter.splitText(markdown);
+      const contents = result.map((chunk) => chunk.content);
+      expect.soft(contents, label).toEqual([expected]);
+    }
+  });
+
   it("should correctly split long code blocks while preserving language", async () => {
     const splitter = new SemanticMarkdownSplitter(10, 100);
 

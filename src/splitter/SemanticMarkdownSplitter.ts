@@ -43,6 +43,19 @@ function stripHeadingAnchors(heading: string): string {
 }
 
 /**
+ * Reads the text of a table cell, escaping its pipes so that they do not start
+ * a new column. Backslashes right before a pipe are doubled, because they would
+ * otherwise cancel the escape; all others, as in `C:\temp`, stay as they are.
+ *
+ * @param cell The `th` or `td` element.
+ * @returns The trimmed text, safe to place between the pipes of a table row.
+ */
+function tableCellText(cell: Element): string {
+  const text = cell.textContent?.trim() ?? "";
+  return text.replace(/(?<!\\)(\\*)\|/g, "$1$1\\|");
+}
+
+/**
  * Represents a section of content within a document,
  * typically defined by a heading
  */
@@ -89,9 +102,7 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
       filter: ["table"],
       replacement: (_content, node) => {
         const table = node as HTMLTableElement;
-        const headers = Array.from(table.querySelectorAll("th")).map(
-          (th) => th.textContent?.trim() || "",
-        );
+        const headers = Array.from(table.querySelectorAll("th")).map(tableCellText);
         const rows = Array.from(table.querySelectorAll("tr")).filter(
           (tr) => !tr.querySelector("th"),
         );
@@ -105,9 +116,7 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
         }
 
         for (const row of rows) {
-          const cells = Array.from(row.querySelectorAll("td")).map(
-            (td) => td.textContent?.trim() || "",
-          );
+          const cells = Array.from(row.querySelectorAll("td")).map(tableCellText);
           markdown += `| ${cells.join(" | ")} |\n`;
         }
 

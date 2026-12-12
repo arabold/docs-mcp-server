@@ -27,6 +27,32 @@ ${rows.join("\n")}`;
     }
   });
 
+  it("keeps every header cell, including empty ones and ones with an escaped pipe", async () => {
+    const cases: Array<[label: string, header: string, expected: string]> = [
+      ["empty first cell", "|  | Free | Pro |", "|  | Free | Pro |"],
+      ["empty middle cell", "| Plan |  | Pro |", "| Plan |  | Pro |"],
+      ["empty last cell", "| Plan | Free |  |", "| Plan | Free |  |"],
+      ["only empty cells", "|  |  |  |", "|  |  |  |"],
+      ["no padding", "||Free|Pro|", "|  | Free | Pro |"],
+      ["no outer pipes", "Plan | Free | Pro", "| Plan | Free | Pro |"],
+      ["surrounding whitespace", "  | Plan | Free | Pro |  ", "| Plan | Free | Pro |"],
+      ["escaped pipe", "| A \\| B | Free | Pro |", "| A \\| B | Free | Pro |"],
+      ["escaped pipe at the end", "Plan | Free | Pro \\|", "| Plan | Free | Pro \\| |"],
+      ["escaped backslash", "| A \\\\| Free | Pro |", "| A \\\\ | Free | Pro |"],
+    ];
+
+    for (const [label, header, expected] of cases) {
+      const rows = ["| Storage | 1 GB | 100 GB |", "| Seats | 3 | 50 |"];
+      const chunks = await new TableContentSplitter({ chunkSize: 70 }).split(
+        [header, "|---|---|---|", ...rows].join("\n"),
+      );
+
+      expect
+        .soft(chunks, label)
+        .toEqual(rows.map((row) => [expected, "|---|---|---|", row].join("\n")));
+    }
+  });
+
   it("should throw MinimumChunkSizeError if single row with headers exceeds chunkSize", async () => {
     const splitter = new TableContentSplitter({
       chunkSize: 50, // Small size for testing
