@@ -34,6 +34,7 @@ describe("TreesitterSourceCodeSplitter", () => {
     it("picks a tree-sitter parser by content type and falls back to size-based splitting", async () => {
       const javascript = 'function hello() {\n  return "world";\n}\n';
       const python = 'def hello():\n    return "world"\n';
+      const go = 'func hello() string {\n\treturn "world"\n}\n';
       // A parsed file yields a chunk for the `hello` declaration; the fallback keeps the
       // whole file in one root-level chunk. Fallback rows use JavaScript, which the
       // TypeScript parser would split if the content type reached it.
@@ -60,6 +61,9 @@ describe("TreesitterSourceCodeSplitter", () => {
         ["TEXT/PYTHON", python, parsed],
         // A content type ending in a file extension picks the parser by extension.
         ["foo.py", python, parsed],
+        ["text/x-go", go, parsed],
+        ["TEXT/X-GO", go, parsed],
+        ["main.go", go, parsed],
         ["notes.rb", javascript, fallback],
         ["text/ruby", javascript, fallback],
         ["text/plain", javascript, fallback],
@@ -679,6 +683,167 @@ processor = DataProcessor(CONFIG_FILE)`;
       const codeChunks = chunks.filter((c) => c.types.includes("code"));
       expect(structuralChunks.length).toBeGreaterThan(0); // imports + class
       expect(codeChunks.length).toBeGreaterThan(0); // functions + methods
+    });
+  });
+
+  describe("Go", () => {
+    const goSource = `// Package inventory keeps track of warehouse items.
+package inventory
+
+import (
+\t"errors"
+\t"fmt"
+)
+
+// ErrFull is returned when the inventory has no room left.
+var ErrFull = errors.New("inventory full")
+
+// Kind classifies an item.
+type Kind int
+
+const (
+\t// Tool is a hand tool.
+\tTool Kind = iota
+\t// Part is a spare part.
+\tPart
+)
+
+// Inventory holds items.
+// It is not safe for concurrent use.
+type Inventory[T fmt.Stringer] struct {
+\titems []T
+\tlimit int
+}
+
+// New creates an empty inventory.
+func New[T fmt.Stringer](limit int) *Inventory[T] {
+\treturn &Inventory[T]{limit: limit}
+}
+
+// Add stores an item.
+func (inv *Inventory[T]) Add(item T) error {
+\tif len(inv.items) >= inv.limit {
+\t\treturn ErrFull
+\t}
+\taudit := func() { fmt.Println("added", item) }
+\taudit()
+\tinv.items = append(inv.items, item)
+\treturn nil
+}
+
+// Len returns the number of items.
+func (inv Inventory[T]) Len() int {
+\treturn len(inv.items)
+}
+`;
+
+    it("gives each declaration its own chunk, with methods named after their receiver", async () => {
+      const chunks = await splitter.splitText(goSource, "text/x-go");
+
+      const paths = chunks.map((c) => c.section.path.join("."));
+      expect(paths).toEqual([
+        "", // package comment, package clause and imports
+        "ErrFull",
+        "Kind",
+        "Tool, Part",
+        "Inventory",
+        "New",
+        "Inventory.Add",
+        "Inventory.Len",
+      ]);
+      expect(chunks.map((c) => c.section.level)).toEqual([0, 1, 1, 1, 1, 1, 1, 1]);
+    });
+
+    it("starts a declaration's chunk with its doc comment", async () => {
+      const chunks = await splitter.splitText(goSource, "text/x-go");
+
+      const chunkOf = (path: string) =>
+        chunks.find((c) => c.section.path.join(".") === path)?.content.trimStart();
+      expect(chunkOf("Inventory")?.startsWith("// Inventory holds items.\n//")).toBe(
+        true,
+      );
+      expect(chunkOf("Inventory.Add")?.startsWith("// Add stores an item.\nfunc")).toBe(
+        true,
+      );
+      expect(chunkOf("Tool, Part")?.startsWith("const (")).toBe(true);
+      expect(chunkOf("")?.startsWith("// Package inventory")).toBe(true);
+      expect(chunkOf("")).not.toContain("ErrFull");
+    });
+
+    it("keeps function literals inside their function's chunk", async () => {
+      const chunks = await splitter.splitText(goSource, "text/x-go");
+
+      const add = chunks.filter((c) => c.section.path.join(".") === "Inventory.Add");
+      expect(add).toHaveLength(1);
+      expect(add[0].content).toContain("audit := func()");
+    });
+
+    it("types every chunk as content, so each declaration can be a search match", async () => {
+      const chunks = await splitter.splitText(goSource, "text/x-go");
+
+      for (const chunk of chunks) {
+        expect.soft(chunk.types, chunk.section.path.join(".")).toEqual(["code"]);
+      }
+    });
+
+    it("reconstructs the file from its chunks and keeps every chunk within the max size", async () => {
+      const chunks = await splitter.splitText(goSource, "text/x-go");
+
+      expect(chunks.map((c) => c.content).join("")).toBe(goSource);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(mockConfig.maxChunkSize);
+      }
+    });
+
+    it("splits a function longer than the max size and keeps the pieces in the function's path", async () => {
+      const statements = Array.from(
+        { length: 80 },
+        (_, i) => `\ttotal += compute(${i}, "step ${i}")`,
+      );
+      const source = [
+        "package batch",
+        "",
+        "// Run adds up every step.",
+        "func (b *Batch) Run() int {",
+        "\ttotal := 0",
+        ...statements,
+        "\treturn total",
+        "}",
+        "",
+      ].join("\n");
+
+      const chunks = await splitter.splitText(source, "text/x-go");
+
+      const runChunks = chunks.filter((c) => c.section.path.join(".") === "Batch.Run");
+      expect(source.length).toBeGreaterThan(mockConfig.maxChunkSize);
+      expect(runChunks.length).toBeGreaterThan(1);
+      expect(runChunks[0].content.trimStart().startsWith("// Run adds up")).toBe(true);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(mockConfig.maxChunkSize);
+      }
+      expect(chunks.map((c) => c.content).join("")).toBe(source);
+    });
+
+    it("uses the declarations around a syntax error", async () => {
+      const source = [
+        "package broken",
+        "",
+        "func Ok() {}",
+        "",
+        "func Bad( {",
+        "\tx := ;",
+        "}",
+        "",
+        "func AlsoOk() {}",
+        "",
+      ].join("\n");
+
+      const chunks = await splitter.splitText(source, "text/x-go");
+
+      expect(chunks.map((c) => c.content).join("")).toBe(source);
+      const paths = chunks.map((c) => c.section.path.join("."));
+      expect(paths).toContain("Ok");
+      expect(paths).toContain("AlsoOk");
     });
   });
 });

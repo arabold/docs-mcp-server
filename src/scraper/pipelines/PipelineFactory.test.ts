@@ -27,6 +27,7 @@ describe("PipelineFactory.createStandardPipelines", () => {
     ["application/json", JsonPipeline],
     ["text/x-typescript", SourceCodePipeline],
     ["application/javascript", SourceCodePipeline],
+    ["text/x-go", SourceCodePipeline],
     ["application/pdf", DocumentPipeline],
     ["text/html", HtmlPipeline],
     ["application/xhtml+xml", HtmlPipeline],

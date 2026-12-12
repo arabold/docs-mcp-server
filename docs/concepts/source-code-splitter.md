@@ -6,15 +6,15 @@ The chunks are built for `HierarchicalAssemblyStrategy`, which rebuilds the code
 
 ## Principles
 
-Concatenation reproduces the file. The chunks cover every line of the file exactly once, in order, whitespace included, so assembly can join any run of neighboring chunks and get the original source back. The splitter tests assert this for TypeScript and Python. The one exception is a very long line, described under [How a File Is Cut](#how-a-file-is-cut).
+Concatenation reproduces the file. The chunks cover every line of the file exactly once, in order, whitespace included, so assembly can join any run of neighboring chunks and get the original source back. The splitter tests assert this for TypeScript, Python and Go. The one exception is a very long line, described under [How a File Is Cut](#how-a-file-is-cut).
 
-Each declaration gets its own chunk. Boundaries come from the syntax tree. In TypeScript and JavaScript they are classes, interfaces, type aliases, enums, namespaces and modules, import statements, functions, methods, constructors, and variables declared outside a function body. In Python they are classes, functions and import statements. A function declared inside another function's body stays part of that body, while the methods of a class or interface and the declarations inside a namespace get chunks of their own.
+Each declaration gets its own chunk. Boundaries come from the syntax tree. In TypeScript and JavaScript they are classes, interfaces, type aliases, enums, namespaces and modules, import statements, functions, methods, constructors, and variables declared outside a function body. In Python they are classes, functions and import statements. In Go they are functions, methods, type declarations, and const and var declarations; a grouped `type ( ... )`, `const ( ... )` or `var ( ... )` block is one declaration, and the `package` clause and the imports belong to no declaration. A function declared inside another function's body stays part of that body, and so do the function literals and the local types, constants and variables of a Go function, while the methods of a class or interface and the declarations inside a namespace get chunks of their own.
 
-Comments stay with their code. A block of comments directly above a declaration starts that declaration's chunk, even across an `export` keyword. Python docstrings sit inside the body and need no special handling.
+Comments stay with their code. A block of comments directly above a declaration starts that declaration's chunk, even across an `export` keyword. In Go, a run of `//` lines or a block comment directly above a declaration starts that declaration's chunk; a file header, a package comment and any comment that a blank line separates from the declaration stay where they are. Python docstrings sit inside the body and need no special handling.
 
-Paths come from declaration names. A method's path is `["ClassName", "methodName"]`, and its level is the path's length. Code outside every declaration has an empty path at level 0. The file name is not part of the path, because the page URL already identifies the file.
+Paths come from declaration names. A method's path is `["ClassName", "methodName"]`, and its level is the path's length. Code outside every declaration has an empty path at level 0. In Go, a method is declared outside its type, so it is a top-level declaration named after its receiver: the path of `func (s *Server[T]) Start()` is `["Server.Start"]`. A grouped declaration is named after its first names, such as `Red, Green, Blue, ...`. The file name is not part of the path, because the page URL already identifies the file.
 
-Structural chunks anchor assembly. Classes, interfaces, type aliases, enums, namespaces, modules and imports are structural; functions, methods, constructors and variables are content. The first chunk of a structural declaration, which holds its documentation, its signature and anything before its first member, gets the types `["code", "structural"]`. Every other chunk gets `["code"]`. `HierarchicalAssemblyStrategy` looks for the nearest structural ancestor of a match to decide how much code to return.
+Structural chunks anchor assembly. Classes, interfaces, type aliases, enums, namespaces, modules and imports are structural; functions, methods, constructors and variables are content. The first chunk of a structural declaration, which holds its documentation, its signature and anything before its first member, gets the types `["code", "structural"]`. Every other chunk gets `["code"]`. `HierarchicalAssemblyStrategy` looks for the nearest structural ancestor of a match to decide how much code to return. Every Go declaration is content: a Go type holds no declarations of its own, and a structural chunk is never returned as a search match, so marking a type structural would hide it and its documentation from search.
 
 ## How a File Is Cut
 
@@ -37,7 +37,7 @@ The splitter cuts the file at the lines where declarations start and end, and gi
 
 A segment longer than `splitter.maxChunkSize` goes to `TextContentSplitter`, which cuts it at blank lines, then line breaks, then spaces. The pieces keep the segment's path. Cuts at blank lines and line breaks keep the text intact. A segment that contains a line longer than `maxChunkSize` is cut at spaces instead, and the whitespace at those cuts is not kept exactly.
 
-`LanguageParserRegistry` maps MIME types to parsers. `TypeScriptParser` handles TypeScript, TSX, JavaScript and JSX with one grammar family, and picks the TSX grammar when the source looks like JSX. `PythonParser` handles Python.
+`LanguageParserRegistry` maps MIME types to parsers. `TypeScriptParser` handles TypeScript, TSX, JavaScript and JSX with one grammar family, and picks the TSX grammar when the source looks like JSX. `PythonParser` handles Python, and `GoParser` handles Go.
 
 ## Fallbacks
 
