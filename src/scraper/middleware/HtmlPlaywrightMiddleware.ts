@@ -1227,9 +1227,18 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
       timeout: this.getBrowserTimeoutMs(),
     });
 
+    // Only a missing body fails the render. A page may keep its body hidden
+    // while a script renders the content, as docsify does, so a body that is
+    // still hidden after the wait goes on to the network idle wait below.
     await page.waitForSelector("body, frameset", {
+      state: "attached",
       timeout: pageTimeoutMs,
     });
+    try {
+      await page.waitForSelector("body, frameset", { timeout: pageTimeoutMs });
+    } catch {
+      logger.debug("Body still hidden, proceeding anyway");
+    }
 
     // Wait for network idle to let dynamic content initialize
     try {
