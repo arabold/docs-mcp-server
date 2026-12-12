@@ -524,11 +524,18 @@ export class PipelineManager implements IPipeline {
       // behind it the reservation must not stick, or the library stays busy
       // forever. A registered job owns the status from here on. The status is put
       // back only while it is still queued: a job that stopJobsFor cancelled has
-      // already written its own final status, which must stay.
+      // already written its own final status, which must stay. A restore that
+      // itself fails is logged, never swallowed: the version then stays queued
+      // until interrupted-job recovery at startup, and the log line is the only
+      // sign of why.
       if (!registered && claimed.previousStatus) {
         await this.store
           .restoreVersionStatusIfQueued(claimed.versionId, claimed.previousStatus)
-          .catch(() => {});
+          .catch((restoreError) => {
+            logger.error(
+              `❌ Failed to restore the version status for ${formatVersionLabel(claimed.library, normalizedVersion)} (version ${claimed.versionId}) after the enqueue failed: ${restoreError}`,
+            );
+          });
       }
       throw error;
     }
