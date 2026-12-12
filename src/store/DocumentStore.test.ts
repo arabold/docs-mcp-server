@@ -466,6 +466,48 @@ describe("DocumentStore - Common Functionality", () => {
       });
     });
 
+    describe("restoreVersionStatusIfQueued", () => {
+      it("restores the previous status while the version is still queued and reports the change", async () => {
+        const claimed = await store.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        });
+        expect(claimed.previousStatus).toBe(VersionStatus.NOT_INDEXED);
+        if (!claimed.previousStatus) {
+          throw new Error("a markQueued claim carries a previous status");
+        }
+
+        const changed = await store.restoreVersionStatusIfQueued(
+          claimed.versionId,
+          claimed.previousStatus,
+        );
+
+        expect(changed).toBe(true);
+        expect((await store.getVersionById(claimed.versionId))?.status).toBe(
+          VersionStatus.NOT_INDEXED,
+        );
+      });
+
+      it("reports no change once a job has taken the version over", async () => {
+        const claimed = await store.claimVersion("react", "19.0.0", "replace", {
+          markQueued: true,
+        });
+        if (!claimed.previousStatus) {
+          throw new Error("a markQueued claim carries a previous status");
+        }
+        await store.updateVersionStatus(claimed.versionId, VersionStatus.RUNNING);
+
+        const changed = await store.restoreVersionStatusIfQueued(
+          claimed.versionId,
+          claimed.previousStatus,
+        );
+
+        expect(changed).toBe(false);
+        expect((await store.getVersionById(claimed.versionId))?.status).toBe(
+          VersionStatus.RUNNING,
+        );
+      });
+    });
+
     describe("post-claim writes across a rename", () => {
       it("lands a claimed job's write in the renamed library instead of recreating the old name", async () => {
         // The enqueue claim, as the pipeline makes it: the version is reserved
