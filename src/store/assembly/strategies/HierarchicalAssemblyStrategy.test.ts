@@ -190,6 +190,126 @@ type Till struct {
     });
   });
 
+  describe("Java", () => {
+    const source = `public class Shop {
+  /** Number of shops. */
+  static int count;
+
+  void open() {}
+
+  /**
+   * A cash register.
+   */
+  static class Till {
+    /** Cash in cents. */
+    long cash;
+
+    void add(long cents) {}
+
+    void clear() {}
+  }
+
+  void close() {}
+}
+`;
+    let chunks: DbPageChunk[];
+
+    beforeEach(async () => {
+      const splitter = new TreesitterSourceCodeSplitter(config.splitter);
+      chunks = await storePage(
+        "Shop.java",
+        "text/x-java-source",
+        await splitter.splitText(source, "text/x-java-source"),
+      );
+    });
+
+    it("rebuilds the whole class around a match in a top-level class", async () => {
+      expect(await assemble(chunks, ["void close"])).toBe(squash(source));
+    });
+
+    it("rebuilds a nested class inside the opening and closing of its outer class", async () => {
+      expect(await assemble(chunks, ["void clear"])).toBe(
+        squash(`public class Shop {
+  /** Number of shops. */
+  static int count;
+
+  /**
+   * A cash register.
+   */
+  static class Till {
+    /** Cash in cents. */
+    long cash;
+
+    void add(long cents) {}
+
+    void clear() {}
+  }
+}`),
+      );
+    });
+
+    it("rebuilds the same classes around a match in a class Javadoc, field or constant", async () => {
+      const shop = squash(source);
+      const till = await assemble(chunks, ["void clear"]);
+
+      const cases: [match: string, expected: string][] = [
+        ["Number of shops", shop],
+        ["static int count", shop],
+        ["A cash register", till],
+        ["Cash in cents", till],
+        ["long cash", till],
+      ];
+      for (const [match, expected] of cases) {
+        expect.soft(await assemble(chunks, [match]), match).toBe(expected);
+      }
+    });
+
+    it("finds the Javadoc and fields of classes by search", async () => {
+      const cases: [query: string, text: string][] = [
+        ["shops", "Number of shops."],
+        ["count", "static int count;"],
+        ["register", "A cash register."],
+        ["cents", "Cash in cents."],
+      ];
+      for (const [query, text] of cases) {
+        const found = await store.findByContent(LIBRARY, VERSION, query, 10);
+        expect
+          .soft(
+            found.some((chunk) => chunk.content.includes(text)),
+            query,
+          )
+          .toBe(true);
+      }
+    });
+  });
+
+  describe("Java nested type without an anchor", () => {
+    const source = `public class Outer {
+  void first() {}
+
+  /** Builder for Outer instances. */
+  static final class Builder {
+    int retries = 3;
+
+    Builder retries(int r) { return this; }
+  }
+
+  void last() {}
+}
+`;
+
+    it("rebuilds the whole top-level class around a match inside the nested type", async () => {
+      const splitter = new TreesitterSourceCodeSplitter(config.splitter);
+      const chunks = await storePage(
+        "Outer.java",
+        "text/x-java-source",
+        await splitter.splitText(source, "text/x-java-source"),
+      );
+
+      expect(await assemble(chunks, ["Builder retries"])).toBe(squash(source));
+    });
+  });
+
   it("rebuilds the object or array around matches in JSON instead of the whole document", async () => {
     const document = {
       name: "demo",

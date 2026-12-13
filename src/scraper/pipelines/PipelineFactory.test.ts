@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type AppConfig, loadConfig } from "../../utils/config";
+import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { FetchStatus } from "../fetcher";
 import { ScrapeMode } from "../types";
 import { DocumentPipeline } from "./DocumentPipeline";
@@ -28,6 +29,8 @@ describe("PipelineFactory.createStandardPipelines", () => {
     ["text/x-typescript", SourceCodePipeline],
     ["application/javascript", SourceCodePipeline],
     ["text/x-go", SourceCodePipeline],
+    ["text/x-java-source", SourceCodePipeline],
+    ["text/x-java", SourceCodePipeline],
     ["application/pdf", DocumentPipeline],
     ["text/html", HtmlPipeline],
     ["application/xhtml+xml", HtmlPipeline],
@@ -46,6 +49,15 @@ describe("PipelineFactory.createStandardPipelines", () => {
 
       expect.soft(selected?.constructor, mimeType).toBe(expected);
     }
+  });
+
+  it("routes a .java file to the source code pipeline", () => {
+    const pipelines = PipelineFactory.createStandardPipelines(appConfig);
+    const mimeType = MimeTypeUtils.detectMimeTypeFromPath("src/main/java/Main.java");
+
+    const selected = select(pipelines, mimeType ?? "", Buffer.from("class Main {}"));
+
+    expect(selected).toBeInstanceOf(SourceCodePipeline);
   });
 
   it("passes the configured chunk sizes to the pipelines", async () => {
