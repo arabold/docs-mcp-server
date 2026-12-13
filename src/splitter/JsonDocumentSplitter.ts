@@ -417,7 +417,10 @@ export class JsonDocumentSplitter implements DocumentSplitter {
       const end = i + 1 < groups.length ? groups[i + 1] : bodyEnd;
       if (end - start !== 1) {
         flush();
-        merged.push(...chunks.slice(start, end));
+        // Iterative append: spreading a huge slice throws RangeError
+        for (let j = start; j < end; j++) {
+          merged.push(chunks[j]);
+        }
         continue;
       }
       const child = chunks[start];
@@ -430,7 +433,11 @@ export class JsonDocumentSplitter implements DocumentSplitter {
     }
     flush();
 
-    chunks.splice(bodyStart, bodyEnd - bodyStart, ...merged);
+    // The body is the tail of `chunks`: truncate and append without spreading
+    chunks.length = bodyStart;
+    for (const chunk of merged) {
+      chunks.push(chunk);
+    }
   }
 
   private getIndent(level: number): string {

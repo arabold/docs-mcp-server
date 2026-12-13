@@ -363,6 +363,19 @@ describe("JsonDocumentSplitter", () => {
     });
   });
 
+  describe("very large arrays", () => {
+    it("keeps JSON chunks when merging more chunks than a call can spread", async () => {
+      // 150k single-chunk children exceed the argument limit of a spread call
+      const json = Array.from({ length: 150_000 }, (_, i) => i);
+      const big = new JsonDocumentSplitter(tokenConfig, { maxChunks: 1_000_000 });
+
+      const chunks = await big.splitText(JSON.stringify(json));
+
+      expect(chunks[0].section.path).not.toEqual(["invalid-json"]);
+      expect(JSON.parse(chunks.map((c) => c.content).join("\n"))).toEqual(json);
+    });
+  });
+
   describe("combined depth and chunk limiting", () => {
     it("should handle both depth and chunk limits together", async () => {
       // Create JSON that is both deep and wide
