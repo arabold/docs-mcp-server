@@ -448,6 +448,11 @@ describe("MimeTypeUtils", () => {
           "Text/Plain; format=flowed; Charset=ISO-8859-1",
           { mimeType: "text/plain", charset: "iso-8859-1" },
         ],
+        // Quoted-string parameter values are unquoted (RFC 9110)
+        [
+          'text/html; charset="ISO-8859-1"',
+          { mimeType: "text/html", charset: "iso-8859-1" },
+        ],
         ["application/json", { mimeType: "application/json" }],
         ["", { mimeType: "application/octet-stream" }],
         [null, { mimeType: "application/octet-stream" }],
