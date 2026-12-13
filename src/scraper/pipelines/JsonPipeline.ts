@@ -11,9 +11,9 @@ import type { PipelineResult } from "./types";
 
 /**
  * Pipeline for processing JSON content with semantic, hierarchical splitting.
- * Uses JsonDocumentSplitter to produce structurally faithful chunks (preserving {level, path})
- * without greedy size-based merging. Greedy merging is intentionally omitted to avoid collapsing
- * distinct structural nodes that are required for precise hierarchical reassembly.
+ * Uses JsonDocumentSplitter to produce structurally faithful chunks (preserving {level, path}).
+ * There is no GreedySplitter: the splitter merges small members of one parent itself, so
+ * chunks never join across parents, which hierarchical reassembly relies on.
  */
 export class JsonPipeline extends BasePipeline {
   private readonly middleware: ContentProcessorMiddleware[];
@@ -22,7 +22,7 @@ export class JsonPipeline extends BasePipeline {
   constructor(config: AppConfig) {
     super();
     this.middleware = [];
-    // Structure-preserving splitter only (no greedy size merging)
+    // Structure-preserving splitter only (it merges within one parent)
     this.splitter = new JsonDocumentSplitter(config.splitter, {
       preserveFormatting: true,
     });

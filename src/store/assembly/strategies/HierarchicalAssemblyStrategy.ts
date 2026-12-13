@@ -39,6 +39,18 @@ function commonPrefix(paths: string[][]): string[] {
   return first.slice(0, length);
 }
 
+/** Matches the start of a JSON chunk that opens an object or array, with or without its key. */
+const JSON_CONTAINER_START = /^\s*("(?:[^"\\]|\\.)*"\s*:\s*)?[[{]/;
+
+/** Matches a JSON chunk that holds only a key, such as the key of an object that follows. */
+const JSON_KEY_ONLY = /^\s*"(?:[^"\\]|\\.)*"\s*:\s*$/;
+
+/** Matches a JSON chunk that holds only an opening bracket. */
+const JSON_OPEN_ONLY = /^\s*[[{]$/;
+
+/** Matches a JSON chunk that holds only a closing bracket and its comma. */
+const JSON_CLOSE_ONLY = /^\s*[}\]],?$/;
+
 /** Returns whether a chunk opens a declaration such as a class or namespace. */
 function isStructural(chunk: DbPageChunk): boolean {
   return chunk.metadata.types?.includes("structural") ?? false;
@@ -121,14 +133,11 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
         );
         if (matchIndices.length === 0) continue;
 
+        const isJson = MimeTypeUtils.isJson(documentChunks[0].content_type ?? "");
         const selected =
           documentChunks.length === 1
-            ? this.selectAroundMatch(
-                pageChunks,
-                matchIndices[0],
-                MimeTypeUtils.isJson(documentChunks[0].content_type ?? ""),
-              )
-            : this.selectAroundMatches(pageChunks, matchIndices);
+            ? this.selectAroundMatch(pageChunks, matchIndices[0], isJson)
+            : this.selectAroundMatches(pageChunks, matchIndices, isJson);
         for (const chunk of selected) {
           allChunkIds.add(chunk.id);
         }
@@ -173,24 +182,27 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
     const containerIndex = isJson
       ? this.findJsonContainer(pageChunks, matchIndex)
       : this.findCodeContainer(pageChunks, matchIndex);
-    return this.selectSubtree(pageChunks, containerIndex);
+    return this.selectSubtree(pageChunks, containerIndex, isJson);
   }
 
   /**
    * Selects the chunks around several matches in one page: each match's subtree with
    * the opening and closing chunks of the scopes that enclose it, but none of their
    * other members. Within the scope that holds all matches, the chunks at that scope's
-   * own path, such as fields or statements, are included as well.
+   * own path, such as fields or statements, are included as well. In JSON that adds only
+   * the scope's key, brackets and closing chunk, not the runs of members between them.
    *
    * @param pageChunks All chunks of one page, in document order.
    * @param matchIndices Positions of the matches, in document order.
+   * @param isJson Whether the page is JSON.
    */
   private selectAroundMatches(
     pageChunks: DbPageChunk[],
     matchIndices: number[],
+    isJson: boolean,
   ): DbPageChunk[] {
     const selected = matchIndices.flatMap((index) =>
-      this.selectSubtree(pageChunks, index),
+      this.selectSubtree(pageChunks, index, isJson),
     );
 
     const commonPath = commonPrefix(
@@ -202,8 +214,12 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
         : undefined;
     if (commonScope !== undefined) {
       const scope = this.containerRange(pageChunks, commonScope);
-      for (const chunk of pageChunks.slice(scope.start, scope.end)) {
-        if (isSamePath(pathOf(chunk), commonPath)) selected.push(chunk);
+      if (isJson) {
+        selected.push(...this.scopeBoundaries(pageChunks, scope, true));
+      } else {
+        for (const chunk of pageChunks.slice(scope.start, scope.end)) {
+          if (isSamePath(pathOf(chunk), commonPath)) selected.push(chunk);
+        }
       }
     }
     return selected;
@@ -213,10 +229,19 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
    * Selects the subtree that the chunk at `index` opens, through its closing chunk, and
    * the opening and closing chunks of the scopes that enclose it. A chunk that opens
    * nothing, such as a field or statement that follows other members of its scope, comes
-   * back on its own inside its scope's opening and closing chunks.
+   * back on its own inside its scope's opening and closing chunks. In JSON, the members
+   * of a scope are the chunks after its opening bracket, such as a run of small members
+   * that the splitter merged.
    */
-  private selectSubtree(pageChunks: DbPageChunk[], index: number): DbPageChunk[] {
-    if (!this.opensContainer(pageChunks, index)) {
+  private selectSubtree(
+    pageChunks: DbPageChunk[],
+    index: number,
+    isJson: boolean,
+  ): DbPageChunk[] {
+    const isMember = isJson
+      ? this.isJsonMember(pageChunks, index)
+      : !this.opensContainer(pageChunks, index);
+    if (isMember) {
       const scopeStart = this.findScopeStart(
         pageChunks,
         index,
@@ -225,18 +250,22 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
       const scope =
         scopeStart === undefined
           ? []
-          : this.scopeBoundaries(pageChunks, this.containerRange(pageChunks, scopeStart));
+          : this.scopeBoundaries(
+              pageChunks,
+              this.containerRange(pageChunks, scopeStart),
+              isJson,
+            );
       return [
         pageChunks[index],
         ...scope,
-        ...this.findEnclosingScopeBoundaries(pageChunks, scopeStart ?? index),
+        ...this.findEnclosingScopeBoundaries(pageChunks, scopeStart ?? index, isJson),
       ];
     }
 
     const subtree = this.containerRange(pageChunks, index);
     return [
       ...pageChunks.slice(subtree.start, subtree.end),
-      ...this.findEnclosingScopeBoundaries(pageChunks, subtree.start),
+      ...this.findEnclosingScopeBoundaries(pageChunks, subtree.start, isJson),
     ];
   }
 
@@ -256,6 +285,31 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
       if (previousPath.length > path.length) return false;
     }
     return true;
+  }
+
+  /**
+   * Returns whether the JSON chunk at `index` is a member of its scope: it follows the
+   * scope's opening bracket chunk, which carries the same path. A run of small members
+   * that the splitter merged and the closing chunk are members. A key, an opening
+   * bracket, a whole object or array in one chunk, and the pieces of a value stored as
+   * text open or hold their own container instead.
+   */
+  private isJsonMember(pageChunks: DbPageChunk[], index: number): boolean {
+    const path = pathOf(pageChunks[index]);
+    if (path.length === 0) {
+      return false;
+    }
+    for (let previous = index - 1; previous >= 0; previous--) {
+      const previousPath = pathOf(pageChunks[previous]);
+      if (!startsWithPath(previousPath, path)) return false;
+      if (
+        previousPath.length === path.length &&
+        JSON_OPEN_ONLY.test(pageChunks[previous].content)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -291,8 +345,13 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
    * The JSON splitter puts a key whose value is an object or array at the key's path,
    * followed by a chunk at the same path that begins with the opening bracket: the
    * bracket alone, or, past `splitter.json.maxNestingDepth`, the whole value serialized
-   * as text. That chunk marks an object or array even when it is empty. A primitive
-   * value never begins with a bracket.
+   * as text. A value that fits in one chunk comes as a single chunk that begins with
+   * the key and the bracket. Such a chunk marks an object or array even when it is
+   * empty. A primitive value never begins with a bracket. A run of small members that
+   * the splitter merged carries the path of the object or array that holds them, after
+   * that scope's opening chunk, so the run is a match inside that scope: `selectSubtree`
+   * returns it inside the scope's key, brackets and closing chunk instead of promoting
+   * the match to the scope's parent.
    *
    * @param pageChunks All chunks of one page, in document order.
    * @param matchIndex Position of the match.
@@ -301,10 +360,12 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
   private findJsonContainer(pageChunks: DbPageChunk[], matchIndex: number): number {
     const path = pathOf(pageChunks[matchIndex]);
     const own = this.containerRange(pageChunks, matchIndex);
+    const scopeStart = this.findScopeStart(pageChunks, own.start, path);
     const opensContainer = pageChunks
-      .slice(own.start, own.end)
+      .slice(scopeStart ?? own.start, own.end)
       .some(
-        (chunk) => isSamePath(pathOf(chunk), path) && /^[[{]/.test(chunk.content.trim()),
+        (chunk) =>
+          isSamePath(pathOf(chunk), path) && JSON_CONTAINER_START.test(chunk.content),
       );
     if (opensContainer || path.length <= 1) {
       return matchIndex;
@@ -321,11 +382,13 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
    *
    * @param pageChunks All chunks of one page, in document order.
    * @param containerStart Position of the container's first chunk.
+   * @param isJson Whether the page is JSON.
    * @returns The scopes' opening and closing chunks.
    */
   private findEnclosingScopeBoundaries(
     pageChunks: DbPageChunk[],
     containerStart: number,
+    isJson: boolean,
   ): DbPageChunk[] {
     const path = pathOf(pageChunks[containerStart]);
     const { maxParentChainDepth } = this.config.assembly;
@@ -340,7 +403,11 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
       if (start === undefined) continue;
       index = start;
       boundaries.push(
-        ...this.scopeBoundaries(pageChunks, this.containerRange(pageChunks, start)),
+        ...this.scopeBoundaries(
+          pageChunks,
+          this.containerRange(pageChunks, start),
+          isJson,
+        ),
       );
     }
     return boundaries;
@@ -375,8 +442,16 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
    *
    * @param pageChunks All chunks of one page, in document order.
    * @param scope Range of the scope, as found by `containerRange`.
+   * @param isJson Whether the page is JSON, where members can share the scope's path.
    */
-  private scopeBoundaries(pageChunks: DbPageChunk[], scope: ChunkRange): DbPageChunk[] {
+  private scopeBoundaries(
+    pageChunks: DbPageChunk[],
+    scope: ChunkRange,
+    isJson: boolean,
+  ): DbPageChunk[] {
+    if (isJson) {
+      return this.jsonScopeBoundaries(pageChunks, scope);
+    }
     // Every chunk in the range starts with the scope's path, so a longer path is nested
     const depth = pathOf(pageChunks[scope.start]).length;
     const isOwn = (index: number) => pathOf(pageChunks[index]).length === depth;
@@ -395,6 +470,44 @@ export class HierarchicalAssemblyStrategy implements ContentAssemblyStrategy {
       ...pageChunks.slice(scope.start, firstNested),
       ...pageChunks.slice(lastNested + 1, scope.end),
     ];
+  }
+
+  /**
+   * Returns the chunks that open and close a JSON scope: its key, its opening bracket
+   * and its closing chunk, found by their content. Merged runs of members carry the
+   * scope's own path, so they are left out even when no nested member separates them
+   * from the brackets. A scope without an opening bracket chunk has none.
+   *
+   * @param pageChunks All chunks of one page, in document order.
+   * @param scope Range of the scope, as found by `containerRange`.
+   */
+  private jsonScopeBoundaries(
+    pageChunks: DbPageChunk[],
+    scope: ChunkRange,
+  ): DbPageChunk[] {
+    const depth = pathOf(pageChunks[scope.start]).length;
+    const isOwn = (index: number) => pathOf(pageChunks[index]).length === depth;
+    let next = scope.start;
+    while (
+      next < scope.end &&
+      isOwn(next) &&
+      JSON_KEY_ONLY.test(pageChunks[next].content)
+    ) {
+      next++;
+    }
+    if (
+      next >= scope.end ||
+      !isOwn(next) ||
+      !JSON_OPEN_ONLY.test(pageChunks[next].content)
+    ) {
+      return [];
+    }
+    const boundaries = pageChunks.slice(scope.start, next + 1);
+    const last = scope.end - 1;
+    if (last > next && isOwn(last) && JSON_CLOSE_ONLY.test(pageChunks[last].content)) {
+      boundaries.push(pageChunks[last]);
+    }
+    return boundaries;
   }
 
   /**
