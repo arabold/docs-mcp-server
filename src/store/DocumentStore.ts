@@ -757,17 +757,22 @@ export class DocumentStore {
    * Puts a version's status back, but only while it is still `queued`.
    * Used to undo the reservation a claim made when the enqueue fails before a
    * job is registered, without overwriting a status a job wrote in the meantime.
+   *
+   * @param versionId The version ID to restore
+   * @param status The status the version had before the claim reserved it
+   * @returns Whether the restore changed the version's row
    */
   async restoreVersionStatusIfQueued(
     versionId: number,
     status: VersionStatus,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
-      this.db
+      const result = this.db
         .prepare(
           "UPDATE versions SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?",
         )
         .run(status, versionId, VersionStatus.QUEUED);
+      return result.changes > 0;
     } catch (error) {
       throw new StoreError(`Failed to restore version status: ${error}`);
     }
