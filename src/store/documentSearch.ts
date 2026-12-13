@@ -90,7 +90,7 @@ export interface SearchVersionParams {
   query: string;
   limit: number;
   searchConfig: SearchConfig;
-  /** When provided, runs hybrid vector + FTS search; otherwise FTS-only. */
+  /** When provided, runs hybrid vector + FTS search, falling back to FTS-only if embedding fails. */
   embedQuery?: (query: string) => Promise<number[]>;
 }
 
@@ -273,7 +273,8 @@ function assignRanks(
 
 /**
  * Searches one resolved library version using hybrid vector + FTS5 Reciprocal
- * Rank Fusion when `embedQuery` is supplied, or FTS5-only ranking otherwise.
+ * Rank Fusion when `embedQuery` is supplied, falling back to FTS5-only ranking
+ * when `embedQuery` is omitted or fails.
  *
  * @param db - Open better-sqlite3 database handle.
  * @param params - Version identifiers, query text, limit, search weights, and optional embedder.
@@ -286,8 +287,18 @@ export async function searchVersionContent(
   const { libraryId, versionId, query, limit, searchConfig, embedQuery } = params;
   const ftsQuery = escapeFtsQuery(query);
 
+  let embedding: number[] | null = null;
   if (embedQuery) {
-    const embedding = await embedQuery(query);
+    try {
+      embedding = await embedQuery(query);
+    } catch (error) {
+      logger.warn(
+        `Query embedding failed; falling back to full-text search: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  if (embedding !== null) {
     const overfetchLimit = Math.max(1, limit * searchConfig.overfetchFactor);
     const vectorSearchK = overfetchLimit * searchConfig.vectorMultiplier;
 
