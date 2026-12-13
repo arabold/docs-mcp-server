@@ -18,6 +18,19 @@ describe("formatBytes", () => {
       expect.soft(formatBytes(bytes), String(bytes)).toBe(expected);
     }
   });
+
+  it("moves to the next unit when the value rounds up to 1024", () => {
+    const cases: Array<[bytes: number, expected: string]> = [
+      [1023.6, "1.0 KB"],
+      [1024 * 1024 - 1, "1.0 MB"],
+      [1024 * 1024 * 1024 - 1, "1.0 GB"],
+      [1024 * 1023.9, "1023.9 KB"],
+    ];
+
+    for (const [bytes, expected] of cases) {
+      expect.soft(formatBytes(bytes), String(bytes)).toBe(expected);
+    }
+  });
 });
 
 describe("escapeHtml", () => {
