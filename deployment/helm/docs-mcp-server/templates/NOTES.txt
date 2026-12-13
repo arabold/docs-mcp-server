@@ -1,0 +1,19 @@
+Docs MCP Server is available inside the cluster at:
+  http://{{ include "docs-mcp-server.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+{{- $route := .Values.route | default dict }}
+{{- if and (dig "enabled" false $route) (get $route "host") }}
+
+The OpenShift Route serves it at:
+  {{ if dig "tls" "enabled" false $route }}https{{ else }}http{{ end }}://{{ get $route "host" }}
+{{- end }}
+{{- $ingress := .Values.ingress | default dict }}
+{{- if dig "enabled" false $ingress }}
+
+The Ingress serves it at:
+{{- range (get $ingress "hosts" | default list) }}
+  {{ if (get $ingress "tls") }}https{{ else }}http{{ end }}://{{ .host }}
+{{- end }}
+{{- end }}
+
+Run the chart smoke test with:
+  helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

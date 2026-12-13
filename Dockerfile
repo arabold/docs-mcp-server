@@ -79,10 +79,13 @@ ENV SQLITE_TMPDIR=/data
 
 # Create the writable runtime directories and hand ownership to the
 # unprivileged `node` user that ships with the base image (uid 1000).
+# Group 0 gets the owner's permissions so that OpenShift, which runs the
+# image with a random uid but always with group 0, can write them too.
 # `/app` is intentionally left root-owned so the runtime user cannot
 # tamper with code or `node_modules` if it is ever compromised.
 RUN mkdir -p /data /config \
-  && chown node:node /data /config
+  && chown node:0 /data /config \
+  && chmod g=u /data /config
 
 # Define volumes
 VOLUME /data

@@ -192,6 +192,23 @@ describe.skipIf(!DOCKER_AVAILABLE)("Docker image", () => {
     expect(uid).toBe("1000"); // the `node` user shipped by the base image
   });
 
+  it("lets a random uid in group 0 write the data and config folders", async () => {
+    // OpenShift runs the image with a random uid, but always with group 0.
+    const r = await docker([
+      "run",
+      "--rm",
+      "--user",
+      "1000710000:0",
+      "--entrypoint",
+      "sh",
+      IMAGE_TAG,
+      "-c",
+      "touch /data/check /config/check && test ! -w /app/dist && echo OK",
+    ]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("OK");
+  });
+
   it("ships Chromium where the Playwright runtime expects it", async () => {
     const r = await docker([
       "run",
