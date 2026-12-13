@@ -125,6 +125,41 @@ function createScrapeResult(
 }
 
 /**
+ * A source code page whose chunks include an anchor: the empty structural chunk the code
+ * splitter opens a nested declaration with.
+ */
+function createAnchoredPage(url: string): ScrapeResult {
+  const chunks: Chunk[] = [
+    {
+      types: ["code"],
+      content: "class Outer {\n",
+      section: { level: 1, path: ["Outer"] },
+    },
+    {
+      types: ["code", "structural"],
+      content: "",
+      section: { level: 2, path: ["Outer", "Inner"] },
+    },
+    {
+      types: ["code"],
+      content: "  /** Handles zebra crossings. */\n  class Inner {\n",
+      section: { level: 2, path: ["Outer", "Inner"] },
+    },
+    { types: ["code"], content: "  }\n}\n", section: { level: 1, path: ["Outer"] } },
+  ];
+  return {
+    url,
+    title: "Outer.java",
+    sourceContentType: "text/x-java-source",
+    contentType: "text/x-java-source",
+    textContent: chunks.map((chunk) => chunk.content).join(""),
+    links: [],
+    errors: [],
+    chunks,
+  } satisfies ScrapeResult;
+}
+
+/**
  * Returns the store's embedding model, and fails the test when embeddings are
  * disabled so that an embedding test cannot pass without exercising them.
  */
@@ -191,6 +226,49 @@ describe("DocumentStore - With Embeddings", () => {
       for (const row of rows) {
         expect(row).toEqual({ type: "blob", bytes: 1536 * 4, matchesIndex: 1 });
       }
+    });
+
+    it("embeds only the chunks that have text and keeps the empty ones out of the vector index", async () => {
+      await store.addDocuments(
+        "anchorlib",
+        "1.0.0",
+        1,
+        createAnchoredPage("https://example.com/Outer.java"),
+      );
+
+      expect(vi.mocked(embeddingsOf(store).embedDocuments).mock.calls[0][0]).toHaveLength(
+        3,
+      );
+      // @ts-expect-error Accessing private property for testing
+      const db: DatabaseType = store.db;
+      const rows = db
+        .prepare(
+          `SELECT d.content = '' AS empty, EXISTS(SELECT 1 FROM documents_vec dv WHERE dv.rowid = d.id) AS indexed
+           FROM documents d ORDER BY d.sort_order`,
+        )
+        .all() as Array<{ empty: number; indexed: number }>;
+      expect(rows.map((row) => [row.empty, row.indexed])).toEqual([
+        [0, 1],
+        [1, 0],
+        [0, 1],
+        [0, 1],
+      ]);
+    });
+
+    it("ranks a chunk next to an empty one first in hybrid search and never returns the empty one", async () => {
+      await store.addDocuments(
+        "anchorlib",
+        "1.0.0",
+        1,
+        createAnchoredPage("https://example.com/Outer.java"),
+      );
+
+      const found = await store.findByContent("anchorlib", "1.0.0", "zebra crossings", 5);
+
+      expect(found[0].content).toBe(
+        "  /** Handles zebra crossings. */\n  class Inner {\n",
+      );
+      expect(found.some((chunk) => chunk.content === "")).toBe(false);
     });
 
     it("removes a version with its pages, and the library with its last version", async () => {
@@ -787,6 +865,29 @@ describe("DocumentStore - Common Functionality", () => {
   });
 
   describe("Document Management", () => {
+    it("stores a chunk without text and finds the chunks around it by full-text search", async () => {
+      await store.addDocuments(
+        "anchorlib",
+        "1.0.0",
+        1,
+        createAnchoredPage("https://example.com/Outer.java"),
+      );
+
+      const stored = await store.findChunksByUrl(
+        "anchorlib",
+        "1.0.0",
+        "https://example.com/Outer.java",
+      );
+      expect(stored.map((chunk) => chunk.content)).toEqual([
+        "class Outer {\n",
+        "",
+        "  /** Handles zebra crossings. */\n  class Inner {\n",
+        "  }\n}\n",
+      ]);
+      const found = await store.findByContent("anchorlib", "1.0.0", "zebra", 5);
+      expect(found.map((chunk) => chunk.metadata.path)).toEqual([["Outer", "Inner"]]);
+    });
+
     it("should delete both documents and pages when removing all documents", async () => {
       const library = "delete-test";
       const version = "1.0.0";

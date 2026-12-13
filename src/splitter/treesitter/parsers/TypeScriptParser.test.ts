@@ -24,6 +24,34 @@ import { TypeScriptParser } from "./TypeScriptParser";
 const parser = new TypeScriptParser(30000);
 
 /**
+ * Run `fn` while every read of `SyntaxNode.children` hands out new wrapper objects for the
+ * same nodes. node-tree-sitter does that whenever its wrapper cache has dropped a node, so
+ * code that compares nodes by identity works in one run and not in the next.
+ */
+function withFreshWrappers<T>(tree: { rootNode: object }, fn: () => T): T {
+  let proto: object | null = tree.rootNode;
+  while (proto && !Object.hasOwn(proto, "children")) proto = Object.getPrototypeOf(proto);
+  if (!proto) throw new Error("SyntaxNode.children not found");
+  const original = Object.getOwnPropertyDescriptor(proto, "children");
+  if (!original?.get) throw new Error("SyntaxNode.children is not a getter");
+  const read = original.get;
+  Object.defineProperty(proto, "children", {
+    configurable: true,
+    get(this: object) {
+      const nodes = read.call(this) as object[];
+      return nodes.map((node) =>
+        Object.assign(Object.create(Object.getPrototypeOf(node)), node),
+      );
+    },
+  });
+  try {
+    return fn();
+  } finally {
+    Object.defineProperty(proto, "children", original);
+  }
+}
+
+/**
  * Helper: extract boundaries and map by name for easier assertions.
  */
 function boundaryMap(source: string) {
@@ -155,6 +183,40 @@ function top() {}
       expect.soft(b?.startLine, `${name}: start`).toBe(lineOf(startsAt));
       expect.soft((b?.endLine ?? 0) >= (b?.startLine ?? 1), `${name}: end`).toBe(true);
     }
+  });
+
+  it("finds the same documentation blocks in isolation, after other files and with fresh node wrappers", () => {
+    const code = `/** Doc of Retries. */
+@Injectable()
+export class Retries {
+  /** Doc of next. */
+  next(): number {
+    return 1;
+  }
+}
+
+// Doc of lookup.
+export function lookup(key: string): string {
+  return key;
+}
+`;
+    const other = "/** Doc of other. */\nfunction other(): void {}\n";
+    const firstLines = (boundaries: ReturnType<typeof parser.extractBoundaries>) =>
+      boundaries.map((b) => [b.name, code.slice(b.startByte).split("\n")[0]]);
+
+    const alone = parser.extractBoundaries(parser.parse(code).tree, code);
+    parser.extractBoundaries(parser.parse(other).tree, other);
+    const afterOther = parser.extractBoundaries(parser.parse(code).tree, code);
+    const tree = parser.parse(code).tree;
+    const fresh = withFreshWrappers(tree, () => parser.extractBoundaries(tree, code));
+
+    expect(firstLines(alone)).toEqual([
+      ["Retries", "/** Doc of Retries. */"],
+      ["next", "/** Doc of next. */"],
+      ["lookup", "// Doc of lookup."],
+    ]);
+    expect(afterOther).toEqual(alone);
+    expect(fresh).toEqual(alone);
   });
 
   it("suppresses nested local helper functions (not top-level boundaries)", () => {

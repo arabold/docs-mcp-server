@@ -6,6 +6,34 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { PythonParser } from "./PythonParser";
 import type { CodeBoundary } from "./types";
 
+/**
+ * Run `fn` while every read of `SyntaxNode.children` hands out new wrapper objects for the
+ * same nodes. node-tree-sitter does that whenever its wrapper cache has dropped a node, so
+ * code that compares nodes by identity works in one run and not in the next.
+ */
+function withFreshWrappers<T>(tree: { rootNode: object }, fn: () => T): T {
+  let proto: object | null = tree.rootNode;
+  while (proto && !Object.hasOwn(proto, "children")) proto = Object.getPrototypeOf(proto);
+  if (!proto) throw new Error("SyntaxNode.children not found");
+  const original = Object.getOwnPropertyDescriptor(proto, "children");
+  if (!original?.get) throw new Error("SyntaxNode.children is not a getter");
+  const read = original.get;
+  Object.defineProperty(proto, "children", {
+    configurable: true,
+    get(this: object) {
+      const nodes = read.call(this) as object[];
+      return nodes.map((node) =>
+        Object.assign(Object.create(Object.getPrototypeOf(node)), node),
+      );
+    },
+  });
+  try {
+    return fn();
+  } finally {
+    Object.defineProperty(proto, "children", original);
+  }
+}
+
 describe("PythonParser", () => {
   let parser: PythonParser;
 
@@ -274,6 +302,149 @@ class DataProcessor:
         expect.soft(text, name).toContain(fragment);
       }
     }
+  });
+
+  it("starts a declaration at its decorators and at the comment above them", () => {
+    const cases: Array<
+      [label: string, code: string, name: string, type: string, firstLine: string]
+    > = [
+      [
+        "decorated function",
+        "import os\n\n@cache\ndef lookup(key):\n    return key\n",
+        "lookup",
+        "function",
+        "@cache",
+      ],
+      [
+        "decorated class",
+        "import os\n\n@dataclass\nclass Point:\n    x: int\n",
+        "Point",
+        "class",
+        "@dataclass",
+      ],
+      [
+        "stacked decorators, one with arguments",
+        '@app.route("/items", methods=["GET"])\n@login_required\nasync def items():\n    return []\n',
+        "items",
+        "function",
+        '@app.route("/items", methods=["GET"])',
+      ],
+      [
+        "comment above the decorators",
+        "x = 1\n\n# Handler for items.\n@login_required\ndef items():\n    return []\n",
+        "items",
+        "function",
+        "# Handler for items.",
+      ],
+      [
+        "comment between decorator and definition",
+        "@login_required\n# Handler for items.\ndef items():\n    return []\n",
+        "items",
+        "function",
+        "@login_required",
+      ],
+      [
+        "comment above a plain function",
+        "x = 1\n\n# Handler for items.\ndef items():\n    return []\n",
+        "items",
+        "function",
+        "# Handler for items.",
+      ],
+    ];
+
+    for (const [label, code, name, type, firstLine] of cases) {
+      const boundary = boundariesOf(code).find((b) => b.name === name);
+      expect.soft(boundary, `${label}: boundary`).toBeDefined();
+      if (!boundary) continue;
+      expect.soft(boundary.type, `${label}: type`).toBe(type);
+      expect
+        .soft(textOf(code, boundary).split("\n")[0], `${label}: first line`)
+        .toBe(firstLine);
+      expect.soft(code.slice(boundary.startByte).startsWith(firstLine), label).toBe(true);
+      expect.soft(boundary.endByte, `${label}: end`).toBe(code.trimEnd().length);
+    }
+  });
+
+  it("keeps the boundary kinds of decorated declarations", () => {
+    const code = `
+@dataclass
+class Point:
+    x: int
+
+    @property
+    def norm(self):
+        return self.x
+
+    @dataclass
+    class Inner:
+        y: int
+
+@cache
+def lookup(key):
+    @wraps(key)
+    def helper():
+        return key
+    return helper
+`;
+
+    expect(
+      boundariesOf(code).map(({ name, type, boundaryType }) => ({
+        name,
+        type,
+        boundaryType,
+      })),
+    ).toEqual([
+      { name: "Point", type: "class", boundaryType: "structural" },
+      { name: "norm", type: "function", boundaryType: "content" },
+      { name: "Inner", type: "class", boundaryType: "structural" },
+      { name: "lookup", type: "function", boundaryType: "content" },
+    ]);
+  });
+
+  it("detaches a comment that a blank line separates or that trails other code", () => {
+    const code =
+      "# File header.\n\nx = 1  # trailing\ndef f():\n    pass\n\n# Doc of g.\n@dec\ndef g():\n    pass\n";
+
+    const [f, g] = boundariesOf(code);
+
+    expect(textOf(code, f).split("\n")[0]).toBe("def f():");
+    expect(textOf(code, g).split("\n")[0]).toBe("# Doc of g.");
+  });
+
+  it("finds the same boundaries in isolation, after other files and with fresh node wrappers", () => {
+    const code = `# Check the version.
+import os
+
+# Doc of Point.
+@dataclass
+class Point:
+    x = 1
+
+    # Doc of norm.
+    @property
+    def norm(self):
+        return 1
+
+# Doc of lookup.
+def lookup(key):
+    return key
+`;
+    const other = "# Doc of other.\ndef other():\n    pass\n";
+
+    const alone = boundariesOf(code);
+    boundariesOf(other);
+    const afterOther = boundariesOf(code);
+    const tree = parser.parse(code).tree;
+    const fresh = withFreshWrappers(tree, () => parser.extractBoundaries(tree, code));
+
+    expect(alone.map((b) => [b.name, textOf(code, b).split("\n")[0]])).toEqual([
+      ["import os", "# Check the version."],
+      ["Point", "# Doc of Point."],
+      ["norm", "    # Doc of norm."],
+      ["lookup", "# Doc of lookup."],
+    ]);
+    expect(afterOther).toEqual(alone);
+    expect(fresh).toEqual(alone);
   });
 
   it("extracts valid boundaries from the parsed part of a file larger than 32KB", () => {
