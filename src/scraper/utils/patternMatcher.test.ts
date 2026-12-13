@@ -489,4 +489,22 @@ describe("compiled pattern caching", () => {
     expect(matchesAnyHostPattern("EXAMPLE.com", ["example.com"])).toBe(true);
     expect(matchesAnyPattern("/example.com", ["example.com"])).toBe(true);
   });
+
+  it("matches a regex host pattern case-insensitively, like a glob one", () => {
+    expect(matchesAnyHostPattern("EXAMPLE.com", ["example.com"])).toBe(true);
+    expect(matchesAnyHostPattern("EXAMPLE.com", ["/^example\\.com$/"])).toBe(true);
+    expect(matchesAnyHostPattern("docs.example.com", ["/^Docs\\.Example\\.com$/"])).toBe(
+      true,
+    );
+    expect(matchesAnyHostPattern("docs.example.org", ["/^docs\\.example\\.com$/"])).toBe(
+      false,
+    );
+  });
+
+  it("keeps the same regex case-sensitive when it is a URL pattern", () => {
+    expect(matchesAnyHostPattern("GUIDE.html", ["/guide\\.html$/"])).toBe(true);
+    expect(matchesAnyPattern("https://example.com/Guide.html", ["/guide\\.html$/"])).toBe(
+      false,
+    );
+  });
 });
