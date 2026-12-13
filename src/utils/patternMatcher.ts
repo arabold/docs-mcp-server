@@ -11,6 +11,8 @@ import { Minimatch } from "minimatch";
 
 const regExpCache = new Map<string, RegExp>();
 const globCache = new Map<string, Minimatch>();
+/** Host regexes compile case-insensitively, so they need a cache of their own. */
+const hostRegExpCache = new Map<string, RegExp>();
 
 /**
  * Returns a compiled matcher for a glob pattern, reusing a previous one when the
@@ -65,6 +67,21 @@ export function patternToRegExp(pattern: string): RegExp {
 }
 
 /**
+ * Compiles a `/.../` host pattern case-insensitively, as hostnames compare.
+ *
+ * @param pattern The regex pattern, wrapped in `/.../`.
+ * @returns A case-insensitive RegExp for the pattern.
+ */
+function hostPatternToRegExp(pattern: string): RegExp {
+  let re = hostRegExpCache.get(pattern);
+  if (!re) {
+    re = new RegExp(patternToRegExp(pattern).source, "i");
+    hostRegExpCache.set(pattern, re);
+  }
+  return re;
+}
+
+/**
  * Matches a flat string (hostname, label, etc.) against patterns without any
  * path normalization. Patterns use the same syntax as URL patterns: a glob
  * processed by minimatch, or a regex wrapped in `/.../`. Matching is
@@ -79,7 +96,7 @@ export function matchesAnyHostPattern(value: string, patterns?: string[]): boole
   const normalized = value.toLowerCase();
   return patterns.some((pattern) => {
     if (isRegexPattern(pattern)) {
-      return patternToRegExp(pattern).test(value);
+      return hostPatternToRegExp(pattern).test(normalized);
     }
     return getGlobMatcher(pattern.toLowerCase()).match(normalized);
   });
