@@ -8,7 +8,7 @@ TypeScript, JavaScript and Python files are already split at declaration boundar
 
 - Java source files (`.java`) are processed as source code, so they are split at the boundaries of types, methods and constructors. Each chunk carries the names of the enclosing types and the method as its path.
 - A Javadoc or comment block directly above a declaration stays with it. Package and import declarations, fields and initializer blocks belong to the declaration around them.
-- The Javadoc, annotations, signature, fields and constants of a type stay searchable. Search excludes structural chunks, so Java types are not marked structural. A type nested in another type gets a structural chunk of its first line only, so that a match inside it still returns the nested type inside its outer types rather than the whole outermost type. A nested type on one line, or one whose first line holds comment text, a member, a field or a constant, gets no such chunk and stays fully searchable.
+- The Javadoc, annotations, signature, fields and constants of a type stay searchable. Types are structural boundaries like classes in the other languages; the splitter keeps their text in content chunks and opens a nested type with an empty structural chunk (see `searchable-structural-headers`), so that a match inside it returns the nested type inside its outer types rather than the whole outermost type.
 - The language identifier for `text/x-java-source` and `text/x-java` is `java`.
 - The statement that structural chunks are "class declarations" no longer holds for every language and is reworded.
 
@@ -32,4 +32,4 @@ TypeScript, JavaScript and Python files are already split at declaration boundar
 - Adds the `tree-sitter-java` dependency, pinned to an exact version.
 - No database schema changes and no new configuration.
 - Libraries indexed before the upgrade keep their text chunks, whose path is empty. The content type now selects the hierarchical assembly strategy for them, which returns a match at the page root alone instead of with its neighbors, so their results get smaller. Scraping the library again produces the new chunks.
-- TypeScript and Python keep marking class declarations structural, so their class Javadoc and fields stay out of search. This change does not touch them.
+- This change does not touch TypeScript and Python. Their class doc comments and fields are made searchable by `searchable-structural-headers`.

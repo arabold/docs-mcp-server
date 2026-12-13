@@ -1391,9 +1391,12 @@ export class DocumentStore {
       return;
     }
 
-    // Generate embeddings in batch only if vector search is enabled
+    // Generate embeddings in batch only if vector search is enabled. A chunk without text,
+    // such as the anchor the code splitter opens a nested declaration with, has nothing to
+    // embed and gets no vector.
+    const embeddable = chunks.filter((chunk) => chunk.content.length > 0);
     const paddedEmbeddings = this.vectorIndex.isEnabled
-      ? await this.vectorIndex.embedPageChunks(url, title, chunks)
+      ? await this.vectorIndex.embedPageChunks(url, title, embeddable)
       : [];
 
     // Insert documents in a transaction
@@ -1468,7 +1471,7 @@ export class DocumentStore {
       const pageId = insertedPage.id;
 
       // Then insert document chunks linked to their pages
-      let docIndex = 0;
+      let embeddingIndex = 0;
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
 
@@ -1486,14 +1489,16 @@ export class DocumentStore {
         const rowId = result.lastInsertRowid;
 
         // Insert into vector table only if vector search is enabled
-        if (this.vectorIndex.isEnabled && paddedEmbeddings.length > 0) {
+        if (
+          this.vectorIndex.isEnabled &&
+          paddedEmbeddings.length > 0 &&
+          chunk.content.length > 0
+        ) {
           this.statements.insertEmbedding.run(
-            Buffer.from(new Float32Array(paddedEmbeddings[docIndex]).buffer),
+            Buffer.from(new Float32Array(paddedEmbeddings[embeddingIndex++]).buffer),
             BigInt(rowId),
           );
         }
-
-        docIndex++;
       }
       return true;
     });

@@ -283,7 +283,7 @@ type Till struct {
     });
   });
 
-  describe("Java nested type without an anchor", () => {
+  describe("Java nested type behind a one-line Javadoc", () => {
     const source = `public class Outer {
   void first() {}
 
@@ -298,7 +298,7 @@ type Till struct {
 }
 `;
 
-    it("rebuilds the whole top-level class around a match inside the nested type", async () => {
+    it("rebuilds the nested type inside the opening and closing of its outer class", async () => {
       const splitter = new TreesitterSourceCodeSplitter(config.splitter);
       const chunks = await storePage(
         "Outer.java",
@@ -306,7 +306,192 @@ type Till struct {
         await splitter.splitText(source, "text/x-java-source"),
       );
 
-      expect(await assemble(chunks, ["Builder retries"])).toBe(squash(source));
+      expect(await assemble(chunks, ["Builder retries"])).toBe(
+        squash(`public class Outer {
+  /** Builder for Outer instances. */
+  static final class Builder {
+    int retries = 3;
+
+    Builder retries(int r) { return this; }
+  }
+}`),
+      );
+    });
+  });
+
+  describe("TypeScript", () => {
+    const source = `export namespace Shop {
+  /** Number of shops. */
+  export const count = 1;
+
+  export function open() {}
+
+  /** A cash register. */
+  export class Till {
+    /** Cash in cents. */
+    cash = 0;
+
+    add(cents: number) {}
+
+    clear() {}
+  }
+
+  export function close() {}
+}
+`;
+    let chunks: DbPageChunk[];
+
+    beforeEach(async () => {
+      const splitter = new TreesitterSourceCodeSplitter(config.splitter);
+      chunks = await storePage(
+        "shop.ts",
+        "text/typescript",
+        await splitter.splitText(source, "text/typescript"),
+      );
+    });
+
+    it("rebuilds the whole namespace around a match in a top-level namespace", async () => {
+      expect(await assemble(chunks, ["export function close"])).toBe(squash(source));
+    });
+
+    it("rebuilds a nested class inside the opening and closing of its namespace", async () => {
+      expect(await assemble(chunks, ["clear()"])).toBe(
+        squash(`export namespace Shop {
+  /** Number of shops. */
+
+  /** A cash register. */
+  export class Till {
+    /** Cash in cents. */
+    cash = 0;
+
+    add(cents: number) {}
+
+    clear() {}
+  }
+}`),
+      );
+    });
+
+    it("rebuilds the same classes around a match in a class doc comment or field", async () => {
+      const shop = squash(source);
+      const till = await assemble(chunks, ["clear()"]);
+
+      const cases: [match: string, expected: string][] = [
+        ["Number of shops", shop],
+        ["A cash register", till],
+        ["Cash in cents", till],
+        ["cash = 0", till],
+      ];
+      for (const [match, expected] of cases) {
+        expect.soft(await assemble(chunks, [match]), match).toBe(expected);
+      }
+    });
+
+    it("finds the doc comments and fields of classes by search", async () => {
+      for (const [query, text] of [
+        ["shops", "Number of shops."],
+        ["register", "A cash register."],
+        ["cents", "Cash in cents."],
+      ]) {
+        const found = await store.findByContent(LIBRARY, VERSION, query, 10);
+        expect
+          .soft(
+            found.some((chunk) => chunk.content.includes(text)),
+            query,
+          )
+          .toBe(true);
+      }
+    });
+  });
+
+  describe("Python", () => {
+    const source = `class Shop:
+    """Number of shops."""
+
+    count = 1
+
+    def open(self):
+        pass
+
+    class Till:
+        """A cash register."""
+
+        cash = 0
+
+        def add(self, cents):
+            pass
+
+        def clear(self):
+            pass
+
+    def close(self):
+        pass
+`;
+    let chunks: DbPageChunk[];
+
+    beforeEach(async () => {
+      const splitter = new TreesitterSourceCodeSplitter(config.splitter);
+      chunks = await storePage(
+        "shop.py",
+        "text/x-python",
+        await splitter.splitText(source, "text/x-python"),
+      );
+    });
+
+    it("rebuilds the whole class around a match in a top-level class", async () => {
+      expect(await assemble(chunks, ["def close"])).toBe(squash(source));
+    });
+
+    it("rebuilds a nested class inside the opening and closing of its outer class", async () => {
+      expect(await assemble(chunks, ["def clear"])).toBe(
+        squash(`class Shop:
+    """Number of shops."""
+
+    count = 1
+
+    class Till:
+        """A cash register."""
+
+        cash = 0
+
+        def add(self, cents):
+            pass
+
+        def clear(self):
+            pass
+`),
+      );
+    });
+
+    it("rebuilds the same classes around a match in a class docstring or field", async () => {
+      const shop = squash(source);
+      const till = await assemble(chunks, ["def clear"]);
+
+      const cases: [match: string, expected: string][] = [
+        ["Number of shops", shop],
+        ["count = 1", shop],
+        ["A cash register", till],
+        ["cash = 0", till],
+      ];
+      for (const [match, expected] of cases) {
+        expect.soft(await assemble(chunks, [match]), match).toBe(expected);
+      }
+    });
+
+    it("finds the docstrings and fields of classes by search", async () => {
+      for (const [query, text] of [
+        ["shops", "Number of shops."],
+        ["register", "A cash register."],
+        ["cash", "cash = 0"],
+      ]) {
+        const found = await store.findByContent(LIBRARY, VERSION, query, 10);
+        expect
+          .soft(
+            found.some((chunk) => chunk.content.includes(text)),
+            query,
+          )
+          .toBe(true);
+      }
     });
   });
 

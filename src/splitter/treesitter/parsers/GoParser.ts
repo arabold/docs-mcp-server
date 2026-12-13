@@ -146,10 +146,9 @@ function extractName(node: SyntaxNode): string {
 /**
  * Boundary classification mapping for Go.
  *
- * Every Go boundary is content. A structural chunk anchors hierarchical assembly around
- * the declarations nested in it and is never returned as a search match. A Go type holds
- * no declarations (its methods are declared outside it), so marking it structural would
- * anchor nothing and would hide the type and its doc comment from search.
+ * Every Go boundary is content. A structural boundary anchors hierarchical assembly around
+ * the declarations nested in it. A Go type holds no declarations (its methods are declared
+ * outside it), so marking it structural would anchor nothing.
  */
 function classifyBoundaryKind(node: SyntaxNode): {
   boundaryType: "structural" | "content";
@@ -183,8 +182,8 @@ function classifyBoundaryKind(node: SyntaxNode): {
  *
  * Yields one boundary per function, method, type declaration and const or var declaration,
  * where a grouped `type ( ... )`, `const ( ... )` or `var ( ... )` block is one declaration.
- * Every boundary is content, because a Go type holds no declarations of its own and search
- * skips structural chunks. A method is declared outside its type, so it is a top-level
+ * Every boundary is content, because a Go type holds no declarations of its own that an
+ * anchor could open. A method is declared outside its type, so it is a top-level
  * boundary named `Type.Method` after its receiver.
  */
 export class GoParser implements LanguageParser {

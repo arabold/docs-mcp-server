@@ -3,7 +3,7 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
-import type { SplitterConfig } from "../types";
+import type { Chunk, SplitterConfig } from "../types";
 import { TreesitterSourceCodeSplitter } from "./TreesitterSourceCodeSplitter";
 
 const mockConfig: SplitterConfig = {
@@ -653,7 +653,7 @@ processor = DataProcessor(CONFIG_FILE)`;
       const mainClassChunk = classChunks.find((c) => c.section.path.length === 1);
       expect(mainClassChunk).toBeDefined();
       expect(mainClassChunk!.section.level).toBe(1);
-      expect(mainClassChunk!.types).toContain("structural");
+      expect(mainClassChunk!.types).not.toContain("structural");
 
       // Check method boundaries
       const methodChunks = chunks.filter(
@@ -688,11 +688,177 @@ processor = DataProcessor(CONFIG_FILE)`;
       );
       expect(globalChunks.length).toBeGreaterThan(0);
 
-      // Verify we have both structural and content boundaries
-      const structuralChunks = chunks.filter((c) => c.types.includes("structural"));
-      const codeChunks = chunks.filter((c) => c.types.includes("code"));
-      expect(structuralChunks.length).toBeGreaterThan(0); // imports + class
-      expect(codeChunks.length).toBeGreaterThan(0); // functions + methods
+      // Top-level imports and the class declaration are searchable, so no chunk is structural
+      const importChunk = chunks.find((c) => c.content.includes("import os"));
+      expect(importChunk?.types).toEqual(["code"]);
+      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
+    });
+  });
+
+  describe("structural declarations", () => {
+    const typeScriptSource = `/** Retries failed requests with exponential backoff. */
+@Injectable()
+export class RetryPolicy {
+  /** Default number of attempts. */
+  static readonly DEFAULT_ATTEMPTS = 3;
+  private baseDelayMs = 200;
+
+  next(attempt: number): number {
+    return this.baseDelayMs * 2 ** attempt;
+  }
+}
+
+export namespace Retries {
+  /** Policy for idempotent calls. */
+  export class Idempotent {
+    private readonly attempts = 5;
+
+    run(): void {}
+  }
+
+  export function none(): void {}
+}
+`;
+
+    const pythonSource = `import os
+from typing import Dict
+
+
+@dataclass
+class RetryPolicy:
+    """Retries failed requests with exponential backoff."""
+
+    MAX_ATTEMPTS = 3
+    base_delay_ms = 200
+
+    class Backoff:
+        """Delay curve between attempts."""
+
+        factor = 2
+
+        def delay(self, attempt):
+            return self.factor ** attempt
+
+    def next(self, attempt):
+        return self.base_delay_ms * 2 ** attempt
+`;
+
+    /** The chunk that holds `text`; fails the test when none does. */
+    const chunkWith = (chunks: Chunk[], text: string): Chunk => {
+      const found = chunks.find((c) => c.content.includes(text));
+      expect(found, `chunk with ${text}`).toBeDefined();
+      return found as Chunk;
+    };
+
+    it("keeps the doc comment, decorator, signature, constant and field of a TypeScript class in one chunk that search can find", async () => {
+      const chunks = await splitter.splitText(typeScriptSource, "text/typescript");
+
+      const header = chunkWith(chunks, "Retries failed requests");
+      expect(header.section.path).toEqual(["RetryPolicy"]);
+      expect(header.types).toEqual(["code"]);
+      for (const text of [
+        "@Injectable()",
+        "export class RetryPolicy",
+        "Default number of attempts.",
+        "DEFAULT_ATTEMPTS = 3",
+        "baseDelayMs = 200",
+      ]) {
+        expect.soft(header.content, text).toContain(text);
+      }
+    });
+
+    it("keeps the doc comment and field of a nested TypeScript class in a chunk that search can find", async () => {
+      const chunks = await splitter.splitText(typeScriptSource, "text/typescript");
+
+      const header = chunkWith(chunks, "Policy for idempotent calls.");
+      expect(header.section.path).toEqual(["Retries", "Idempotent"]);
+      expect(header.types).toEqual(["code"]);
+      expect(header.content).toContain("attempts = 5");
+    });
+
+    it("opens a TypeScript class nested in a namespace with an empty structural chunk", async () => {
+      const chunks = await splitter.splitText(typeScriptSource, "text/typescript");
+
+      const structural = chunks.filter((c) => c.types.includes("structural"));
+      expect(structural.map((c) => [c.section.path.join("."), c.content])).toEqual([
+        ["Retries.Idempotent", ""],
+      ]);
+      const anchor = chunks.indexOf(structural[0]);
+      expect(chunks[anchor + 1].section.path).toEqual(["Retries", "Idempotent"]);
+      expect(chunks[anchor + 1].content).toContain("Policy for idempotent calls.");
+    });
+
+    it("splits TypeScript source into chunks that rebuild it and stay within the max size", async () => {
+      const chunks = await splitter.splitText(typeScriptSource, "text/typescript");
+
+      expect(chunks.map((c) => c.content).join("")).toBe(typeScriptSource);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(mockConfig.maxChunkSize);
+      }
+    });
+
+    it("keeps the docstring, constant and field of a Python class in one chunk that search can find", async () => {
+      const chunks = await splitter.splitText(pythonSource, "text/x-python");
+
+      const header = chunkWith(chunks, "Retries failed requests");
+      expect(header.section.path).toEqual(["RetryPolicy"]);
+      expect(header.types).toEqual(["code"]);
+      for (const text of [
+        "class RetryPolicy:",
+        "MAX_ATTEMPTS = 3",
+        "base_delay_ms = 200",
+      ]) {
+        expect.soft(header.content, text).toContain(text);
+      }
+    });
+
+    it("keeps the decorator of a Python class in a chunk that search can find", async () => {
+      const chunks = await splitter.splitText(pythonSource, "text/x-python");
+
+      expect(chunkWith(chunks, "@dataclass").types).toEqual(["code"]);
+    });
+
+    it("keeps the imports of a Python module in a chunk that search can find", async () => {
+      const chunks = await splitter.splitText(pythonSource, "text/x-python");
+
+      expect(chunkWith(chunks, "import os").types).toEqual(["code"]);
+      expect(chunkWith(chunks, "from typing import Dict").types).toEqual(["code"]);
+    });
+
+    it("keeps the docstring and field of a nested Python class in a chunk that search can find", async () => {
+      const chunks = await splitter.splitText(pythonSource, "text/x-python");
+
+      const header = chunkWith(chunks, "Delay curve between attempts.");
+      expect(header.section.path).toEqual(["RetryPolicy", "Backoff"]);
+      expect(header.types).toEqual(["code"]);
+      expect(header.content).toContain("factor = 2");
+    });
+
+    it("opens a nested Python class with an empty structural chunk", async () => {
+      const chunks = await splitter.splitText(pythonSource, "text/x-python");
+
+      const structural = chunks.filter((c) => c.types.includes("structural"));
+      expect(structural.map((c) => [c.section.path.join("."), c.content])).toEqual([
+        ["RetryPolicy.Backoff", ""],
+      ]);
+    });
+
+    it("splits Python source into chunks that rebuild it and stay within the max size", async () => {
+      const chunks = await splitter.splitText(pythonSource, "text/x-python");
+
+      expect(chunks.map((c) => c.content).join("")).toBe(pythonSource);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(mockConfig.maxChunkSize);
+      }
+    });
+
+    it("leaves a top-level class without a structural chunk", async () => {
+      const chunks = await splitter.splitText(
+        "export class Plain {\n  value = 1;\n\n  run(): void {}\n}\n",
+        "text/typescript",
+      );
+
+      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
     });
   });
 
@@ -927,14 +1093,15 @@ public class Inventory {
     it("gives each declaration its own chunk with the enclosing types in its path", async () => {
       const chunks = await splitter.splitText(javaSource, "text/x-java-source");
 
-      const paths = chunks.map((c) => c.section.path.join("."));
+      const paths = chunks
+        .filter((c) => c.content !== "")
+        .map((c) => c.section.path.join("."));
       expect(paths).toEqual([
         "", // package and imports
         "Inventory", // Javadoc, annotation, header, fields, static initializer
         "Inventory.Inventory", // constructor
         "Inventory.add",
-        "Inventory.Kind", // first line of the enum
-        "Inventory.Kind", // constants
+        "Inventory.Kind", // header and constants
         "Inventory.Kind.isTool",
         "Inventory.Kind",
         "Inventory.Entry",
@@ -951,7 +1118,9 @@ public class Inventory {
     it("starts a declaration's chunk with its Javadoc and annotations", async () => {
       const chunks = await splitter.splitText(javaSource, "text/x-java-source");
 
-      const classChunk = chunks.find((c) => c.section.path.join(".") === "Inventory");
+      const classChunk = chunks.find(
+        (c) => c.section.path.join(".") === "Inventory" && c.content !== "",
+      );
       expect(classChunk?.content.startsWith("/**\n * Keeps track")).toBe(true);
       expect(classChunk?.content).toContain('@SuppressWarnings("unused")');
       const addChunk = chunks.find((c) => c.section.path.join(".") === "Inventory.add");
@@ -962,7 +1131,7 @@ public class Inventory {
       expect(addChunk?.content).toContain("audit.run();");
     });
 
-    it("leaves the chunks of top-level types and methods searchable", async () => {
+    it("leaves the chunks of top-level types and methods without a structural chunk", async () => {
       const chunks = await splitter.splitText(javaSource, "text/x-java-source");
 
       const structuralPaths = chunks
@@ -973,30 +1142,16 @@ public class Inventory {
       expect(structuralPaths).not.toContain("");
     });
 
-    it("anchors each nested type with a structural chunk and nothing else", async () => {
+    it("opens each nested type with an empty structural chunk", async () => {
       const chunks = await splitter.splitText(javaSource, "text/x-java-source");
 
       const structural = chunks.filter((c) => c.types.includes("structural"));
-      expect(structural.map((c) => [c.section.path.join("."), c.content.trim()])).toEqual(
-        [
-          ["Inventory.Kind", "public enum Kind {"],
-          ["Inventory.Entry", "public record Entry(String name, Kind kind) {"],
-          ["Inventory.Visitor", "interface Visitor {"],
-        ],
-      );
+      expect(structural.map((c) => [c.section.path.join("."), c.content])).toEqual([
+        ["Inventory.Kind", ""],
+        ["Inventory.Entry", ""],
+        ["Inventory.Visitor", ""],
+      ]);
       expect(structural.every((c) => c.types.includes("code"))).toBe(true);
-    });
-
-    it("leaves a nested type on one line out of the structural chunks", async () => {
-      const code =
-        "class Outer {\n  record Pair(int left, int right) {}\n  void run() {}\n}\n";
-
-      const chunks = await splitter.splitText(code, "text/x-java-source");
-
-      const pair = chunks.find((c) => c.content.includes("record Pair"));
-      expect(pair?.section.path).toEqual(["Outer", "Pair"]);
-      expect(pair?.types).toEqual(["code"]);
-      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
     });
 
     it("keeps the one-line Javadoc of a nested type in a chunk that search can find", async () => {
@@ -1015,7 +1170,6 @@ public class Inventory {
       const javadoc = chunks.find((c) => c.content.includes("retry support"));
       expect(javadoc?.section.path).toEqual(["Outer", "Builder"]);
       expect(javadoc?.types).toEqual(["code"]);
-      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
     });
 
     it("keeps a field on the first line of a nested type in a chunk that search can find", async () => {
@@ -1031,70 +1185,17 @@ public class Inventory {
       const limit = chunks.find((c) => c.content.includes("LIMIT"));
       expect(limit?.section.path).toEqual(["Outer", "Inner"]);
       expect(limit?.types).toEqual(["code"]);
-      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
     });
 
-    it("keeps an enum constant on the first line of a nested enum in a chunk that search can find", async () => {
-      const source = `class Outer {
-  enum Kind { TOOL,
-    PART;
+    it("keeps a nested type on one line in a chunk that search can find", async () => {
+      const code =
+        "class Outer {\n  record Pair(int left, int right) {}\n  void run() {}\n}\n";
 
-    void run() {}
-  }
-}
-`;
+      const chunks = await splitter.splitText(code, "text/x-java-source");
 
-      const chunks = await splitter.splitText(source, "text/x-java-source");
-
-      const tool = chunks.find((c) => c.content.includes("TOOL"));
-      expect(tool?.section.path).toEqual(["Outer", "Kind"]);
-      expect(tool?.types).toEqual(["code"]);
-      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
-    });
-
-    it("keeps Javadoc text that starts on the opener line in a chunk that search can find", async () => {
-      const source = `class Outer {
-  /** Retry policy
-   * with backoff.
-   */
-  static class Retry {
-    int attempts = 3;
-  }
-}
-`;
-
-      const chunks = await splitter.splitText(source, "text/x-java-source");
-
-      const policy = chunks.find((c) => c.content.includes("Retry policy"));
-      expect(policy?.section.path).toEqual(["Outer", "Retry"]);
-      expect(policy?.types).toEqual(["code"]);
-      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
-    });
-
-    it("anchors a nested type behind a bare Javadoc opener and one that starts with its signature", async () => {
-      const source = `class Outer {
-  /**
-   * Nested.
-   */
-  static class Documented {
-    int count;
-  }
-
-  static class Plain {
-    int count;
-  }
-}
-`;
-
-      const chunks = await splitter.splitText(source, "text/x-java-source");
-
-      const structural = chunks.filter((c) => c.types.includes("structural"));
-      expect(structural.map((c) => [c.section.path.join("."), c.content.trim()])).toEqual(
-        [
-          ["Outer.Documented", "/**"],
-          ["Outer.Plain", "static class Plain {"],
-        ],
-      );
+      const pair = chunks.find((c) => c.content.includes("record Pair"));
+      expect(pair?.section.path).toEqual(["Outer", "Pair"]);
+      expect(pair?.types).toEqual(["code"]);
     });
 
     it("keeps the Javadoc, fields and constants of types in chunks that are not structural", async () => {
