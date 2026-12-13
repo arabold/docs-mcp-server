@@ -812,10 +812,66 @@ class RetryPolicy:
       }
     });
 
-    it("keeps the decorator of a Python class in a chunk that search can find", async () => {
-      const chunks = await splitter.splitText(pythonSource, "text/x-python");
+    it("keeps the decorators of a Python class and function in the chunk of their declaration", async () => {
+      const code = `import os
 
-      expect(chunkWith(chunks, "@dataclass").types).toEqual(["code"]);
+
+@dataclass(frozen=True)
+@final
+class Point:
+    x = 1
+
+    @property
+    def norm(self):
+        return self.x
+
+
+# Cached lookups.
+@cache
+def lookup(key):
+    return key
+`;
+      const chunks = await splitter.splitText(code, "text/x-python");
+
+      const point = chunkWith(chunks, "@dataclass(frozen=True)");
+      expect(point.section.path).toEqual(["Point"]);
+      expect(point.types).toEqual(["code"]);
+      expect(point.content).toContain("@final\nclass Point:");
+      const norm = chunkWith(chunks, "@property");
+      expect(norm.section.path).toEqual(["Point", "norm"]);
+      expect(norm.content).toContain("@property\n    def norm(self):");
+      const lookup = chunkWith(chunks, "@cache");
+      expect(lookup.section.path).toEqual(["lookup"]);
+      expect(lookup.content).toContain("# Cached lookups.\n@cache\ndef lookup(key):");
+      expect(
+        chunks.filter((c) => c.section.path.length === 0 && c.content.includes("@")),
+      ).toEqual([]);
+      expect(chunks.map((c) => c.content).join("")).toBe(code);
+    });
+
+    it("opens a nested decorated Python class with the empty anchor before its decorators", async () => {
+      const code = `class Outer:
+    x = 1
+
+    @dataclass
+    @final
+    class Inner:
+        y = 2
+
+        def run(self):
+            pass
+`;
+      const chunks = await splitter.splitText(code, "text/x-python");
+
+      const anchor = chunks.findIndex((c) => c.types.includes("structural"));
+      expect(chunks[anchor].section.path).toEqual(["Outer", "Inner"]);
+      expect(chunks[anchor].content).toBe("");
+      expect(chunks[anchor + 1].section.path).toEqual(["Outer", "Inner"]);
+      expect(chunks[anchor + 1].content.trimStart().startsWith("@dataclass")).toBe(true);
+      expect(chunks.map((c) => c.content).join("")).toBe(code);
+      for (const chunk of chunks) {
+        expect.soft(chunk.content.length).toBeLessThanOrEqual(mockConfig.maxChunkSize);
+      }
     });
 
     it("keeps the imports of a Python module in a chunk that search can find", async () => {

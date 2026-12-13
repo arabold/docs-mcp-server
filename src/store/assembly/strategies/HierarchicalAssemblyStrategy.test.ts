@@ -478,6 +478,56 @@ type Till struct {
       }
     });
 
+    it("rebuilds decorated classes with their decorators, nested ones inside their outer class", async () => {
+      const decorated = `# Registry of shops.
+@dataclass
+class Shop:
+    count = 1
+
+    @dataclass(frozen=True)
+    @final
+    class Till:
+        cash = 0
+
+        @property
+        def total(self):
+            return self.cash
+
+    def close(self):
+        pass
+`;
+      const splitter = new TreesitterSourceCodeSplitter(config.splitter);
+      const decoratedChunks = await storePage(
+        "decorated.py",
+        "text/x-python",
+        await splitter.splitText(decorated, "text/x-python"),
+      );
+
+      // A top-level class is rebuilt whole, with its comment and decorator
+      expect(await assemble(decoratedChunks, ["def close"])).toBe(squash(decorated));
+      // A nested class comes back inside its outer class, with its stacked decorators
+      expect(await assemble(decoratedChunks, ["def total"])).toBe(
+        squash(`# Registry of shops.
+@dataclass
+class Shop:
+    count = 1
+
+    @dataclass(frozen=True)
+    @final
+    class Till:
+        cash = 0
+
+        @property
+        def total(self):
+            return self.cash
+`),
+      );
+      // A match in a decorator is a match in its class
+      expect(await assemble(decoratedChunks, ["@final"])).toBe(
+        await assemble(decoratedChunks, ["def total"]),
+      );
+    });
+
     it("finds the docstrings and fields of classes by search", async () => {
       for (const [query, text] of [
         ["shops", "Number of shops."],

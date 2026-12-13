@@ -22,7 +22,6 @@ The Java parser works around this with a per-language rule: types are content, a
 **Non-Goals:**
 
 - Changing the search queries. Search keeps excluding structural chunks.
-- Changing how the Python parser attaches decorators and comments to a declaration. A Python decorator above a class is a content chunk with an empty path, as before.
 - Ranking or boosting header text.
 
 ## Decisions
@@ -45,6 +44,12 @@ Options, measured on google/gson and jhy/jsoup (Java, 189 files), mongodb/node-m
 (b) needs the syntax tree in the splitter, so every language's comment node types and body fields have to be known there, and it keeps the first line of every nested declaration out of search: nothing in TypeScript and Python, 4,481 characters in Java, the same as before. A nested declaration without an anchor, because a one-line comment or a member sits on its first line, makes a match inside it return the whole top-level declaration. Against (a'), (b) returns larger text for 126 Java matches (1.5 to 19.4 times) and 25 Python matches (up to 12 times).
 
 The Java numbers are against `e51d80de`. Against `d0115e28`, which anchored every nested type, (a') returns the same text for all 4,336 matches: the 126 differences are the cost that `e51d80de` accepted for one-line comments and members on a first line, and (a') removes it.
+
+### Python decorators and comments belong to their declaration
+
+The anchor of a nested class comes before the first line of the class's chunk, and the chunk holds everything the declaration says. A decorator above a Python class or function sat outside that chunk: tree-sitter-python wraps a decorated declaration in a `decorated_definition`, and the parser started the boundary at the inner `class` or `def`, so a decorator was a content chunk with an empty path, searchable but tied to no declaration and, for a nested class, before its anchor. TypeScript decorators and Java annotations are part of the declaration. The Python parser now starts the boundary at the `decorated_definition`, with the name and type of the inner definition, so the decorators join the declaration's chunk and carry its path.
+
+The comment block above a declaration is found by walking `previousSibling`, in the Python and the TypeScript parser, instead of looking the node up in `parent.children`. node-tree-sitter creates a new wrapper object for a node whenever its cache has dropped the old one, so that lookup could fail and the same file was cut differently in a single-file and a batch run. The Python parser also takes the rule of the Java and Go parsers: a comment belongs to the declaration when it sits on its own lines with no blank line before the declaration.
 
 ### Java types are structural boundaries again
 
@@ -90,6 +95,10 @@ src/splitter/treesitter/
   parsers/
 ~   JavaParser.ts                # types are structural; first-line anchor rule removed
 ~   JavaParser.test.ts
+~   PythonParser.ts              # boundary starts at the decorators and the comment above; comments by previousSibling
+~   PythonParser.test.ts
+~   TypeScriptParser.ts          # comments by previousSibling
+~   TypeScriptParser.test.ts
 src/store/
 ~ DocumentStore.ts               # no embedding and no vector for a chunk without text
 ~ DocumentStore.test.ts

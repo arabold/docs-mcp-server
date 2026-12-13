@@ -126,24 +126,17 @@ function findDocumentationStart(
     };
   }
 
-  const siblings = parent.children;
-  const idx = siblings.indexOf(target);
-  if (idx === -1) {
-    return {
-      startLine: target.startPosition.row + 1,
-      startByte: target.startIndex,
-    };
-  }
-
   let startByte = target.startIndex;
   let startLine = target.startPosition.row + 1;
 
-  // Walk upward collecting contiguous doc comment block.
+  // Walk upward collecting contiguous doc comment block. The siblings are reached through
+  // previousSibling: looking `target` up in `parent.children` compares wrapper objects, which
+  // node-tree-sitter creates anew on access, so that lookup can fail and the same file would
+  // be cut differently from run to run.
   // IMPORTANT: Only expand over whitespace that appears AFTER we've seen at least one comment.
   // This prevents pulling in a blank line above the doc block (tests expect the comment line).
   let sawComment = false;
-  for (let i = idx - 1; i >= 0; i--) {
-    const s = siblings[i];
+  for (let s = target.previousSibling; s; s = s.previousSibling) {
     const text = source.slice(s.startIndex, s.endIndex);
 
     if (s.type === "comment") {
