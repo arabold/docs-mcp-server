@@ -283,6 +283,33 @@ type Till struct {
     });
   });
 
+  describe("Java nested type without an anchor", () => {
+    const source = `public class Outer {
+  void first() {}
+
+  /** Builder for Outer instances. */
+  static final class Builder {
+    int retries = 3;
+
+    Builder retries(int r) { return this; }
+  }
+
+  void last() {}
+}
+`;
+
+    it("rebuilds the whole top-level class around a match inside the nested type", async () => {
+      const splitter = new TreesitterSourceCodeSplitter(config.splitter);
+      const chunks = await storePage(
+        "Outer.java",
+        "text/x-java-source",
+        await splitter.splitText(source, "text/x-java-source"),
+      );
+
+      expect(await assemble(chunks, ["Builder retries"])).toBe(squash(source));
+    });
+  });
+
   it("rebuilds the object or array around matches in JSON instead of the whole document", async () => {
     const document = {
       name: "demo",

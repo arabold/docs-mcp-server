@@ -999,6 +999,104 @@ public class Inventory {
       expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
     });
 
+    it("keeps the one-line Javadoc of a nested type in a chunk that search can find", async () => {
+      const source = `public class Outer {
+  /** Builder for Outer instances with retry support. */
+  public static final class Builder {
+    private int retries = 3;
+
+    public Builder retries(int r) { this.retries = r; return this; }
+  }
+}
+`;
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      const javadoc = chunks.find((c) => c.content.includes("retry support"));
+      expect(javadoc?.section.path).toEqual(["Outer", "Builder"]);
+      expect(javadoc?.types).toEqual(["code"]);
+      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
+    });
+
+    it("keeps a field on the first line of a nested type in a chunk that search can find", async () => {
+      const source = `class Outer {
+  static class Inner { static final int LIMIT = 10;
+    void run() {}
+  }
+}
+`;
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      const limit = chunks.find((c) => c.content.includes("LIMIT"));
+      expect(limit?.section.path).toEqual(["Outer", "Inner"]);
+      expect(limit?.types).toEqual(["code"]);
+      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
+    });
+
+    it("keeps an enum constant on the first line of a nested enum in a chunk that search can find", async () => {
+      const source = `class Outer {
+  enum Kind { TOOL,
+    PART;
+
+    void run() {}
+  }
+}
+`;
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      const tool = chunks.find((c) => c.content.includes("TOOL"));
+      expect(tool?.section.path).toEqual(["Outer", "Kind"]);
+      expect(tool?.types).toEqual(["code"]);
+      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
+    });
+
+    it("keeps Javadoc text that starts on the opener line in a chunk that search can find", async () => {
+      const source = `class Outer {
+  /** Retry policy
+   * with backoff.
+   */
+  static class Retry {
+    int attempts = 3;
+  }
+}
+`;
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      const policy = chunks.find((c) => c.content.includes("Retry policy"));
+      expect(policy?.section.path).toEqual(["Outer", "Retry"]);
+      expect(policy?.types).toEqual(["code"]);
+      expect(chunks.filter((c) => c.types.includes("structural"))).toEqual([]);
+    });
+
+    it("anchors a nested type behind a bare Javadoc opener and one that starts with its signature", async () => {
+      const source = `class Outer {
+  /**
+   * Nested.
+   */
+  static class Documented {
+    int count;
+  }
+
+  static class Plain {
+    int count;
+  }
+}
+`;
+
+      const chunks = await splitter.splitText(source, "text/x-java-source");
+
+      const structural = chunks.filter((c) => c.types.includes("structural"));
+      expect(structural.map((c) => [c.section.path.join("."), c.content.trim()])).toEqual(
+        [
+          ["Outer.Documented", "/**"],
+          ["Outer.Plain", "static class Plain {"],
+        ],
+      );
+    });
+
     it("keeps the Javadoc, fields and constants of types in chunks that are not structural", async () => {
       const source = `/**
  * Connection settings.

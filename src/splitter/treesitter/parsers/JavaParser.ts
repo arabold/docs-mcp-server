@@ -7,7 +7,7 @@
  *  - Type declarations (classes, interfaces, enums, records, annotation types) are content, so
  *    their Javadoc, signature, fields and constants stay searchable; a type nested in another
  *    type also gets a one-line structural anchor, which assembly needs to find it, where
- *    the type's first line has room for one
+ *    the type's first line holds nothing worth searching for
  *  - Methods and constructors are content; their bodies are never split further
  *  - Javadoc and other comments directly above a declaration stay with it
  *    (annotations and modifiers are part of the declaration node itself)
@@ -91,6 +91,43 @@ function findDocumentationStart(
 }
 
 /**
+ * Nodes inside a type body that hold the members of the body without being members.
+ * `enum_body_declarations` starts at the `;` behind the constants.
+ */
+const BODY_WRAPPER_TYPES = new Set(["enum_body_declarations", "ERROR"]);
+
+/**
+ * Whether a member, field, constant, nested type or initializer of the type body starts
+ * on the given line. Comments do not count: they are checked separately.
+ */
+function bodyNodeStartsOnLine(body: SyntaxNode | null, row: number): boolean {
+  if (!body) return false;
+  for (const child of body.children) {
+    if (COMMENT_TYPES.has(child.type)) continue;
+    if (BODY_WRAPPER_TYPES.has(child.type)) {
+      if (bodyNodeStartsOnLine(child, row)) return true;
+    } else if (child.isNamed && child.startPosition.row === row) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a comment holds text on the given line. A comment that starts and ends on the
+ * line does, and so does the tail of one that began on an earlier line. A comment that
+ * starts on the line and continues has text there only behind its opener: a bare `/**`
+ * or `/*` has none.
+ */
+function commentHasTextOnLine(comment: SyntaxNode, row: number): boolean {
+  const { startPosition: start, endPosition: end } = comment;
+  if (end.row < row || start.row > row) return false;
+  if (start.row !== row || end.row === row) return true;
+  const firstLine = comment.text.split("\n", 1)[0];
+  return firstLine.replace(/^\/\*+/, "").trim() !== "";
+}
+
+/**
  * Name extraction for Java declarations.
  */
 function extractName(node: SyntaxNode): string {
@@ -125,7 +162,8 @@ function classifyBoundaryKind(node: SyntaxNode): CodeBoundary["type"] {
  *
  * Yields one boundary per type, method and constructor, nested types included. Every
  * boundary is content so that search can find it; a nested type also gets a structural
- * anchor over its first line, but only when that line holds nothing else.
+ * anchor over its first line, but only when that line holds no comment text, member, field or
+ * constant.
  */
 export class JavaParser implements LanguageParser {
   readonly name = "java";
@@ -229,9 +267,15 @@ export class JavaParser implements LanguageParser {
    * such a type needs no structural chunk. A nested type does: without one, a match inside
    * it brings the whole outermost type. A nested type therefore gets an anchor, an unnamed
    * structural boundary over its first line, which keeps the type's path, and only the
-   * first line of the type stays out of the search. Where no anchor fits, because the type
-   * is a single line or a member starts on its first line, the type gets no anchor and
-   * stays content: a match inside it is promoted to the top-level type.
+   * first line of the type stays out of the search. That line is the opening `/**` of the
+   * Javadoc, or the signature when there is none. The anchor is added only when that line
+   * holds nothing worth finding, which is when the type spans more than one line, no
+   * member, field, constant, nested type or initializer starts on the line, and no comment
+   * has text on it. A comment with text is a one-line comment, or a `/**` followed by text
+   * that goes on in the next line; a bare `/**` or `/*` opener has none. Annotations and
+   * modifiers on the line do not count. Where no anchor fits, the type stays content and
+   * the first line stays searchable: a match inside the type is promoted to the top-level
+   * type.
    *
    * @param tree The tree returned by `parse` for the same source.
    * @param source The Java source text the tree was parsed from. When `parse` truncated
@@ -241,6 +285,13 @@ export class JavaParser implements LanguageParser {
   extractBoundaries(tree: Tree, source: string): CodeBoundary[] {
     if (!source.trim()) return [];
     const boundaries: CodeBoundary[] = [];
+
+    // The comments of the file, found once and only when a nested type asks
+    let comments: SyntaxNode[] | undefined;
+    const commentsOf = (): SyntaxNode[] => {
+      comments ??= tree.rootNode.descendantsOfType([...COMMENT_TYPES]);
+      return comments;
+    };
 
     const walk = (node: SyntaxNode, nested: boolean): void => {
       const isType = TYPE_DECL_TYPES.has(node.type);
@@ -268,10 +319,15 @@ export class JavaParser implements LanguageParser {
           for (const c of node.children) walk(c, true);
 
           if (nested) {
-            // The anchor must be the only boundary on the first line, or it would take
+            // The anchor holds the first line of the type out of the search, so that
+            // line must hold nothing worth finding: no comment text, no member, field or
+            // constant. It must also be the only boundary on the line, or it would take
             // over the first line of a member that starts there
+            const row = docInfo.startLine - 1;
             const anchorFits =
               endLine > docInfo.startLine &&
+              !bodyNodeStartsOnLine(node.childForFieldName("body"), row) &&
+              !commentsOf().some((c) => commentHasTextOnLine(c, row)) &&
               boundaries
                 .slice(anchorIndex)
                 .every((child) => child.startLine > docInfo.startLine);

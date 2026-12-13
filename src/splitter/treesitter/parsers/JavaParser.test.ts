@@ -224,6 +224,94 @@ record Point(int x, int y) {
     expect(boundariesOf(code).find((b) => b.name === "run")?.startLine).toBe(2);
   });
 
+  it("anchors a nested type whose first line is a bare block comment opener", () => {
+    const code =
+      "class A {\n  /*\n   * Note.\n   */\n  static class B {\n    int x;\n  }\n}\n";
+
+    expect(anchorsOf(code).map((b) => textOf(code, b))).toEqual(["  /*"]);
+  });
+
+  it("anchors a nested type whose first line is its signature, annotations included", () => {
+    const code =
+      "class A {\n  @Deprecated static class B {\n    int x;\n  }\n\n  static class C {\n    int y;\n  }\n}\n";
+
+    expect(anchorsOf(code).map((b) => textOf(code, b).trim())).toEqual([
+      "@Deprecated static class B {",
+      "static class C {",
+    ]);
+  });
+
+  it("leaves a nested type as content when a one-line Javadoc sits above it", () => {
+    const code = `public class Outer {
+  /** Builder for Outer instances with retry support. */
+  public static final class Builder {
+    private int retries = 3;
+
+    public Builder retries(int r) { this.retries = r; return this; }
+  }
+}
+`;
+
+    const builder = boundariesOf(code).find((b) => b.name === "Builder");
+
+    expect(anchorsOf(code)).toEqual([]);
+    expect(builder?.boundaryType).toBe("content");
+    expect(builder?.startLine).toBe(2);
+  });
+
+  it("leaves a nested type as content when a one-line block comment sits above it", () => {
+    const code =
+      "class A {\n  /* Plain comment. */\n  static class B {\n    int x;\n  }\n}\n";
+
+    expect(anchorsOf(code)).toEqual([]);
+  });
+
+  it("leaves a nested type as content when a line comment sits above it", () => {
+    const code =
+      "class A {\n  // Line comment.\n  static class B {\n    int x;\n  }\n}\n";
+
+    expect(anchorsOf(code)).toEqual([]);
+  });
+
+  it("leaves a nested type as content when the Javadoc text starts on its first line", () => {
+    const code = `class A {
+  /** Builder for A instances
+   * with retry support.
+   */
+  static class B {
+    int x;
+  }
+}
+`;
+
+    expect(anchorsOf(code)).toEqual([]);
+  });
+
+  it("leaves a nested type as content when a comment trails its opening brace", () => {
+    const code = "class A {\n  static class B { // the builder\n    int x;\n  }\n}\n";
+
+    expect(anchorsOf(code)).toEqual([]);
+  });
+
+  it("leaves a nested type as content when a field starts on its first line", () => {
+    const code =
+      "class A {\n  static class Inner { static final int LIMIT = 10;\n    void run() {}\n  }\n}\n";
+
+    expect(anchorsOf(code)).toEqual([]);
+  });
+
+  it("leaves a nested enum as content when a constant starts on its first line", () => {
+    const code = "class A {\n  enum Kind { TOOL,\n    PART;\n    void run() {}\n  }\n}\n";
+
+    expect(anchorsOf(code)).toEqual([]);
+  });
+
+  it("leaves a nested type as content when an initializer starts on its first line", () => {
+    const code = "class A {\n  static class B { static { init(); }\n    int x;\n  }\n}\n";
+
+    expect(anchorsOf(code)).toEqual([]);
+  });
+
   it("builds no boundary for package, imports, fields and initializers", () => {
     const code = `package org.example;
 

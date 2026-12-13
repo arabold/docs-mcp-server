@@ -33,7 +33,7 @@ A Java type's first chunk holds its Javadoc, annotations, signature, fields and 
 
 Without a structural chunk, a match inside a nested type brings the whole outermost type, not the nested type inside its outer types' opening and closing chunks. A top-level type needs no anchor: the fallback element is that type.
 
-A nested type therefore gets one extra boundary over its first line, including the comment block above it. The boundary has no name, so it adds nothing to the path, and it is structural. The first chunk of the nested type's run has the type's path and is structural, which is what assembly looks for. The rest of the header is a content chunk with the same path. Search misses only that first line, usually the opening `/**` or the signature of a type without Javadoc.
+A nested type therefore gets one extra boundary over its first line, including the comment block above it. The boundary has no name, so it adds nothing to the path, and it is structural. The first chunk of the nested type's run has the type's path and is structural, which is what assembly looks for. The rest of the header is a content chunk with the same path. Search misses only that first line, which is the opening `/**` or the signature of a type without Javadoc.
 
 Options measured on google/gson and jhy/jsoup (189 files). Matches are every searchable chunk taken as a single match, 4015 before, assembled with the real strategy and compared character by character.
 
@@ -48,9 +48,9 @@ Options measured on google/gson and jhy/jsoup (189 files). Matches are every sea
 
 ### An anchor needs a first line of its own
 
-The anchor covers the first line of the nested type. It is only added when the type spans more than one line and no member or nested type starts on that line. Otherwise the anchor would take over the first line of that member, or there would be nothing left of the type to search.
+The anchor covers the first line of the nested type, and search never returns it. It is only added when that line holds nothing worth finding: the type spans more than one line, no member, field, constant, nested type or initializer starts on the line (decided on the syntax tree), and no comment has text on it. A comment has text there when it starts and ends on the line, such as a one-line Javadoc or a `//` comment, or when it starts there with text behind its opener and goes on in the next line. A bare `/**` or `/*` opener has none. Annotations on the line stay in the anchor. Otherwise the anchor would take over the first line of a member, hide a field, a constant or a comment from search, or leave nothing of the type to search.
 
-In those two cases the nested type gets no anchor and stays content. A one-line nested record, enum or exception class is therefore fully searchable, and a match inside it is promoted to the top-level type, which is what already happens for a type with a member on its first line. The alternative, making the whole nested type structural, hides the type from search. It also buys no assembly benefit when a member starts on the first line, because the structural flag then lands on the type's closing line instead of its opening chunk.
+In those cases the nested type gets no anchor and stays content. A one-line nested record, enum or exception class is therefore fully searchable, and a match inside it is promoted to the top-level type, which is what already happens for a type with a member on its first line. The same holds for a type under a one-line Javadoc: the description is findable, and a match inside the type returns the whole top-level type. That cost is accepted. A multi-line Javadoc loses only its opening line. The alternative, making the whole nested type structural, hides the type from search. It also buys no assembly benefit when a member starts on the first line, because the structural flag then lands on the type's closing line instead of its opening chunk.
 
 ### Language-specific, in the parser only
 
@@ -97,5 +97,5 @@ package.json                     # ~ tree-sitter-java, exact version, install sc
 Constraints:
 
 - The grammar is pinned to an exact version, so the node types the parser reads do not change under it. Its peer range matches the `tree-sitter` version already in use.
-- Anchors never overlap a member's first line, so no chunk starts inside a line of another.
+- Anchors never overlap a member's first line, and never hold a comment text, field or constant, so no chunk starts inside a line of another and search misses none of them.
 - The walk descends only through type bodies, so lambdas, anonymous classes and local classes stay inside the method that holds them.
