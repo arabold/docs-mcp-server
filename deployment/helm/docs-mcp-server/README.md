@@ -5,10 +5,10 @@ This chart deploys one unified Docs MCP Server container. It does not deploy the
 ## Install
 
 The chart deploys the published `ghcr.io/arabold/docs-mcp-server` image, tagged
-with the chart's `appVersion`. Set `image.tag` for another version, or
-`image.digest` to pin an immutable build. Private registries require
-`imagePullSecrets`; both the Deployment and the Helm test Pod use these secrets.
-Run from the repository root:
+with the chart's `appVersion`, which each release sets to its own version. Set
+`image.tag` for another version, or `image.digest` to pin an immutable build.
+Private registries require `imagePullSecrets`; both the Deployment and the Helm
+test Pod use these secrets. Run from the repository root:
 
 ```bash
 helm upgrade --install docs-mcp ./deployment/helm/docs-mcp-server \
