@@ -280,6 +280,7 @@ describe("VectorIndex - Batch Processing and Retry", () => {
         "input is too large",
         "text exceeds the limit",
         "max token count exceeded",
+        "400 Malformed input request: expected maxLength: 50000, actual: 60085, please reformat your input and try again.",
       ];
 
       for (const errorMsg of sizeErrorMessages) {
@@ -338,6 +339,16 @@ describe("VectorIndex - Batch Processing and Retry", () => {
             "request size",
             "backend logs",
             "Cannot read properties of undefined",
+          ],
+        ],
+        [
+          "an unrelated bad request",
+          "https://example.com/bad-request",
+          new Error("400 Malformed input request: expected a string for input"),
+          [
+            "Failed to generate embeddings",
+            "https://example.com/bad-request",
+            "Malformed input request: expected a string for input",
           ],
         ],
       ];

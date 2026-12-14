@@ -745,6 +745,7 @@ export class VectorIndex {
       message.includes("token limit") ||
       message.includes("input is too large") ||
       message.includes("exceeds") ||
+      message.includes("expected maxlength") || // Bedrock: "expected maxLength: N, actual: M"
       (message.includes("max") && message.includes("token"))
     );
   }
