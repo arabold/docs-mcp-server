@@ -43,6 +43,10 @@ export interface FetchUrlToolOptions {
  * Unlike scrape_docs, this tool only processes one page without crawling
  * or storing the content.
  *
+ * Concurrent calls share one fetcher and one set of pipelines, and with them one
+ * browser. The tool closes them when the last call in flight finishes. A call that
+ * arrives while a close is running waits for it and then launches a fresh browser.
+ *
  * Supports both HTTP/HTTPS URLs and local file URLs (file://).
  */
 export class FetchUrlTool {
@@ -57,10 +61,35 @@ export class FetchUrlTool {
    */
   private readonly pipelines: ContentPipeline[];
 
+  /** Calls in flight. The shared fetcher and pipelines are closed only when this drops to 0. */
+  private activeCalls = 0;
+  /** The close in progress, if any. A new call waits for it, so it cannot lose its browser to it. */
+  private closing: Promise<void> | null = null;
+
+  /**
+   * Creates the tool with its fetcher and the standard pipelines.
+   * @param fetcher - Fetches the URL. Shared by all calls.
+   * @param config - Application configuration.
+   */
   constructor(fetcher: AutoDetectFetcher, config: AppConfig) {
     this.fetcher = fetcher;
     // Use the central factory to ensure consistent pipeline configuration across the system
     this.pipelines = PipelineFactory.createStandardPipelines(config);
+  }
+
+  /**
+   * Closes all pipelines and the fetcher, e.g. their Chromium, and resolves once every
+   * close has settled. Failures are ignored, so cleanup cannot mask a call's result.
+   */
+  private closeResources(): Promise<void> {
+    this.closing = Promise.allSettled(
+      [...this.pipelines, this.fetcher].map(async (resource) => resource.close()),
+    )
+      .then(() => undefined)
+      .finally(() => {
+        this.closing = null;
+      });
+    return this.closing;
   }
 
   /**
@@ -78,6 +107,12 @@ export class FetchUrlTool {
         this.constructor.name,
       );
     }
+
+    // No await between the loop and the increment, so no close can start in between.
+    while (this.closing) {
+      await this.closing;
+    }
+    this.activeCalls++;
 
     try {
       logger.info(`📡 Fetching ${url}...`);
@@ -173,11 +208,12 @@ export class FetchUrlTool {
         this.constructor.name,
       );
     } finally {
-      // Cleanup all pipelines and fetcher to prevent resource leaks (e.g., browser instances)
-      await Promise.allSettled([
-        ...this.pipelines.map((pipeline) => pipeline.close()),
-        this.fetcher.close(),
-      ]);
+      // The fetcher and pipelines (and their browser) are shared by concurrent calls,
+      // so only the last call to finish releases them.
+      this.activeCalls--;
+      if (this.activeCalls === 0) {
+        await this.closeResources();
+      }
     }
   }
 }
