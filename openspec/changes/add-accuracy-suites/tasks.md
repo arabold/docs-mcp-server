@@ -6,7 +6,7 @@
 
 ## 2. Comparison
 
-- [ ] 2.1 Compare two runs per mode, level, library and style, and list the queries whose first rank changed; refuse runs that differ in corpus, golden set, search settings, result limit or queries; verify in `compare-runs.test.ts`.
+- [x] 2.1 Compare two runs per mode, level, library and style, and list the queries whose first rank changed; refuse runs that differ in corpus, golden set, search settings, result limit or queries; verify in `compare-runs.test.ts`.
 
 ## 3. Documentation
 
