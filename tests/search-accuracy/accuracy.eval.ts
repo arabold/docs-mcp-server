@@ -36,13 +36,8 @@ import {
 } from "./evaluate";
 import { loadGoldenSet } from "./golden";
 import { benchmarkConfig, indexCorpus } from "./index-corpus";
-import {
-  BASELINE_PATH,
-  cachePaths,
-  GOLDEN_PATH,
-  MANIFEST_PATH,
-  RESULTS_DIR,
-} from "./paths";
+import { availableSuites, cachePaths, storePath, suiteName, suitePaths } from "./paths";
+import { holdsVectorForEveryChunk } from "./vector-coverage";
 
 vi.mock("../../src/store/embeddings/EmbeddingFactory", async (importOriginal) => {
   const { withEmbeddingCache } = await import("./embedding-cache");
@@ -72,9 +67,15 @@ describe("search accuracy", () => {
     }
 
     // Inputs first, so a malformed manifest or golden set fails before any download
-    const sources = loadCorpusManifest(MANIFEST_PATH);
+    const name = suiteName();
+    if (name && !availableSuites().includes(name)) {
+      const known = availableSuites().join(", ") || "none";
+      throw new Error(`Unknown DOCS_ACCURACY_SUITE: ${name} (suites: ${known})`);
+    }
+    const suite = suitePaths();
+    const sources = loadCorpusManifest(suite.manifest);
     const golden = loadGoldenSet(
-      GOLDEN_PATH,
+      suite.golden,
       sources.map((source) => source.library),
     );
     const libraries = listOption("DOCS_ACCURACY_LIBRARIES");
@@ -93,10 +94,24 @@ describe("search accuracy", () => {
 
     const paths = cachePaths();
     const checkouts = await ensureCorpus(sources, paths.corpus);
-    const config = benchmarkConfig(loadConfig(), paths.store, paths.corpus);
-    const dbPath = path.join(paths.store, "documents.db");
+    const loaded = loadConfig();
+    // Full-text search needs no vectors: index without an embedding model, so a
+    // run limited to it never contacts a provider, whatever the environment holds
+    const embeds = modes.some((mode) => mode !== "fts");
+    if (!embeds) loaded.app.embeddingModel = "";
+    // One store per embedding model, so arms never replace each other's vectors
+    const storeDir = storePath(
+      embeds ? loaded.app.embeddingModel : null,
+      loaded.embeddings.vectorDimension,
+    );
+    const config = benchmarkConfig(loaded, storeDir, paths.corpus);
+    const dbPath = path.join(storeDir, "documents.db");
+    // A store built without credentials has chunks and no vectors: index it again
+    // (the vectors come from the cache) instead of scoring it as the model's
     const reuseIndex =
-      process.env.DOCS_ACCURACY_REUSE_INDEX === "1" && existsSync(dbPath);
+      process.env.DOCS_ACCURACY_REUSE_INDEX === "1" &&
+      existsSync(dbPath) &&
+      (!embeds || holdsVectorForEveryChunk(dbPath));
     if (!reuseIndex) {
       const started = Date.now();
       print(`Indexing ${checkouts.length} libraries…`);
@@ -108,8 +123,8 @@ describe("search accuracy", () => {
 
     const run: RunResult = {
       snapshot: {
-        corpusSha256: fileSha256(MANIFEST_PATH),
-        goldenSha256: fileSha256(GOLDEN_PATH),
+        corpusSha256: fileSha256(suite.manifest),
+        goldenSha256: fileSha256(suite.golden),
         embeddingModel: null,
         vectorDimension: config.embeddings.vectorDimension,
         search: config.search,
@@ -129,23 +144,23 @@ describe("search accuracy", () => {
     }
     run.embeddingRequests = sharedEmbeddingCacheStats().misses;
 
-    const previous = readBaseline(BASELINE_PATH);
+    const previous = readBaseline(suite.baseline);
     const comparison = compareWithBaseline(run, previous);
-    mkdirSync(RESULTS_DIR, { recursive: true });
-    writeFileSync(path.join(RESULTS_DIR, "report.md"), renderReport(run, comparison));
+    mkdirSync(suite.results, { recursive: true });
+    writeFileSync(path.join(suite.results, "report.md"), renderReport(run, comparison));
     writeFileSync(
-      path.join(RESULTS_DIR, "run.json"),
+      path.join(suite.results, "run.json"),
       `${JSON.stringify(run, null, 2)}\n`,
     );
 
     if (refreshBaseline) {
-      writeFileSync(BASELINE_PATH, serializeBaseline(buildBaseline(run, previous)));
-      print(`\n${renderSummary(run, comparison, BASELINE_PATH)}`);
+      writeFileSync(suite.baseline, serializeBaseline(buildBaseline(run, previous)));
+      print(`\n${renderSummary(run, comparison, suite.baseline)}`);
       return;
     }
 
     print(
-      `\n${renderSummary(run, comparison)}\n\nFull report: ${path.join(RESULTS_DIR, "report.md")}`,
+      `\n${renderSummary(run, comparison)}\n\nFull report: ${path.join(suite.results, "report.md")}`,
     );
     expect(comparison.status).toBe("compared");
     expect(comparison.notCompared).toEqual([]);

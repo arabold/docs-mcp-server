@@ -13,3 +13,6 @@ public/index.html
 .opencode/package-lock.json
 .cache/search-accuracy/
 tests/search-accuracy/results/
+
+# Results of the other accuracy suites
+tests/search-accuracy/suites/*/results/
