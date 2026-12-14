@@ -8,7 +8,7 @@ import * as sqliteVec from "sqlite-vec";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { restorePre017Libraries } from "../../test/test-helpers";
 import { logger } from "../utils/logger";
-import { applyMigrations, parseMigrationSteps } from "./applyMigrations";
+import { applyMigrations, formatDuration, parseMigrationSteps } from "./applyMigrations";
 import { openDatabase } from "./openDatabase";
 
 describe("Database Migrations", () => {
@@ -957,6 +957,24 @@ describe("Database Migrations", () => {
         ["react", "react"],
         ["react ", "react "],
       ]);
+    });
+  });
+
+  describe("formatDuration", () => {
+    it("rolls a value that rounds up to the next unit instead of printing 60.0s", () => {
+      const cases: [number, string][] = [
+        [0, "0.0s"],
+        [1_234, "1.2s"],
+        [59_949, "59.9s"],
+        [59_950, "1m 00.0s"],
+        [59_999, "1m 00.0s"],
+        [60_000, "1m 00.0s"],
+        [65_400, "1m 05.4s"],
+        [119_960, "2m 00.0s"],
+      ];
+      for (const [ms, expected] of cases) {
+        expect.soft(formatDuration(ms), `${ms} ms`).toBe(expected);
+      }
     });
   });
 });
