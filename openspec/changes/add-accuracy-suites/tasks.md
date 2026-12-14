@@ -10,4 +10,4 @@
 
 ## 3. Documentation
 
-- [ ] 3.1 Describe suites, per-arm stores and the comparison in `tests/search-accuracy/README.md`, and the script in `test/README.md`.
+- [x] 3.1 Describe suites, per-arm stores and the comparison in `tests/search-accuracy/README.md`, and the script in `test/README.md`.
