@@ -68,13 +68,15 @@ function hasExecutableSql(sql: string): boolean {
     .some((line) => line.trim() !== "" && !line.trim().startsWith("--"));
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 60_000) {
-    return `${(ms / 1000).toFixed(1)}s`;
+export function formatDuration(ms: number): string {
+  // Round to tenths first, so 59.96s reads "1m 00.0s", not "60.0s" or "0m 60.0s".
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) {
+    return `${(tenths / 10).toFixed(1)}s`;
   }
 
-  const minutes = Math.floor(ms / 60_000);
-  const seconds = ((ms % 60_000) / 1000).toFixed(1).padStart(4, "0");
+  const minutes = Math.floor(tenths / 600);
+  const seconds = ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
   return `${minutes}m ${seconds}s`;
 }
 
