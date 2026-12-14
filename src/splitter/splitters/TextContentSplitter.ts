@@ -163,7 +163,21 @@ export class TextContentSplitter implements ContentSplitter {
    */
   private splitByParagraphs(text: string): string[] {
     const chunks: string[] = [];
+    // Whitespace that starts the text, held until the first paragraph arrives
+    let leading = "";
     let startPos = 0;
+
+    // A piece of only whitespace joins its neighbour instead of standing alone
+    const add = (piece: string) => {
+      if (piece.trim() !== "") {
+        chunks.push(leading + piece);
+        leading = "";
+      } else if (chunks.length > 0) {
+        chunks[chunks.length - 1] += piece;
+      } else {
+        leading += piece;
+      }
+    };
 
     // Find all paragraph boundaries
     const paragraphRegex = /\n\s*\n/g;
@@ -172,23 +186,20 @@ export class TextContentSplitter implements ContentSplitter {
     while (match !== null) {
       // Include the paragraph separator in the current chunk
       const endPos = match.index + match[0].length;
-      const chunk = text.slice(startPos, endPos);
-      if (chunk.length > 2) {
-        chunks.push(chunk);
-      }
+      add(text.slice(startPos, endPos));
       startPos = endPos;
       match = paragraphRegex.exec(text);
     }
 
     // Add the remaining text
-    if (startPos < text.length) {
-      const remainingChunk = text.slice(startPos);
-      if (remainingChunk.length > 2) {
-        chunks.push(remainingChunk);
-      }
+    add(text.slice(startPos));
+
+    // Text made only of whitespace has no paragraph to join
+    if (leading !== "") {
+      chunks.push(leading);
     }
 
-    return chunks.filter(Boolean);
+    return chunks;
   }
 
   /**
