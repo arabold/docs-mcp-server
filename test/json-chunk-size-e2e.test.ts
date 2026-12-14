@@ -81,4 +81,22 @@ describe("JSON chunk size E2E", () => {
       h.config.splitter.maxChunkSize + 1000, // the page's title and path are added to each chunk
     );
   });
+
+  it("indexes a page whose chunk is still too long for the model by embedding its beginning", async () => {
+    // Sizes above the model's limit let one chunk of the page reach the provider
+    h.config.splitter.preferredChunkSize = 80_000;
+    h.config.splitter.maxChunkSize = 80_000;
+    const lengths = bedrockEmbeddings();
+    site.page("/data.json", truncatedJson(), { type: "application/json" });
+
+    const job = await h.scrape();
+
+    expect(job.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.storedUrls()).toEqual([site.url("/data.json")]);
+    // The provider rejected the whole chunk first, and the text that it accepted is shorter
+    expect(Math.max(...lengths)).toBeGreaterThan(BEDROCK_MAX_LENGTH);
+    expect(lengths.at(-1)).toBeLessThanOrEqual(BEDROCK_MAX_LENGTH);
+    // The chunk is stored whole, with the page's beginning in it
+    expect(await h.contentOf(site.url("/data.json"))).toContain('{"items":[{"id":0');
+  });
 });
