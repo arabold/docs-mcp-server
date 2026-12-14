@@ -26,6 +26,25 @@ export function canonicalModelSpec(modelSpec: string): string {
   return `${provider}:${model}`;
 }
 
+/**
+ * The name that identifies one embedding model and vector dimension in the
+ * cache: a readable prefix and a hash that keeps specs that slug alike
+ * (`a/b`, `a_b`) apart. Names the model's vector file and its store directory.
+ *
+ * @param modelSpec A model specification as configured.
+ * @param vectorDimension The dimension vectors are padded to.
+ * @returns A name safe to use as a file or directory name.
+ */
+export function modelCacheKey(modelSpec: string, vectorDimension: number): string {
+  const canonical = canonicalModelSpec(modelSpec);
+  const slug = canonical.replace(/[^a-zA-Z0-9.-]+/g, "_");
+  const hash = createHash("sha256")
+    .update(`${canonical}\0${vectorDimension}`)
+    .digest("hex")
+    .slice(0, 12);
+  return `${slug}-${vectorDimension}-${hash}`;
+}
+
 /** Whether a text was embedded as a document or as a search query. */
 export type EmbeddingKind = "document" | "query";
 
@@ -53,12 +72,8 @@ export class EmbeddingCache {
    */
   constructor(cacheDir: string, modelSpec: string, vectorDimension: number) {
     mkdirSync(cacheDir, { recursive: true });
-    const identity = `${canonicalModelSpec(modelSpec)}\0${vectorDimension}`;
-    // Readable prefix; the hash keeps specs that slug alike (`a/b`, `a_b`) apart
-    const slug = canonicalModelSpec(modelSpec).replace(/[^a-zA-Z0-9.-]+/g, "_");
-    const hash = createHash("sha256").update(identity).digest("hex").slice(0, 12);
     this.db = openDatabase(
-      path.join(cacheDir, `${slug}-${vectorDimension}-${hash}.sqlite`),
+      path.join(cacheDir, `${modelCacheKey(modelSpec, vectorDimension)}.sqlite`),
     );
     this.db.pragma("journal_mode = WAL");
     this.db.exec(
