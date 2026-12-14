@@ -65,7 +65,9 @@ The chunks of a document, joined in order with no separator, SHALL parse as JSON
 
 ### Requirement: Limits that bound the layout
 
-A node larger than `splitter.preferredChunkSize` that lies deeper than `splitter.json.maxNestingDepth` SHALL stay one chunk at its path, and SHALL be cut into pieces of plain text only when it is longer than `splitter.maxChunkSize`. A document that would yield more chunks than `splitter.json.maxChunks` SHALL be split as plain text instead. Content that does not parse as JSON SHALL be one chunk with the path `["invalid-json"]`.
+A node larger than `splitter.preferredChunkSize` that lies deeper than `splitter.json.maxNestingDepth` SHALL stay one chunk at its path, and SHALL be cut into pieces of plain text only when it is longer than `splitter.maxChunkSize`. A document that would yield more chunks than `splitter.json.maxChunks` SHALL be split as plain text instead.
+
+No chunk SHALL grow with the size of its input: content that does not parse, and a key or value longer than `splitter.maxChunkSize`, SHALL be cut into pieces.
 
 #### Scenario: Chunk count limit
 - **GIVEN** a document that yields more than `splitter.json.maxChunks` chunks at the structured layout
@@ -78,5 +80,19 @@ A node larger than `splitter.preferredChunkSize` that lies deeper than `splitter
 - **THEN** it SHALL not be broken into its members below that depth
 
 #### Scenario: Invalid JSON
-- **WHEN** the content does not parse
-- **THEN** the result SHALL be a single chunk holding the content
+- **WHEN** the content does not parse, for example a truncated document or JSON with comments and blank lines
+- **THEN** the pieces joined in order SHALL equal the trimmed content
+- **AND** no piece SHALL be longer than `splitter.maxChunkSize`
+- **AND** every piece SHALL have the path `["invalid-json"]`
+
+#### Scenario: A very long value
+- **GIVEN** a string value longer than `splitter.maxChunkSize`
+- **WHEN** the document is split
+- **THEN** no chunk SHALL exceed `splitter.maxChunkSize` by more than the indentation and trailing comma that the layout adds to a value
+- **AND** the chunks joined in order SHALL parse to the original document
+
+#### Scenario: A very long key
+- **GIVEN** a property whose key is longer than `splitter.maxChunkSize`
+- **WHEN** the document is split
+- **THEN** no chunk SHALL be longer than `splitter.maxChunkSize`
+- **AND** the chunks joined in order SHALL parse to the original document
