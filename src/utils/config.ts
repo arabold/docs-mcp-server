@@ -102,6 +102,73 @@ function normalizedStringSchema<T>(normalize: (value: string | undefined) => T) 
     });
 }
 
+/**
+ * Body fields of an embedding request that the server sets itself. A request
+ * parameter setting must not name them.
+ */
+export const RESERVED_EMBEDDING_REQUEST_PARAMS = [
+  "model",
+  "input",
+  "encoding_format",
+  "dimensions",
+] as const;
+
+/**
+ * Validates an embedding request parameter setting: a JSON object (given as an
+ * object or as a JSON string) whose keys are not reserved. Blank values mean
+ * no parameters.
+ *
+ * @param setting - The setting's path, for the error message.
+ * @param value - The configured value.
+ * @returns The parameters; empty when none are configured.
+ * @throws Error naming the setting when the value is not a JSON object or names a reserved key.
+ */
+function normalizeRequestParams(
+  setting: string,
+  value: unknown,
+): Record<string, unknown> {
+  let parsed = value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") return {};
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error(
+        `${setting} must be a JSON object, but the value is not valid JSON`,
+      );
+    }
+  } else if (value === undefined || value === null) {
+    // An empty key in a YAML file
+    return {};
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${setting} must be a JSON object`);
+  }
+  const params = parsed as Record<string, unknown>;
+  const reserved = RESERVED_EMBEDDING_REQUEST_PARAMS.filter((key) =>
+    Object.hasOwn(params, key),
+  );
+  if (reserved.length > 0) {
+    throw new Error(
+      `${setting} must not set ${reserved.join(", ")}: model, input, encoding_format and dimensions are reserved`,
+    );
+  }
+  return params;
+}
+
+/** An embedding request parameter setting; see {@link normalizeRequestParams}. */
+function requestParamsSchema(setting: string) {
+  return z.unknown().transform((value, ctx): Record<string, unknown> => {
+    try {
+      return normalizeRequestParams(setting, value);
+    } catch (error) {
+      addNormalizationIssue(ctx, error);
+      return z.NEVER;
+    }
+  });
+}
+
 const publicOriginSchema = normalizedStringSchema(normalizePublicOrigin);
 const publicUrlSchema = normalizedStringSchema(normalizePublicUrl);
 
@@ -220,6 +287,10 @@ export const DEFAULT_CONFIG = {
     vectorDimension: 1536,
     maxTokensPerMinute: undefined as number | undefined,
     rateLimitRetryBudgetMs: 5 * 60 * 1000,
+    // Extra body fields of the embedding requests of the openai provider, per
+    // kind of text. Empty sends nothing beyond what the provider needs.
+    documentRequestParams: {} as Record<string, unknown>,
+    queryRequestParams: {} as Record<string, unknown>,
   },
   db: {
     migrationMaxRetries: 5,
@@ -443,6 +514,12 @@ export const AppConfigSchema = z.object({
         .int()
         .positive()
         .default(DEFAULT_CONFIG.embeddings.rateLimitRetryBudgetMs),
+      documentRequestParams: requestParamsSchema(
+        "embeddings.documentRequestParams",
+      ).default(DEFAULT_CONFIG.embeddings.documentRequestParams),
+      queryRequestParams: requestParamsSchema("embeddings.queryRequestParams").default(
+        DEFAULT_CONFIG.embeddings.queryRequestParams,
+      ),
     })
     .default(DEFAULT_CONFIG.embeddings),
   db: z
@@ -579,6 +656,15 @@ const configMappings: ConfigMapping[] = [
     env: ["DOCS_MCP_AUTH_AUDIENCE"],
     cli: "authAudience",
   },
+  // The defaults are empty objects, which have no leaf for the generated env vars
+  {
+    path: ["embeddings", "documentRequestParams"],
+    env: ["DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS"],
+  },
+  {
+    path: ["embeddings", "queryRequestParams"],
+    env: ["DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS"],
+  },
   // Add other mappings as needed for CLI/Env overrides
 ];
 
@@ -692,6 +778,16 @@ export function loadConfig(
       throw new Error(
         `Invalid configuration for server.${setting}: ${parseResult.error.message}`,
       );
+    }
+  }
+  // Likewise a request parameter setting that is not a JSON object: the issue's
+  // message names the setting and what is wrong with it.
+  for (const setting of ["documentRequestParams", "queryRequestParams"]) {
+    const issue = parseResult.error.issues.find(
+      (candidate) => candidate.path.join(".") === `embeddings.${setting}`,
+    );
+    if (issue) {
+      throw new Error(`Invalid configuration: ${issue.message}`);
     }
   }
 
@@ -826,6 +922,15 @@ function wasVectorDimensionExplicit(
   return !looksLikeLegacyGeneratedEmbeddingDefaults(fileConfig);
 }
 
+/** `embeddings` settings that legacy generated config files contain. */
+const LEGACY_EMBEDDINGS_KEYS = [
+  "batchSize",
+  "batchChars",
+  "requestTimeoutMs",
+  "initTimeoutMs",
+  "vectorDimension",
+];
+
 function looksLikeLegacyGeneratedEmbeddingDefaults(fileConfig: ConfigObject): boolean {
   const embeddings = fileConfig.embeddings;
   if (
@@ -836,17 +941,10 @@ function looksLikeLegacyGeneratedEmbeddingDefaults(fileConfig: ConfigObject): bo
     return false;
   }
 
-  // A generated file from before the rate-limit settings existed has exactly
-  // these keys, so later additions to the defaults must not extend this list.
-  const legacyKeys = [
-    "batchSize",
-    "batchChars",
-    "requestTimeoutMs",
-    "initTimeoutMs",
-    "vectorDimension",
-  ];
-
-  return legacyKeys.every((key) => Object.hasOwn(embeddings, key));
+  // A generated file from before the rate-limit and request param settings
+  // existed has exactly these keys, so later additions to the defaults must
+  // not extend this list.
+  return LEGACY_EMBEDDINGS_KEYS.every((key) => Object.hasOwn(embeddings, key));
 }
 
 interface SaveConfigOptions {

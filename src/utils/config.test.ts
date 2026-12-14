@@ -578,6 +578,93 @@ describe("loadConfig", () => {
     expect(second.scraper.security.fileAccess.allowedRoots).toEqual(["$DOCUMENTS"]);
   });
 
+  describe("embeddings request settings", () => {
+    it("send nothing extra by default", () => {
+      const config = loadWithoutFile();
+
+      expect(config.embeddings.documentRequestParams).toEqual({});
+      expect(config.embeddings.queryRequestParams).toEqual({});
+    });
+
+    it("read the params from JSON environment variables", () => {
+      vi.stubEnv(
+        "DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS",
+        '{"input_type":"search_document"}',
+      );
+      vi.stubEnv(
+        "DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS",
+        '{"input_type":"search_query","truncate":"END"}',
+      );
+
+      const config = loadWithoutFile();
+
+      expect(config.embeddings.documentRequestParams).toEqual({
+        input_type: "search_document",
+      });
+      expect(config.embeddings.queryRequestParams).toEqual({
+        input_type: "search_query",
+        truncate: "END",
+      });
+    });
+
+    it("read the params as objects from the config file, and let the environment replace them", () => {
+      const configPath = writeConfigFile(
+        "request-params.yaml",
+        "embeddings:\n  documentRequestParams:\n    input_type: search_document\n  queryRequestParams:\n    input_type: search_query\n",
+      );
+      expect(loadConfig({}, { configPath }).embeddings).toMatchObject({
+        documentRequestParams: { input_type: "search_document" },
+        queryRequestParams: { input_type: "search_query" },
+      });
+
+      vi.stubEnv("DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS", '{"truncate":"START"}');
+
+      expect(loadConfig({}, { configPath }).embeddings.queryRequestParams).toEqual({
+        truncate: "START",
+      });
+    });
+
+    it("treat a blank variable as no params", () => {
+      vi.stubEnv("DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS", "  ");
+
+      expect(loadWithoutFile().embeddings.documentRequestParams).toEqual({});
+    });
+
+    it("reject params that are not a JSON object, naming the setting", () => {
+      const invalid = ["[1]", '"search_document"', "42", "null", "{not json"];
+
+      for (const value of invalid) {
+        vi.stubEnv("DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS", value);
+        expect
+          .soft(() => loadWithoutFile(), value)
+          .toThrow(/embeddings\.queryRequestParams must be a JSON object/);
+      }
+    });
+
+    it("reject params that set a field the server sets itself", () => {
+      for (const key of ["model", "input", "encoding_format", "dimensions"]) {
+        vi.stubEnv("DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS", `{"${key}":"x"}`);
+        expect
+          .soft(() => loadWithoutFile(), key)
+          .toThrow(`embeddings.documentRequestParams must not set ${key}:`);
+      }
+    });
+
+    it("reject invalid params in the config file instead of resetting it to defaults", () => {
+      const configPath = writeConfigFile(
+        "bad-request-params.yaml",
+        "embeddings:\n  documentRequestParams: [1, 2]\n",
+      );
+
+      expect(() => loadConfig({}, { configPath })).toThrow(
+        /embeddings\.documentRequestParams must be a JSON object/,
+      );
+      expect(fs.readdirSync(tmpDir).filter((name) => name.includes(".invalid-"))).toEqual(
+        [],
+      );
+    });
+  });
+
   describe("embeddings.vectorDimension explicitness", () => {
     it("omits generated default vectorDimension from the managed default config", () => {
       const config = loadConfig({}, {});
@@ -610,6 +697,24 @@ describe("loadConfig", () => {
       expect(fs.readFileSync(managedConfigPath(), "utf8")).toContain("vectorDimension");
     });
 
+    it("loads a config file without the new request param keys", () => {
+      const configPath = writeConfigFile(
+        "legacy.yaml",
+        `
+        embeddings:
+          batchSize: 128
+          requestTimeoutMs: 30000
+      `,
+      );
+
+      const config = loadConfig({}, { configPath });
+
+      expect(config.embeddings.batchSize).toBe(128);
+      expect(config.embeddings.requestTimeoutMs).toBe(30000);
+      expect(config.embeddings.documentRequestParams).toEqual({});
+      expect(config.embeddings.queryRequestParams).toEqual({});
+    });
+
     it("migrates legacy generated default vectorDimension to implicit omission", () => {
       fs.mkdirSync(managed.dir, { recursive: true });
       fs.writeFileSync(managedConfigPath(), yaml.stringify(defaults));
@@ -625,11 +730,16 @@ describe("loadConfig", () => {
       expect(content).toContain("docs-mcp-server-managed-vector-dimension-omitted");
     });
 
-    it("migrates a generated file that has only the keys from before the rate-limit settings", () => {
+    it("migrates a generated file that has only the keys from before the rate-limit and request param settings", () => {
       const legacy = structuredClone(defaults) as unknown as {
         embeddings: Record<string, unknown>;
       };
-      for (const key of ["maxTokensPerMinute", "rateLimitRetryBudgetMs"]) {
+      for (const key of [
+        "maxTokensPerMinute",
+        "rateLimitRetryBudgetMs",
+        "documentRequestParams",
+        "queryRequestParams",
+      ]) {
         delete legacy.embeddings[key];
       }
       fs.mkdirSync(managed.dir, { recursive: true });

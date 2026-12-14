@@ -9,13 +9,19 @@ import {
   type OpenAIEmbeddingsParams,
 } from "@langchain/openai";
 import { type AppConfig, DEFAULT_CONFIG } from "../../utils/config";
+import { logger } from "../../utils/logger";
 import { MissingCredentialsError } from "../errors";
 import {
   type EmbeddingProvider,
   SUPPORTED_PROVIDERS,
   splitModelSpec,
 } from "./EmbeddingConfig";
+import {
+  configuredRequestOptions,
+  resolveEmbeddingRequestOptions,
+} from "./EmbeddingRequestOptions";
 import { FixedDimensionEmbeddings } from "./FixedDimensionEmbeddings";
+import { PerModeOpenAIEmbeddings } from "./PerModeOpenAIEmbeddings";
 import { RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 import { rethrowRateLimitErrors } from "./rateLimitErrors";
 
@@ -104,6 +110,11 @@ export function areCredentialsAvailable(provider: EmbeddingProvider): boolean {
  * - AWS: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION (or BEDROCK_AWS_REGION)
  * - Microsoft: AZURE_OPENAI_API_KEY, AZURE_OPENAI_API_INSTANCE_NAME, AZURE_OPENAI_API_DEPLOYMENT_NAME, AZURE_OPENAI_API_VERSION
  *
+ * The OpenAI client applies `embeddings.documentRequestParams` and
+ * `embeddings.queryRequestParams` from `runtime.config`: the first is added to
+ * the body of the requests that embed documents, the second to the requests
+ * that embed queries. Other providers ignore these settings.
+ *
  * @param providerAndModel - The provider and model name in the format "provider:model_name"
  *                          or just "model_name" for OpenAI models.
  * @returns The provider client wrapped in the rate limiter. `runtime.config` sets the limits;
@@ -136,6 +147,16 @@ export function createEmbeddingModel(
   // The rate limiter owns rate-limit retries: the client rethrows a 429 at once.
   const baseConfig = { stripNewLines: true, onFailedAttempt: rethrowRateLimitErrors };
 
+  const requestOptions = resolveEmbeddingRequestOptions(providerAndModel, config);
+  if (provider !== "openai" && config) {
+    const ignored = configuredRequestOptions(config);
+    if (ignored !== "") {
+      logger.warn(
+        `⚠ The ${provider} embedding provider ignores ${ignored}; only the openai provider applies them`,
+      );
+    }
+  }
+
   let embeddings: Embeddings;
 
   switch (provider) {
@@ -166,7 +187,22 @@ export function createEmbeddingModel(
           timeout: requestTimeoutMs,
         },
       };
-      embeddings = new OpenAIEmbeddings(openaiConfig);
+      // Both clients of PerModeOpenAIEmbeddings are built from openaiConfig, so
+      // the rate limit rethrow in baseConfig reaches the document and the query
+      // client. When both param sets are empty the client is a plain
+      // OpenAIEmbeddings.
+      if (
+        Object.keys(requestOptions.documentRequestParams).length === 0 &&
+        Object.keys(requestOptions.queryRequestParams).length === 0
+      ) {
+        embeddings = new OpenAIEmbeddings(openaiConfig);
+      } else {
+        embeddings = new PerModeOpenAIEmbeddings(
+          openaiConfig,
+          requestOptions.documentRequestParams,
+          requestOptions.queryRequestParams,
+        );
+      }
       break;
     }
 

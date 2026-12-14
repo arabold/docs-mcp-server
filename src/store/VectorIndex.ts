@@ -9,6 +9,7 @@ import {
   createEmbeddingModel,
   ModelConfigurationError,
 } from "./embeddings/EmbeddingFactory";
+import { embeddingIdentity } from "./embeddings/EmbeddingRequestOptions";
 import { FixedDimensionEmbeddings } from "./embeddings/FixedDimensionEmbeddings";
 import { RateLimitedEmbeddings } from "./embeddings/RateLimitedEmbeddings";
 import {
@@ -181,6 +182,20 @@ export class VectorIndex {
     persist();
   }
 
+  /**
+   * The identity of the vectors the configured model produces: its
+   * specification, plus the request options (`embeddings.documentRequestParams`)
+   * that differ from their defaults, since they change the vectors of the same
+   * model. This is what the metadata table stores and what a start compares with it.
+   *
+   * @returns The identity, or null when no embedding model is configured.
+   */
+  currentIdentity(): string | null {
+    return this.embeddingConfig
+      ? embeddingIdentity(this.embeddingConfig.modelSpec, this.config.embeddings)
+      : null;
+  }
+
   private getStoredDimensionForCurrentModel(): number | null {
     const config = this.embeddingConfig;
     if (!config) {
@@ -188,7 +203,7 @@ export class VectorIndex {
     }
 
     const stored = this.getMetadata();
-    if (stored.model !== config.modelSpec || stored.dimension === null) {
+    if (stored.model !== this.currentIdentity() || stored.dimension === null) {
       return null;
     }
 
@@ -220,7 +235,10 @@ export class VectorIndex {
       return;
     }
 
-    const currentModel = this.embeddingConfig.modelSpec;
+    const currentModel = embeddingIdentity(
+      this.embeddingConfig.modelSpec,
+      this.config.embeddings,
+    );
     const currentDimension = String(this.dbDimension);
 
     const modelChanged = stored.model !== currentModel;
@@ -310,7 +328,7 @@ export class VectorIndex {
       if (
         !options.ignoreStoredMetadata &&
         stored.model !== null &&
-        stored.model !== config.modelSpec
+        stored.model !== this.currentIdentity()
       ) {
         if (!isVectorDimensionExplicit(this.config) && config.dimensions !== null) {
           this.validateDetectedVectorDimension(
@@ -406,10 +424,13 @@ export class VectorIndex {
         `Embeddings initialized: ${config.provider}:${config.model} (${this.dbDimension}d)`,
       );
 
-      // checkModelChange() has already compared the stored model, so a
+      // checkModelChange() has already compared the stored identity, so a
       // read-only index has nothing to record
       if (!this.readOnly) {
-        this.setMetadata(config.modelSpec, this.dbDimension);
+        this.setMetadata(
+          embeddingIdentity(config.modelSpec, this.config.embeddings),
+          this.dbDimension,
+        );
       }
     } catch (error) {
       this.throwEmbeddingInitializationError(error, config);

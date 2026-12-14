@@ -262,3 +262,34 @@ When the embedding model changes and vectors are invalidated, existing documents
 - **AND** FTS search SHALL continue working for all documents
 - **AND** vector search SHALL return no results until libraries are re-scraped
 - **AND** the system SHALL continue operating in FTS-only mode for those documents until they are re-scraped with the new model
+
+### Requirement: OpenAI Provider Request Parameters
+For the `openai` provider, the system SHALL merge `embeddings.documentRequestParams` into the body of document embedding requests and `embeddings.queryRequestParams` into the body of query embedding requests. Both settings SHALL be JSON objects that do not set a reserved field; other providers SHALL ignore them.
+
+#### Scenario: Document request carries document params
+- **WHEN** `embeddings.documentRequestParams` is `{"input_type":"search_document"}`
+- **AND** a document chunk is embedded
+- **THEN** the request body SHALL include `input_type: "search_document"`
+
+#### Scenario: Query request carries query params
+- **WHEN** `embeddings.queryRequestParams` is `{"input_type":"search_query"}`
+- **AND** a search query is embedded
+- **THEN** the request body SHALL include `input_type: "search_query"`
+
+#### Scenario: Default settings send no extra fields
+- **WHEN** both `documentRequestParams` and `queryRequestParams` are empty objects (or unset)
+- **THEN** document and query requests SHALL contain only `model`, `input`, and `encoding_format`
+
+#### Scenario: Reserved field rejected at startup
+- **WHEN** `embeddings.documentRequestParams` is `{"model":"override"}`
+- **THEN** the system SHALL fail startup with an error that names `embeddings.documentRequestParams` and states that `model`, `input`, `encoding_format`, and `dimensions` are reserved
+
+#### Scenario: Non-object value rejected
+- **WHEN** `embeddings.documentRequestParams` is `"not an object"`
+- **THEN** the system SHALL fail startup with an error that `embeddings.documentRequestParams` must be a JSON object
+
+#### Scenario: Non-openai provider ignores params with warning
+- **WHEN** `embeddings.documentRequestParams` is `{"input_type":"search_document"}`
+- **AND** the embedding model is `aws:amazon.titan-embed-text-v1`
+- **THEN** the system SHALL log a warning that the `aws` provider ignores `documentRequestParams`
+- **AND** startup SHALL proceed normally

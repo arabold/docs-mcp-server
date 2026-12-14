@@ -10,6 +10,7 @@ import { MissingCredentialsError } from "../errors";
 import type { EmbeddingProvider } from "./EmbeddingConfig";
 import { createEmbeddingModel } from "./EmbeddingFactory";
 import { FixedDimensionEmbeddings } from "./FixedDimensionEmbeddings";
+import { PerModeOpenAIEmbeddings } from "./PerModeOpenAIEmbeddings";
 import { RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 
 // Suppress logger output during tests
@@ -298,6 +299,131 @@ describe("createEmbeddingModel", () => {
     });
   });
 
+  describe("request params behind the rate limiter", () => {
+    const DOCUMENT_PARAMS = { input_type: "search_document" };
+    const QUERY_PARAMS = { input_type: "search_query", truncate: "END" };
+
+    /** A provider that records each request body and answers one vector per input. */
+    function startRecordingProvider() {
+      const bodies: Array<Record<string, unknown>> = [];
+      const server = createServer((req, res) => {
+        let raw = "";
+        req.on("data", (chunk) => {
+          raw += chunk;
+        });
+        req.on("end", () => {
+          const body = JSON.parse(raw || "{}") as Record<string, unknown>;
+          bodies.push(body);
+          const inputs = Array.isArray(body.input) ? body.input : [body.input];
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              object: "list",
+              model: "cohere-embed-v4",
+              data: inputs.map((_, index) => ({
+                object: "embedding",
+                index,
+                embedding: [0.1, 0.2, 0.3],
+              })),
+              usage: { prompt_tokens: 1, total_tokens: 1 },
+            }),
+          );
+        });
+      });
+      return { server, bodies };
+    }
+
+    function perModeConfig() {
+      return {
+        ...appConfig.embeddings,
+        documentRequestParams: DOCUMENT_PARAMS,
+        queryRequestParams: QUERY_PARAMS,
+      };
+    }
+
+    test("the limiter wraps the per-mode client", () => {
+      const model = createEmbeddingModel("openai:cohere-embed-v4", {
+        vectorDimension: 3,
+        config: perModeConfig(),
+      });
+
+      expect(unwrap(model)).toBeInstanceOf(PerModeOpenAIEmbeddings);
+    });
+
+    test("a query carries the query params and a document the document params", async () => {
+      const { server, bodies } = startRecordingProvider();
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", () => resolve()),
+      );
+      const { port } = server.address() as AddressInfo;
+
+      try {
+        vi.stubGlobal("process", {
+          env: {
+            OPENAI_API_KEY: "test-openai-key",
+            OPENAI_API_BASE: `http://127.0.0.1:${port}/v1`,
+          },
+        });
+
+        const model = createEmbeddingModel("openai:cohere-embed-v4", {
+          vectorDimension: 3,
+          config: perModeConfig(),
+        });
+        expect(model).toBeInstanceOf(RateLimitedEmbeddings);
+
+        await model.embedQuery("what is a token");
+        await model.embedDocuments(["a document", "another document"]);
+
+        expect(bodies.length).toBeGreaterThanOrEqual(2);
+        const [query, ...documents] = bodies;
+        expect(typeof query.input).toBe("string");
+        expect(query).toMatchObject({ model: "cohere-embed-v4", ...QUERY_PARAMS });
+        for (const document of documents) {
+          expect(Array.isArray(document.input)).toBe(true);
+          expect(document).toMatchObject({
+            model: "cohere-embed-v4",
+            ...DOCUMENT_PARAMS,
+          });
+          expect(document).not.toHaveProperty("truncate");
+        }
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    test("both clients of the per-mode client leave a 429 to the limiter", async () => {
+      const documentClient = unwrap(
+        createEmbeddingModel("openai:cohere-embed-v4", {
+          vectorDimension: 3,
+          config: perModeConfig(),
+        }),
+      );
+      const queryClient: unknown = Reflect.get(documentClient, "queryClient");
+      if (!(queryClient instanceof Embeddings)) {
+        throw new Error("Expected the per-mode client to hold a query client");
+      }
+      expect(queryClient).not.toBe(documentClient);
+
+      for (const client of [documentClient, queryClient]) {
+        const error = Object.assign(new Error("429 Too Many Requests"), {
+          status: 429,
+          headers: { "retry-after": "1" },
+        });
+        let attempts = 0;
+
+        const result = await client.caller
+          .call(async () => {
+            attempts++;
+            throw error;
+          })
+          .catch((thrown: unknown) => thrown);
+
+        expect(result).toBe(error);
+        expect(attempts).toBe(1);
+      }
+    });
+  });
+
   describe("providers that ignore encoding_format", () => {
     /**
      * Stands in for Mistral / LM Studio / Ollama: accepts `encoding_format` and
@@ -367,6 +493,51 @@ describe("createEmbeddingModel", () => {
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
+    });
+  });
+
+  describe("request params warnings", () => {
+    test("warns when request params are set for non-openai providers", async () => {
+      const { logger } = await import("../../utils/logger");
+      const warnSpy = vi.spyOn(logger, "warn");
+
+      const configWithParams = {
+        ...appConfig.embeddings,
+        documentRequestParams: { input_type: "search_document" },
+        queryRequestParams: { input_type: "search_query" },
+      };
+      const runtimeWithParams = {
+        vectorDimension: appConfig.embeddings.vectorDimension,
+        config: configWithParams,
+      };
+
+      createEmbeddingModel("aws:amazon.titan-embed-text-v1", runtimeWithParams);
+      expect(warnSpy).toHaveBeenCalledOnce();
+      expect(warnSpy.mock.calls[0][0]).toMatch(
+        /documentRequestParams.*queryRequestParams/,
+      );
+
+      warnSpy.mockClear();
+      createEmbeddingModel("gemini:gemini-embedding-001", runtimeWithParams);
+      expect(warnSpy).toHaveBeenCalledOnce();
+      expect(warnSpy.mock.calls[0][0]).toMatch(
+        /documentRequestParams.*queryRequestParams/,
+      );
+
+      warnSpy.mockRestore();
+    });
+
+    test("does not warn when request params are defaults", async () => {
+      const { logger } = await import("../../utils/logger");
+      const warnSpy = vi.spyOn(logger, "warn");
+
+      createEmbeddingModel("aws:amazon.titan-embed-text-v1", runtimeConfig);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      createEmbeddingModel("gemini:gemini-embedding-001", runtimeConfig);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
     });
   });
 });
