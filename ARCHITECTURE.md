@@ -198,6 +198,8 @@ A crawl that ends early, because an item failed or the job was cancelled, aborts
 
 Playwright's headless shell is the default binary. Installs made with `playwright install --no-shell` have only the full Chromium build, and the launch falls back to it. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` overrides both. When neither of Playwright's builds is installed, a system Chromium (`/usr/lib/chromium/chromium`, `/usr/bin/chromium` or `/usr/bin/chromium-browser`) is used if one exists.
 
+`FetchUrlTool` serves the `fetch_url` tool and the `fetch-url` command. It owns one fetcher and one set of pipelines, and with them one browser, which concurrent calls share. The tool counts the calls in flight and closes the fetcher and pipelines as soon as the last one has finished, so a call that finishes never closes the browser of one that is still rendering. Nothing stays open between calls. A call that arrives while a close is running waits for it and then starts a fresh browser.
+
 Commands that can launch a browser in their own process (the default server, `mcp`, `worker`, `fetch-url`, and `scrape`, `refresh` and `web` without `--server-url`) make sure one is installed before they start. Either of Playwright's builds counts. When both are missing, the command installs the headless shell with the CLI of the bundled Playwright, so the revision matches what the launch looks for. The install runs with `--no-remove`, because another process may be running browsers that Playwright would otherwise delete as unused.
 
 #### Sub-resource blocklist
