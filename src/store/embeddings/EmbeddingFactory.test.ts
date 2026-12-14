@@ -241,4 +241,49 @@ describe("createEmbeddingModel", () => {
       }
     });
   });
+
+  describe("request params warnings", () => {
+    test("warns when request params are set for non-openai providers", async () => {
+      const { logger } = await import("../../utils/logger");
+      const warnSpy = vi.spyOn(logger, "warn");
+
+      const configWithParams = {
+        ...appConfig.embeddings,
+        documentRequestParams: { input_type: "search_document" },
+        queryRequestParams: { input_type: "search_query" },
+      };
+      const runtimeWithParams = {
+        vectorDimension: appConfig.embeddings.vectorDimension,
+        config: configWithParams,
+      };
+
+      createEmbeddingModel("aws:amazon.titan-embed-text-v1", runtimeWithParams);
+      expect(warnSpy).toHaveBeenCalledOnce();
+      expect(warnSpy.mock.calls[0][0]).toMatch(
+        /documentRequestParams.*queryRequestParams/,
+      );
+
+      warnSpy.mockClear();
+      createEmbeddingModel("gemini:gemini-embedding-001", runtimeWithParams);
+      expect(warnSpy).toHaveBeenCalledOnce();
+      expect(warnSpy.mock.calls[0][0]).toMatch(
+        /documentRequestParams.*queryRequestParams/,
+      );
+
+      warnSpy.mockRestore();
+    });
+
+    test("does not warn when request params are defaults", async () => {
+      const { logger } = await import("../../utils/logger");
+      const warnSpy = vi.spyOn(logger, "warn");
+
+      createEmbeddingModel("aws:amazon.titan-embed-text-v1", runtimeConfig);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      createEmbeddingModel("gemini:gemini-embedding-001", runtimeConfig);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+    });
+  });
 });

@@ -9,13 +9,19 @@ import {
   type OpenAIEmbeddingsParams,
 } from "@langchain/openai";
 import type { AppConfig } from "../../utils/config";
+import { logger } from "../../utils/logger";
 import { MissingCredentialsError } from "../errors";
 import {
   type EmbeddingProvider,
   SUPPORTED_PROVIDERS,
   splitModelSpec,
 } from "./EmbeddingConfig";
+import {
+  configuredRequestOptions,
+  resolveEmbeddingRequestOptions,
+} from "./EmbeddingRequestOptions";
 import { FixedDimensionEmbeddings } from "./FixedDimensionEmbeddings";
+import { PerModeOpenAIEmbeddings } from "./PerModeOpenAIEmbeddings";
 
 /**
  * Error thrown when an invalid or unsupported embedding provider is specified.
@@ -102,6 +108,11 @@ export function areCredentialsAvailable(provider: EmbeddingProvider): boolean {
  * - AWS: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION (or BEDROCK_AWS_REGION)
  * - Microsoft: AZURE_OPENAI_API_KEY, AZURE_OPENAI_API_INSTANCE_NAME, AZURE_OPENAI_API_DEPLOYMENT_NAME, AZURE_OPENAI_API_VERSION
  *
+ * The OpenAI client applies `embeddings.documentRequestParams` and
+ * `embeddings.queryRequestParams` from `runtime.config`: the first is added to
+ * the body of the requests that embed documents, the second to the requests
+ * that embed queries. Other providers ignore these settings.
+ *
  * @param providerAndModel - The provider and model name in the format "provider:model_name"
  *                          or just "model_name" for OpenAI models.
  * @returns A configured instance of the appropriate Embeddings implementation.
@@ -130,7 +141,15 @@ export function createEmbeddingModel(
   const { provider, model } = splitModelSpec(providerAndModel);
 
   // Default configuration for each provider
-  const baseConfig = { stripNewLines: true };
+  const requestOptions = resolveEmbeddingRequestOptions(providerAndModel, config);
+  if (provider !== "openai" && config) {
+    const ignored = configuredRequestOptions(config);
+    if (ignored !== "") {
+      logger.warn(
+        `⚠️ The ${provider} embedding provider ignores ${ignored}; only the openai provider applies them`,
+      );
+    }
+  }
 
   switch (provider) {
     case "openai": {
@@ -139,11 +158,10 @@ export function createEmbeddingModel(
       }
       const apiKey = process.env.OPENAI_API_KEY;
       const baseURL = process.env.OPENAI_API_BASE;
-      const config: Partial<OpenAIEmbeddingsParams> & {
+      const clientConfig: Partial<OpenAIEmbeddingsParams> & {
         apiKey?: string;
         configuration?: ClientOptions;
       } = {
-        ...baseConfig,
         apiKey,
         modelName: model,
         batchSize: 512, // OpenAI supports large batches
@@ -160,7 +178,19 @@ export function createEmbeddingModel(
           timeout: requestTimeoutMs,
         },
       };
-      return new OpenAIEmbeddings(config);
+      // When both param sets are empty, return a plain OpenAIEmbeddings so the
+      // default path is literally main's
+      if (
+        Object.keys(requestOptions.documentRequestParams).length === 0 &&
+        Object.keys(requestOptions.queryRequestParams).length === 0
+      ) {
+        return new OpenAIEmbeddings(clientConfig);
+      }
+      return new PerModeOpenAIEmbeddings(
+        clientConfig,
+        requestOptions.documentRequestParams,
+        requestOptions.queryRequestParams,
+      );
     }
 
     case "vertex": {
@@ -168,7 +198,6 @@ export function createEmbeddingModel(
         throw new MissingCredentialsError("vertex", ["GOOGLE_APPLICATION_CREDENTIALS"]);
       }
       return new VertexAIEmbeddings({
-        ...baseConfig,
         model: model, // e.g., "text-embedding-004"
       });
     }
@@ -180,7 +209,6 @@ export function createEmbeddingModel(
       // Create base embeddings and wrap with FixedDimensionEmbeddings since Gemini
       // supports MRL (Matryoshka Representation Learning) for safe truncation
       const baseEmbeddings = new GoogleGenerativeAIEmbeddings({
-        ...baseConfig,
         apiKey: process.env.GOOGLE_API_KEY,
         model: model, // e.g., "gemini-embedding-exp-03-07"
       });
@@ -227,7 +255,6 @@ export function createEmbeddingModel(
           : undefined;
 
       return new BedrockEmbeddings({
-        ...baseConfig,
         model: model, // e.g., "amazon.titan-embed-text-v1"
         region,
         ...(credentials ? { credentials } : {}),
@@ -256,7 +283,6 @@ export function createEmbeddingModel(
       }
 
       return new AzureOpenAIEmbeddings({
-        ...baseConfig,
         azureOpenAIApiKey: process.env.AZURE_OPENAI_API_KEY,
         azureOpenAIApiInstanceName: process.env.AZURE_OPENAI_API_INSTANCE_NAME,
         azureOpenAIApiDeploymentName: process.env.AZURE_OPENAI_API_DEPLOYMENT_NAME,

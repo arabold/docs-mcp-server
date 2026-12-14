@@ -115,6 +115,44 @@ npx @arabold/docs-mcp-server@latest
 
 The deployment named in `AZURE_OPENAI_API_DEPLOYMENT_NAME` answers the requests. After `microsoft:`, give the model that deployment runs: the server uses the name to look up the vector dimension and to detect a model change.
 
+## Request Parameters
+
+An OpenAI-compatible endpoint can take fields that OpenAI's own API does not define. The server adds the fields you configure to the body of each embedding request, separately for documents and for search queries:
+
+- `embeddings.documentRequestParams` applies to the requests that embed chunks while indexing;
+- `embeddings.queryRequestParams` applies to the request that embeds a search query.
+
+Document and query params belong together: for example Cohere's `search_document` with `search_query`. Both default to nothing, so a request carries only the model, the input and the encoding format. Only the OpenAI provider and OpenAI-compatible servers apply them; the other providers ignore them, and the server logs a warning at startup when you set them for one of those. A setting must not name `model`, `input`, `encoding_format` or `dimensions`: the server sets those itself, and it refuses to start when a setting does.
+
+Set only fields your endpoint accepts: a server may reject a request with a field it does not know.
+
+Changing `documentRequestParams` changes the vectors of the same model, so the server treats it as a [model change](#changing-the-model) and asks for confirmation. Changing `queryRequestParams` takes effect on the next start without re-embedding.
+
+### Cohere Embed v4 through an OpenAI-compatible gateway
+
+Cohere's embedding models expect `input_type`: `search_document` for indexed text and `search_query` for queries. Some OpenAI-compatible gateways pass the field through, and others fill in a default or reject requests without it.
+
+```bash
+OPENAI_API_KEY="your-gateway-token" \
+OPENAI_API_BASE="https://gateway.example.com/v1" \
+DOCS_MCP_EMBEDDING_MODEL="openai:cohere-embed-v4" \
+DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS='{"input_type":"search_document"}' \
+DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS='{"input_type":"search_query"}' \
+npx @arabold/docs-mcp-server@latest
+```
+
+The same in the config file:
+
+```yaml
+app:
+  embeddingModel: openai:cohere-embed-v4
+embeddings:
+  documentRequestParams:
+    input_type: search_document
+  queryRequestParams:
+    input_type: search_query
+```
+
 ## Vector Dimension
 
 Every vector in the database has the same length, the vector dimension. By default the server uses the model's own dimension. It knows the dimension of common models, such as 1536 for `text-embedding-3-small`. For any other model, it sends one test embedding at startup, within `embeddings.initTimeoutMs`, and stores the result in the database so later starts skip the test.
@@ -123,7 +161,7 @@ To fix the dimension instead, set `embeddings.vectorDimension` in the config fil
 
 ## Changing the Model
 
-Vectors from different models, or of different dimensions, cannot be compared. The database records the model and dimension in use, and the server checks them at every start.
+Vectors from different models, or of different dimensions, cannot be compared. The database records the model and dimension in use, and the server checks them at every start. The same holds when you change `embeddings.documentRequestParams` of the OpenAI provider: the vectors of the model change, so the database records those settings with the model name, and a start with different settings asks for confirmation like a new model. The prompt then lists the settings after the model name, for example `openai:cohere-embed-v4 [documentRequestParams={"input_type":"search_document"}]`. A database written with the default settings keeps its record, so upgrading changes nothing. Changing `embeddings.queryRequestParams` takes effect on the next start without re-embedding.
 
 When they changed, a server started in a terminal (the default command, `mcp` or `worker`) asks for confirmation:
 

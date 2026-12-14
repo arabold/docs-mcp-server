@@ -508,6 +508,113 @@ describe("VectorIndex - Embedding Model Change Safety", () => {
     });
   });
 
+  describe("embedding request settings", () => {
+    const MODEL = "openai:cohere-embed-v4";
+    const SPLIT = {
+      documentRequestParams: { input_type: "search_document" },
+      queryRequestParams: { input_type: "search_query" },
+    };
+
+    /** Opens the store at `dbPath` with the given `embeddings` settings. */
+    async function openWith(
+      dbPath: string,
+      settings: Partial<AppConfig["embeddings"]> = {},
+    ): Promise<DocumentStore> {
+      const cfg = loadConfig();
+      cfg.app.embeddingModel = MODEL;
+      Object.assign(cfg.embeddings, settings);
+      const opened = new DocumentStore(dbPath, cfg);
+      await opened.initialize();
+      return opened;
+    }
+
+    it("stores the plain model specification when every setting has its default", async () => {
+      store = await openWith(join(tempDir, "plain.sqlite"));
+
+      expect(store.getEmbeddingMetadata().model).toBe(MODEL);
+    });
+
+    it("stores the settings that change the vectors with the model", async () => {
+      store = await openWith(join(tempDir, "split.sqlite"), SPLIT);
+
+      expect(store.getEmbeddingMetadata().model).toBe(
+        `${MODEL} [documentRequestParams={"input_type":"search_document"}]`,
+      );
+    });
+
+    it.each([
+      ["adding the params", {}, SPLIT],
+      ["removing the params", SPLIT, {}],
+      [
+        "changing a document param",
+        SPLIT,
+        { ...SPLIT, documentRequestParams: { input_type: "classification" } },
+      ],
+    ] as const)(
+      "detects a change of document params as a model change: %s",
+      async (label, from, to) => {
+        const dbPath = join(tempDir, `changing-${label.replace(/\s+/g, "-")}.sqlite`);
+        rmSync(dbPath, { force: true });
+        store = await openWith(dbPath, from);
+        await store.shutdown();
+
+        const error = await openWith(dbPath, to).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(EmbeddingModelChangedError);
+      },
+    );
+
+    it("starts without a prompt when the settings are unchanged", async () => {
+      const dbPath = join(tempDir, "unchanged.sqlite");
+      store = await openWith(dbPath, SPLIT);
+      await store.shutdown();
+
+      store = await openWith(dbPath, SPLIT);
+
+      expect(() => store.checkEmbeddingModelChange()).not.toThrow();
+    });
+
+    it("does not trigger a model change when only queryRequestParams changes", async () => {
+      const dbPath = join(tempDir, "query-change.sqlite");
+      store = await openWith(dbPath, SPLIT);
+      await store.shutdown();
+
+      store = await openWith(dbPath, {
+        ...SPLIT,
+        queryRequestParams: { input_type: "classification" },
+      });
+
+      expect(() => store.checkEmbeddingModelChange()).not.toThrow();
+    });
+
+    it("keeps a database written before the settings existed", async () => {
+      const dbPath = join(tempDir, "legacy.sqlite");
+      store = await openWith(dbPath);
+      store.setEmbeddingMetadata(MODEL, 1536);
+      await store.shutdown();
+
+      store = await openWith(dbPath);
+
+      expect(store.getEmbeddingMetadata().model).toBe(MODEL);
+    });
+
+    it("ignores the settings for a provider that does not apply them", async () => {
+      const dbPath = join(tempDir, "titan.sqlite");
+      vi.stubEnv("AWS_PROFILE", "test");
+      vi.stubEnv("BEDROCK_AWS_REGION", "us-east-1");
+
+      const cfg = loadConfig();
+      cfg.app.embeddingModel = "aws:amazon.titan-embed-text-v2:0";
+      cfg.embeddings.documentRequestParams = SPLIT.documentRequestParams;
+      store = new DocumentStore(dbPath, cfg);
+      await store.initialize();
+
+      expect(store.getEmbeddingMetadata().model).toBe("aws:amazon.titan-embed-text-v2:0");
+
+      vi.unstubAllEnvs();
+    });
+  });
+
   it("invalidateAllVectors drops every embedding and records the new model and dimension", async () => {
     store = await createStore("openai:text-embedding-3-small");
     await store.addDocuments(
