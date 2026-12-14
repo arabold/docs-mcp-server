@@ -293,7 +293,7 @@ export async function searchVersionContent(
       embedding = await embedQuery(query);
     } catch (error) {
       logger.warn(
-        `Query embedding failed; falling back to full-text search: ${error instanceof Error ? error.message : String(error)}`,
+        `⚠️  Query embedding failed; falling back to full-text search: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }

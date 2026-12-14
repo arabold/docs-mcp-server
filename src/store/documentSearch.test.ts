@@ -253,9 +253,32 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
       expect(fallbackResults[0].fts_rank).toBe(1);
       expect(fallbackResults[0].vec_rank).toBeUndefined();
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("falling back to full-text search"),
+        expect.stringMatching(/^⚠️ {2}.*falling back to full-text search.*ECONNREFUSED/),
       );
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("ECONNREFUSED"));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("resumes vector search on the next query after a query embedding failure", async () => {
+    await store.addDocuments(
+      "fallbacklib",
+      "1.0.0",
+      1,
+      createScrapeResult(
+        "JavaScript Programming Guide",
+        "https://example.com/js-guide",
+        "JavaScript programming tutorial with code examples and functions",
+      ),
+    );
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
+      new Error("ECONNREFUSED"),
+    );
+
+    try {
+      await store.findByContent("fallbacklib", "1.0.0", "JavaScript programming", 10);
 
       const recoveredResults = await store.findByContent(
         "fallbacklib",
