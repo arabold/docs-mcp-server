@@ -161,6 +161,47 @@ Line 6 with multiple blank lines above`,
     expect(chunks.join("")).toBe(text);
   });
 
+  describe("short paragraphs", () => {
+    const paragraph = Array(19).fill("word").join(" ");
+    const body = Array.from({ length: 60 }, (_, i) => `${i} ${paragraph}`).join("\n\n");
+    const largeSplitter = new TextContentSplitter({ chunkSize: 5000 });
+
+    it.each(["]", "}", "ok"])("keeps a final paragraph of %s", async (tail) => {
+      const text = `${body}\n\n${tail}`;
+
+      const chunks = await largeSplitter.split(text);
+
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.join("")).toBe(text);
+    });
+
+    it("keeps a short paragraph in the middle", async () => {
+      const text = `${body}\n\n]\n\n${body}`;
+
+      const chunks = await largeSplitter.split(text);
+
+      expect(chunks.join("")).toBe(text);
+    });
+
+    it("emits no blank chunk for leading blank lines", async () => {
+      const text = `\n\n${body}`;
+
+      const chunks = await largeSplitter.split(text);
+
+      expect(chunks.some((chunk) => chunk.trim() === "")).toBe(false);
+      expect(chunks.join("")).toBe(text);
+    });
+
+    it("emits no blank chunk for trailing blank lines and spaces", async () => {
+      const text = `${body}\n\n  `;
+
+      const chunks = await largeSplitter.split(text);
+
+      expect(chunks.some((chunk) => chunk.trim() === "")).toBe(false);
+      expect(chunks.join("")).toBe(text);
+    });
+  });
+
   describe("fence balance", () => {
     it("keeps every fenced code block intact and the chunks lossless", async () => {
       const cases: Array<[label: string, chunkSize: number, text: string]> = [
