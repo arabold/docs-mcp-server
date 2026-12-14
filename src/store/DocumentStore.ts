@@ -477,7 +477,8 @@ export class DocumentStore {
   async resolveModelChange(): Promise<void> {
     await this.vectorIndex.resolveEffectiveDimension({ ignoreStoredMetadata: true });
 
-    const currentModel = this.config.app.embeddingModel;
+    const currentModel =
+      this.vectorIndex.currentIdentity() ?? this.config.app.embeddingModel;
     const currentDimension = this.vectorIndex.dimension;
 
     // Invalidate all existing vectors and update metadata
