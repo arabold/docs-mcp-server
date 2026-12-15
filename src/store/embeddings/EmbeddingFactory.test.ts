@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { BedrockEmbeddings } from "@langchain/aws";
-import type { Embeddings } from "@langchain/core/embeddings";
+import { Embeddings } from "@langchain/core/embeddings";
 import { VertexAIEmbeddings } from "@langchain/google-vertexai";
 import { AzureOpenAIEmbeddings, OpenAIEmbeddings } from "@langchain/openai";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,6 +10,7 @@ import { MissingCredentialsError } from "../errors";
 import type { EmbeddingProvider } from "./EmbeddingConfig";
 import { createEmbeddingModel } from "./EmbeddingFactory";
 import { FixedDimensionEmbeddings } from "./FixedDimensionEmbeddings";
+import { RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 
 // Suppress logger output during tests
 
@@ -42,6 +43,29 @@ afterEach(() => {
   vi.stubGlobal("process", { env: originalEnv });
   vi.resetModules();
 });
+
+/** Returns the provider client inside the rate limiter. */
+function unwrap(model: Embeddings): Embeddings {
+  expect(model).toBeInstanceOf(RateLimitedEmbeddings);
+  if (!(model instanceof RateLimitedEmbeddings)) {
+    throw new Error("Expected the client to be wrapped in the rate limiter");
+  }
+  return model.wrappedClient;
+}
+
+/** Returns the retry caller of a provider client, looking through the dimension wrapper. */
+function callerOf(client: Embeddings): Embeddings["caller"] {
+  const inner = client instanceof FixedDimensionEmbeddings ? innerOf(client) : client;
+  return inner.caller;
+}
+
+function innerOf(client: FixedDimensionEmbeddings): Embeddings {
+  const inner: unknown = Reflect.get(client, "embeddings");
+  if (!(inner instanceof Embeddings)) {
+    throw new Error("Expected the dimension wrapper to hold a client");
+  }
+  return inner;
+}
 
 describe("createEmbeddingModel", () => {
   /** A client class `toBeInstanceOf` can check. */
@@ -120,9 +144,9 @@ describe("createEmbeddingModel", () => {
     ];
 
     for (const [label, spec, client, fields] of cases) {
-      const model = createEmbeddingModel(spec, runtimeConfig);
-      expect.soft(model, label).toBeInstanceOf(client);
-      expect.soft(model, label).toMatchObject(fields);
+      const unwrapped = unwrap(createEmbeddingModel(spec, runtimeConfig));
+      expect.soft(unwrapped, label).toBeInstanceOf(client);
+      expect.soft(unwrapped, label).toMatchObject(fields);
     }
   });
 
@@ -164,9 +188,118 @@ describe("createEmbeddingModel", () => {
       },
     });
     const model = createEmbeddingModel("aws:amazon.titan-embed-text-v1", runtimeConfig);
-    expect(model).toBeInstanceOf(BedrockEmbeddings);
-    expect(model).toMatchObject({
+    const unwrapped = unwrap(model);
+    expect(unwrapped).toBeInstanceOf(BedrockEmbeddings);
+    expect(unwrapped).toMatchObject({
       model: "amazon.titan-embed-text-v1",
+    });
+  });
+
+  describe("rate limiter", () => {
+    test("wraps the client when no config is given", () => {
+      const model = createEmbeddingModel("openai:text-embedding-3-small", {
+        vectorDimension: 1536,
+      });
+
+      expect(unwrap(model)).toBeInstanceOf(OpenAIEmbeddings);
+    });
+
+    test("applies the limits of the given config", async () => {
+      const model = createEmbeddingModel("openai:text-embedding-3-small", {
+        vectorDimension: 1536,
+        config: { ...appConfig.embeddings, maxConcurrentTexts: 2, queryReservedTexts: 0 },
+      });
+      const client = unwrap(model);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const embedDocuments = vi
+        .spyOn(client, "embedDocuments")
+        .mockImplementation(async (texts) => {
+          await held;
+          return texts.map(() => [1]);
+        });
+
+      const results = [
+        model.embedDocuments(["a", "b"]),
+        model.embedDocuments(["c", "d"]),
+      ];
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(embedDocuments).toHaveBeenCalledTimes(1);
+
+      release();
+      await Promise.all(results);
+      expect(embedDocuments).toHaveBeenCalledTimes(2);
+    });
+
+    describe("client retries", () => {
+      const rateLimited = () =>
+        Object.assign(new Error("429 Too Many Requests"), {
+          status: 429,
+          headers: { "retry-after": "1" },
+        });
+
+      test.each(["openai", "vertex", "gemini", "aws", "microsoft"] as const)(
+        "the %s client does not retry a 429, which is left to the limiter",
+        async (provider) => {
+          const caller = callerOf(
+            unwrap(createEmbeddingModel(PROVIDER_CLIENTS[provider].spec, runtimeConfig)),
+          );
+          const error = rateLimited();
+          let attempts = 0;
+
+          const result = await caller
+            .call(async () => {
+              attempts++;
+              throw error;
+            })
+            .catch((thrown: unknown) => thrown);
+
+          expect(result).toBe(error);
+          expect(attempts).toBe(1);
+        },
+      );
+
+      test("the client still retries a server error", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const caller = callerOf(
+            unwrap(createEmbeddingModel("openai:text-embedding-3-small", runtimeConfig)),
+          );
+          let attempts = 0;
+
+          const result = caller.call(async () => {
+            attempts++;
+            if (attempts === 1) {
+              throw Object.assign(new Error("Internal Server Error"), { status: 500 });
+            }
+            return "ok";
+          });
+          await vi.advanceTimersByTimeAsync(10_000);
+
+          expect(await result).toBe("ok");
+          expect(attempts).toBe(2);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      test("the client does not retry an authentication error", async () => {
+        const caller = callerOf(
+          unwrap(createEmbeddingModel("openai:text-embedding-3-small", runtimeConfig)),
+        );
+        let attempts = 0;
+
+        await caller
+          .call(async () => {
+            attempts++;
+            throw Object.assign(new Error("Unauthorized"), { status: 401 });
+          })
+          .catch(() => undefined);
+
+        expect(attempts).toBe(1);
+      });
     });
   });
 
