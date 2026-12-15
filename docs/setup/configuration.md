@@ -399,6 +399,10 @@ Settings for generating vector embeddings. [Embedding Models](../guides/embeddin
 | `requestTimeoutMs` | `30000` | Timeout for each request to OpenAI or an OpenAI-compatible server (ms). |
 | `initTimeoutMs` | `30000` | Timeout for the test embedding that detects the dimension of a model the server does not know (ms). |
 | `vectorDimension` | `1536` | Dimension of the stored vectors. A positive integer. Without an explicit value, the server uses the model's own dimension. Changing it asks for confirmation on the next start. See [Vector Dimension](../guides/embedding-models.md#vector-dimension). |
+| `maxConcurrentTexts` | `10000` | Maximum number of texts in flight in this process, queries and documents together. A positive integer. A document batch that does not fit the bound runs when nothing else is in flight. With default scraper settings, at most 900 texts are in flight, so the bound stays idle until you raise concurrency. |
+| `maxTokensPerMinute` | - | Token budget per minute for document embedding calls. A positive integer. Tokens are estimated from the text length, about four characters per token, so the budget is approximate. Unset means no budget. See [Rate Limits](../guides/embedding-models.md#rate-limits). |
+| `queryReservedTexts` | `1` | Texts that query embeddings can use even when document calls fill the bound, so search is not queued behind indexing. A non-negative integer lower than `maxConcurrentTexts`; the server refuses to start with any other value. |
+| `rateLimitRetryBudgetMs` | `300000` | Time in milliseconds that a call keeps retrying after its first rate limit error. Then the call fails with that error. A positive integer. |
 
 ### Search (`search`)
 

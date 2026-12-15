@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Embeddings } from "@langchain/core/embeddings";
+import { Embeddings } from "@langchain/core/embeddings";
 import {
   afterEach,
   beforeEach,
@@ -17,6 +17,8 @@ import { type AppConfig, loadConfig, markVectorDimensionSource } from "../utils/
 import { logger } from "../utils/logger";
 import { DocumentStore } from "./DocumentStore";
 import { EmbeddingConfig } from "./embeddings/EmbeddingConfig";
+import { createEmbeddingModel } from "./embeddings/EmbeddingFactory";
+import { RateLimitedEmbeddings } from "./embeddings/RateLimitedEmbeddings";
 import { DimensionError, EmbeddingModelChangedError, StoreError } from "./errors";
 
 const mockEmbeddingDimension = vi.hoisted(() => ({ value: 1536 }));
@@ -47,7 +49,7 @@ vi.mock("./embeddings/EmbeddingFactory", async () => {
 
   return {
     ...actual,
-    createEmbeddingModel: () => ({
+    createEmbeddingModel: vi.fn(() => ({
       embedQuery: vi.fn(async (text: string) => {
         mockEmbeddingCalls.query += 1;
         return deterministicVector(text);
@@ -56,7 +58,7 @@ vi.mock("./embeddings/EmbeddingFactory", async () => {
         mockEmbeddingCalls.documents += 1;
         return texts.map(deterministicVector);
       }),
-    }),
+    })),
   };
 });
 
@@ -389,6 +391,95 @@ describe("VectorIndex - Batch Processing and Retry", () => {
       ).rejects.toThrow("maximum context length exceeded");
 
       expect(mockEmbedDocuments).toHaveBeenCalled();
+    });
+
+    it("stores the vectors for chunks that succeed after a size error splits them", async () => {
+      mockEmbedDocuments.mockImplementation(async (texts: string[]) => {
+        if (texts.length > 2) {
+          throw new Error("maximum context length exceeded");
+        }
+        return texts.map(() => new Array(1536).fill(0.1));
+      });
+
+      const result = createScrapeResult("Split Success", "https://example.com/split", "");
+      result.chunks = [1, 2, 3, 4].map((n) => ({
+        types: ["text"],
+        content: `Chunk ${n}`,
+        section: { level: 0, path: [`s${n}`] },
+      }));
+
+      await store.addDocuments("splitsuccess", "1.0.0", 1, result);
+
+      const { chunks } = await store.listVersionChunks("splitsuccess", "1.0.0", {
+        limit: 10,
+      });
+      expect(chunks.map((chunk) => chunk.hasEmbedding)).toEqual([true, true, true, true]);
+    });
+
+    it("retries a 429 and stores the vectors on success", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      let documentCalls = 0;
+      class ThrottledOnceEmbeddings extends Embeddings {
+        constructor() {
+          super({});
+        }
+        async embedQuery(): Promise<number[]> {
+          return new Array(1536).fill(0.1);
+        }
+        async embedDocuments(texts: string[]): Promise<number[][]> {
+          documentCalls++;
+          if (documentCalls === 1) {
+            throw Object.assign(new Error("429 Too Many Requests"), { status: 429 });
+          }
+          return texts.map(() => new Array(1536).fill(0.1));
+        }
+      }
+      // The store gets its limiter from the limits VectorIndex hands the factory.
+      vi.mocked(createEmbeddingModel).mockImplementationOnce((_spec, runtime) => {
+        if (!runtime?.config) {
+          throw new Error("VectorIndex did not pass the embeddings config");
+        }
+        return new RateLimitedEmbeddings(new ThrottledOnceEmbeddings(), runtime.config);
+      });
+      const throttledStore = new DocumentStore(":memory:", appConfig);
+      try {
+        await throttledStore.initialize();
+
+        const added = throttledStore.addDocuments(
+          "ratelimitretry",
+          "1.0.0",
+          1,
+          createScrapeResult(
+            "Rate Limit Retry",
+            "https://example.com/ratelimit",
+            "content",
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        await added;
+
+        const { chunks } = await throttledStore.listVersionChunks(
+          "ratelimitretry",
+          "1.0.0",
+          { limit: 10 },
+        );
+        expect(chunks.map((chunk) => chunk.hasEmbedding)).toEqual([true]);
+        expect(documentCalls).toBe(2);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        await throttledStore.shutdown();
+      }
+    });
+  });
+
+  describe("Embedding Client Creation", () => {
+    it("passes the embeddings config to the factory", () => {
+      const options = vi.mocked(createEmbeddingModel).mock.calls.at(-1)?.[1];
+
+      expect(options?.config).toBe(appConfig.embeddings);
+      expect(options?.vectorDimension).toBe(appConfig.embeddings.vectorDimension);
     });
   });
 });
