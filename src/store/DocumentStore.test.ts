@@ -1258,6 +1258,36 @@ describe("DocumentStore - Markdown representation precedence", () => {
       expect.soft(await storedContent(), type).toEqual([`second ${type}`]);
     }
   });
+
+  it("keeps stored HTML chunks when an empty competing markdown twin arrives", async () => {
+    await store.addDocuments("lib", "1.0", 0, resultWith("text/html", "rich html body"));
+    await store.addEmptyPage("lib", "1.0", 0, {
+      url: "https://example.com/guide",
+      contentUrl: "https://example.com/guide.md",
+      title: "",
+      sourceContentType: "text/markdown",
+      contentType: "text/markdown",
+      etag: null,
+      lastModified: null,
+      isAdditionalRepresentation: true,
+    });
+
+    expect(await storedContent()).toEqual(["rich html body"]);
+  });
+
+  it("still clears chunks when a non-competing later crawl reports the page is empty", async () => {
+    await store.addDocuments("lib", "1.0", 0, resultWith("text/html", "rich html body"));
+    await store.addEmptyPage("lib", "1.0", 0, {
+      url: "https://example.com/guide",
+      title: "",
+      sourceContentType: "text/markdown",
+      contentType: "text/markdown",
+      etag: null,
+      lastModified: null,
+    });
+
+    expect(await storedContent()).toEqual([]);
+  });
 });
 
 describe("DocumentStore - concurrent writes to one identity", () => {
