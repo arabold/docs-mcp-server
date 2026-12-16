@@ -227,6 +227,9 @@ export class DocumentStore {
       deleteDocumentsByPageId: this.db.prepare<[number]>(
         "DELETE FROM documents WHERE page_id = ?",
       ),
+      hasDocumentsByPageId: this.db.prepare<[number]>(
+        "SELECT 1 FROM documents WHERE page_id = ? LIMIT 1",
+      ),
       deletePage: this.db.prepare<[number]>("DELETE FROM pages WHERE id = ?"),
       deletePages: this.db.prepare<[string, string]>(
         `DELETE FROM pages 
@@ -1238,10 +1241,17 @@ export class DocumentStore {
         | PageIdRow
         | undefined;
 
-      // An empty representation is still a representation, and it competes on
-      // the same terms: an HTML twin that extracted nothing must not erase the
-      // Markdown this crawl already stored under the same identity.
+      // An empty additional representation reached during the same crawl must
+      // not erase an already-stored representation that has indexed chunks —
+      // even when the empty twin carries a preferred MIME type (e.g. an empty
+      // `.md` twin arriving after a rich HTML page). A plain (non-competing)
+      // write from a later crawl still clears chunks normally.
+      const storedHasContent =
+        current !== undefined &&
+        page.isAdditionalRepresentation === true &&
+        this.statements.hasDocumentsByPageId.get(current.id) !== undefined;
       if (
+        storedHasContent ||
         losesToStoredRepresentation(
           current,
           page.sourceContentType,
