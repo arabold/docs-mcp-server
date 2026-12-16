@@ -6,6 +6,7 @@ import { type ArchiveAdapter, getArchiveAdapter } from "../../utils/archive";
 import type { AppConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
+import type { UrlNormalizerOptions } from "../../utils/url";
 import { FileFetcher } from "../fetcher";
 import { FetchStatus, type RawContent } from "../fetcher/types";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
@@ -99,6 +100,19 @@ export class LocalFileStrategy extends BaseScraperStrategy {
     this.fileFetcher = new FileFetcher(config.scraper);
     this.pipelines = PipelineFactory.createStandardPipelines(config);
     this.accessPolicy = new ScraperAccessPolicy(config.scraper.security);
+  }
+
+  protected override getUrlNormalizerOptions(
+    scrapeOptions: ScraperOptions,
+  ): UrlNormalizerOptions {
+    // Local directories are container entries that yield child file links rather
+    // than serving index.html themselves. Keep index filenames distinct so
+    // `file:///dir/index.html` does not collapse onto the already-visited
+    // `file:///dir` directory URL and get silently dropped.
+    return {
+      ...super.getUrlNormalizerOptions(scrapeOptions),
+      removeIndex: false,
+    };
   }
 
   async processItem(
