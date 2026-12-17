@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import type { Database as DatabaseType } from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import type { ScrapeResult, ScraperOptions } from "../scraper/types";
@@ -7,7 +7,7 @@ import type { AppConfig } from "../utils/config";
 import { logger } from "../utils/logger";
 import { MimeTypeUtils } from "../utils/mimeTypeUtils";
 import { compareVersionsDescending } from "../utils/version";
-import { applyMigrations } from "./applyMigrations";
+import { applyMigrations, assertMigrationsApplied } from "./applyMigrations";
 import {
   escapeLikePattern,
   parseMetadata,
@@ -22,6 +22,7 @@ import {
 } from "./embeddings/EmbeddingFactory";
 import {
   ConnectionError,
+  EmbeddingModelChangedError,
   InvalidLibraryNameError,
   LibraryAlreadyExistsError,
   LibraryBusyError,
@@ -113,6 +114,7 @@ export class DocumentStore {
   private readonly db: DatabaseType;
   private readonly vectorIndex: VectorIndex;
   private readonly searchConfig: SearchConfig;
+  private readonly readOnly: boolean;
 
   /**
    * Returns the active embedding configuration if vector search is enabled,
@@ -131,12 +133,26 @@ export class DocumentStore {
     return this.preparedStatements;
   }
 
-  constructor(dbPath: string, appConfig: AppConfig) {
+  /**
+   * Opens the database at `dbPath`; {@link initialize} prepares it for use.
+   *
+   * @param dbPath - Path of the database file, or `:memory:`
+   * @param appConfig - Resolved application configuration
+   * @param options.readOnly - Open the database read-only and never write to
+   *   it, so several read-only servers can share a store with one worker.
+   * @throws {StoreError} In read-only mode, when the database is in memory or does not exist yet
+   */
+  constructor(
+    dbPath: string,
+    appConfig: AppConfig,
+    options: { readOnly?: boolean } = {},
+  ) {
     if (!dbPath) {
       throw new StoreError("Missing required database path");
     }
     this.dbPath = dbPath;
     this.config = appConfig;
+    this.readOnly = options.readOnly ?? false;
     this.searchConfig = {
       weightVec: this.config.search.weightVec,
       weightFts: this.config.search.weightFts,
@@ -144,9 +160,19 @@ export class DocumentStore {
       vectorMultiplier: this.config.search.vectorMultiplier,
     };
 
-    // Only establish database connection in constructor
-    this.db = openDatabase(dbPath);
-    this.vectorIndex = new VectorIndex(this.db, appConfig);
+    if (this.readOnly && dbPath === ":memory:") {
+      throw new StoreError("An in-memory database cannot be opened read-only");
+    }
+    if (this.readOnly && !existsSync(dbPath)) {
+      throw new StoreError(
+        `No database at ${dbPath}. Start the worker or a server without read-only mode once to create it, then restart this one.`,
+      );
+    }
+
+    // Only establish database connection in constructor. Read-only, SQLite
+    // itself refuses any write, so a code path that still writes fails loudly.
+    this.db = openDatabase(dbPath, this.readOnly ? { readonly: true } : {});
+    this.vectorIndex = new VectorIndex(this.db, appConfig, { readOnly: this.readOnly });
   }
 
   /**
@@ -436,18 +462,24 @@ export class DocumentStore {
       // 1. Load extensions first (moved before migrations)
       sqliteVec.load(this.db);
 
-      // 2. Apply migrations (after extensions are loaded, includes metadata table creation)
-      await applyMigrations(this.db, {
-        maxRetries: this.config.db.migrationMaxRetries,
-        retryDelayMs: this.config.db.migrationRetryDelayMs,
-      });
+      // 2. Apply migrations (after extensions are loaded, includes metadata table creation).
+      //    A read-only store only checks that the worker has applied them all.
+      if (this.readOnly) {
+        assertMigrationsApplied(this.db);
+        this.configureReadOnlyConnection();
+      } else {
+        await applyMigrations(this.db, {
+          maxRetries: this.config.db.migrationMaxRetries,
+          retryDelayMs: this.config.db.migrationRetryDelayMs,
+        });
+      }
 
       // 3. Resolve the effective vector dimension before metadata checks or table DDL.
       await this.vectorIndex.resolveEffectiveDimension();
 
       // 4. Check embedding model/dimension metadata for changes.
       //    Throws EmbeddingModelChangedError if mismatch detected.
-      this.vectorIndex.checkModelChange();
+      this.checkModelChange();
 
       // 5. Create vector table at runtime with resolved dimension.
       //    Must run before prepareStatements() because triggers on `documents`
@@ -473,11 +505,47 @@ export class DocumentStore {
   }
 
   /**
+   * Compares the embedding model with the stored one during initialization.
+   * Read-only, a change cannot be confirmed here, since confirming it rewrites
+   * every vector, so it ends in a plain StoreError instead of the prompt.
+   */
+  private checkModelChange(): void {
+    try {
+      this.vectorIndex.checkModelChange();
+    } catch (error) {
+      if (this.readOnly && error instanceof EmbeddingModelChangedError) {
+        throw new StoreError(
+          `The embedding model differs from the one the store was built with ` +
+            `(${error.previousModel} → ${error.currentModel}). A read-only server cannot ` +
+            `confirm the change: use the worker's embedding model, or confirm the change on the worker and restart this server.`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Applies the per-connection settings a read-only connection can take. They
+   * change nothing in the database file; the journal mode stays whatever the
+   * worker set.
+   */
+  private configureReadOnlyConnection(): void {
+    this.db.pragma("busy_timeout = 30000");
+    this.db.pragma("mmap_size = 268435456");
+    this.db.pragma("cache_size = -64000");
+  }
+
+  /**
    * Resolves a model change by invalidating all vectors and completing initialization.
    * Called by the CLI layer after the user confirms a model/dimension change.
    * Assumes initialize() was previously called and threw EmbeddingModelChangedError.
+   *
+   * @throws {StoreError} When the store is read-only
    */
   async resolveModelChange(): Promise<void> {
+    if (this.readOnly) {
+      throw new StoreError("A read-only store cannot resolve an embedding model change");
+    }
     await this.vectorIndex.resolveEffectiveDimension({ ignoreStoredMetadata: true });
 
     const currentModel = this.config.app.embeddingModel;
