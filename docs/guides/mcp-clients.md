@@ -227,7 +227,7 @@ A client can start the Docker image as a stdio server. The image serves HTTP unl
 
 The server also offers the resources `docs://libraries` and `docs://libraries/{library}/versions`, plus `docs://jobs` and `docs://jobs/{jobId}`.
 
-In read-only mode (`--read-only` or `DOCS_MCP_READ_ONLY=true`), the server registers only `search_docs`, `read_page`, `list_pages`, `list_libraries`, `find_version` and `fetch_url`, and leaves out the job resources.
+In read-only mode (`--read-only` or `DOCS_MCP_READ_ONLY=true`), the server registers only `search_docs`, `read_page`, `list_pages`, `list_libraries`, `find_version` and `fetch_url`, and leaves out the job resources. With a local store, it also opens the database read-only, so it never writes to it; see [Scaling](../infrastructure/deployment-modes.md#scaling).
 
 ## Legacy SSE Transport (Deprecated)
 

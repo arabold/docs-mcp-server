@@ -108,7 +108,18 @@ export class DocumentManagementService {
   private readonly pipelines: ContentPipeline[];
   private readonly eventBus: EventBusService;
 
-  constructor(eventBus: EventBusService, appConfig: AppConfig) {
+  /**
+   * Creates the service over the store in `appConfig.app.storePath`.
+   *
+   * @param eventBus - Bus for document and job events
+   * @param appConfig - Resolved application configuration
+   * @param options.readOnly - Open the store read-only (see {@link DocumentStore})
+   */
+  constructor(
+    eventBus: EventBusService,
+    appConfig: AppConfig,
+    options: { readOnly?: boolean } = {},
+  ) {
     this.appConfig = appConfig;
     this.eventBus = eventBus;
     const storePath = this.appConfig.app.storePath;
@@ -123,7 +134,9 @@ export class DocumentManagementService {
 
     // Directory creation is handled by the centralized path resolution
 
-    this.store = new DocumentStore(dbPath, this.appConfig);
+    this.store = new DocumentStore(dbPath, this.appConfig, {
+      readOnly: options.readOnly,
+    });
     this.documentRetriever = new DocumentRetrieverService(this.store, this.appConfig);
 
     // Initialize content pipelines for different content types including universal TextPipeline fallback

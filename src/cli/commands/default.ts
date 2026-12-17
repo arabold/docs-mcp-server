@@ -67,7 +67,7 @@ export function createDefaultAction(cli: Argv) {
           .option("read-only", {
             type: "boolean",
             description:
-              "Run in read-only mode (only expose read tools, disable write/job tools)",
+              "Run in read-only mode (only expose read tools, never write to a local store)",
             defaultDescription: "false",
             alias: "readOnly",
           }),
@@ -126,6 +126,8 @@ export function createDefaultAction(cli: Argv) {
               ? "recover"
               : "fail",
         },
+        // A read-only server opens the store read-only and never writes to it
+        readOnly: appConfig.app.readOnly,
         onEmbeddingModelChange: (error, service) =>
           handleEmbeddingModelChange(
             error,

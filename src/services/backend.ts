@@ -43,6 +43,11 @@ export interface OpenBackendOptions {
   /** How much of the pipeline is needed. Defaults to `false`. */
   jobs?: BackendJobs;
   /**
+   * Open a local store read-only, so this process never writes to it. A
+   * remote backend ignores it: the worker owns its store.
+   */
+  readOnly?: boolean;
+  /**
    * Handles a changed embedding model when the local store opens. Without it,
    * the error propagates.
    */
@@ -100,12 +105,12 @@ export async function openBackend(options: OpenBackendOptions): Promise<Backend>
 }
 
 async function openLocal(options: OpenBackendOptions, closer: Closer): Promise<Backend> {
-  const { appConfig, eventBus, jobs = false } = options;
+  const { appConfig, eventBus, jobs = false, readOnly = false } = options;
   if (!appConfig.app.storePath) {
     throw new Error("storePath is required when not using a remote server");
   }
 
-  const docService = new DocumentManagementService(eventBus, appConfig);
+  const docService = new DocumentManagementService(eventBus, appConfig, { readOnly });
   closer.add(() => docService.shutdown());
   try {
     await docService.initialize();

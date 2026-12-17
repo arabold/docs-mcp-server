@@ -98,6 +98,8 @@ Coordinators scale horizontally. Run as many `web` and `mcp` replicas as needed,
 
 The worker does not. It keeps the job queue in memory and the documents in SQLite. A second worker would not see the first one's queue, and SQLite's locking works for processes on one host's local filesystem, not for hosts sharing a file over a network volume. Scale the worker vertically instead: give it more CPU and memory, and raise `scraper.maxConcurrency`, which sets how many jobs run at once and how many pages each job fetches at once.
 
+On the worker's host, search also scales with read-only servers that open the store directly. A `mcp` or default command started with `--read-only` and the worker's `--store-path` opens the SQLite database read-only and never writes to it: it skips migrations and the embedding metadata write, and SQLite rejects any other write. Such a server refuses to start until a writer has created and migrated the store, so after an upgrade, start the worker first. It also refuses to start when the store was built with another embedding model or would need its vector table rebuilt. SQLite's WAL mode lets them read while the worker writes.
+
 ## Health Checks
 
 `GET /api/ping` answers `200` on every process that serves the API: the default command, `web` and `worker`. The `mcp` command serves no API; check that its port accepts connections. The web UI of a `web` coordinator shows whether its connection to the worker is up.

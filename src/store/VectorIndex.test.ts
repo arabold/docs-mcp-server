@@ -17,7 +17,7 @@ import { type AppConfig, loadConfig, markVectorDimensionSource } from "../utils/
 import { logger } from "../utils/logger";
 import { DocumentStore } from "./DocumentStore";
 import { EmbeddingConfig } from "./embeddings/EmbeddingConfig";
-import { DimensionError, EmbeddingModelChangedError } from "./errors";
+import { DimensionError, EmbeddingModelChangedError, StoreError } from "./errors";
 
 const mockEmbeddingDimension = vi.hoisted(() => ({ value: 1536 }));
 const mockEmbeddingCalls = vi.hoisted(() => ({ query: 0, documents: 0 }));
@@ -837,5 +837,86 @@ describe("VectorIndex - Embedding Model Change Safety", () => {
       expect(result?.rowid).toBe(Number(docId));
       expect(result?.distance).toBeCloseTo(0, 6);
     });
+  });
+});
+
+describe("VectorIndex - read-only", () => {
+  let tempDir: string;
+  let dbPath: string;
+  let originalApiKey: string | undefined;
+  const opened: DocumentStore[] = [];
+
+  beforeEach(() => {
+    mockEmbeddingDimension.value = 1536;
+    tempDir = mkdtempSync(join(tmpdir(), "docs-mcp-vec-read-only-"));
+    dbPath = join(tempDir, "documents.db");
+    originalApiKey = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "test-key";
+  });
+
+  afterEach(async () => {
+    await Promise.all(opened.splice(0).map((store) => store.shutdown()));
+    if (originalApiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = originalApiKey;
+    }
+    EmbeddingConfig.resetInstance();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  /** Opens and initializes a store on the test database; empty `modelSpec` means FTS-only. */
+  async function openStore(
+    modelSpec: string,
+    options: { readOnly?: boolean; dimension?: number } = {},
+  ): Promise<DocumentStore> {
+    const cfg = loadConfig();
+    cfg.app.embeddingModel = modelSpec
+      ? EmbeddingConfig.parseEmbeddingConfig(modelSpec).modelSpec
+      : "";
+    if (options.dimension !== undefined) {
+      cfg.embeddings.vectorDimension = options.dimension;
+      markVectorDimensionSource(cfg, true);
+    }
+    const store = new DocumentStore(dbPath, cfg, { readOnly: options.readOnly });
+    opened.push(store);
+    await store.initialize();
+    return store;
+  }
+
+  it("records no embedding metadata", async () => {
+    await openStore("");
+
+    const reader = await openStore("openai:text-embedding-3-small", { readOnly: true });
+
+    expect(reader.getEmbeddingMetadata()).toEqual({ model: null, dimension: null });
+  });
+
+  it("refuses a changed embedding model instead of asking to confirm it", async () => {
+    await openStore("openai:text-embedding-3-small");
+
+    const started = openStore("openai:text-embedding-ada-002", { readOnly: true });
+
+    await expect(started).rejects.toThrow(StoreError);
+    await expect(started).rejects.not.toThrow(EmbeddingModelChangedError);
+    await expect(started).rejects.toThrow(/read-only server cannot confirm/);
+  });
+
+  it("refuses a vector table that vector search would need rebuilt", async () => {
+    // An FTS-only writer leaves a 1536-dimension table and no model metadata
+    await openStore("");
+    mockEmbeddingDimension.value = 1024;
+
+    await expect(
+      openStore("openai:custom-1024-model", { readOnly: true }),
+    ).rejects.toThrow(/cannot rebuild/);
+  });
+
+  it("leaves a mismatched vector table alone when vector search is off", async () => {
+    await openStore("openai:text-embedding-3-small");
+
+    await expect(
+      openStore("", { readOnly: true, dimension: 768 }),
+    ).resolves.toBeDefined();
   });
 });
