@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Embeddings } from "@langchain/core/embeddings";
@@ -14,6 +15,7 @@ import {
   LibraryBusyError,
   StoreError,
 } from "./errors";
+import { openDatabase } from "./openDatabase";
 import { VersionStatus } from "./types";
 
 const mockEmbeddingDimension = vi.hoisted(() => ({ value: 1536 }));
@@ -1474,5 +1476,106 @@ describe("DocumentStore - Page Lookup", () => {
         "https://x.dev/docs/components/button",
       ]);
     });
+  });
+});
+
+describe("DocumentStore - read-only", () => {
+  let tempDir: string;
+  let dbPath: string;
+  let writer: DocumentStore | undefined;
+  let reader: DocumentStore | undefined;
+
+  const ftsConfig = (): AppConfig => {
+    const cfg = loadConfig();
+    cfg.app.embeddingModel = "";
+    return cfg;
+  };
+
+  /**
+   * Hashes the database file and its WAL, the files a write would change. A
+   * missing WAL counts as an empty one: a read-only connection may create the
+   * empty sidecar files when no writer has the database open.
+   */
+  const fingerprint = (): string => {
+    const hash = createHash("sha256");
+    for (const file of [dbPath, `${dbPath}-wal`]) {
+      hash.update(existsSync(file) ? readFileSync(file) : "");
+    }
+    return hash.digest("hex");
+  };
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "docs-mcp-read-only-"));
+    dbPath = join(tempDir, "documents.db");
+    writer = new DocumentStore(dbPath, ftsConfig());
+    await writer.initialize();
+    await writer.addDocuments(
+      "readonlylib",
+      "1.0.0",
+      1,
+      createScrapeResult(
+        "Guide",
+        "https://example.com/guide",
+        "Replicas answer search queries",
+      ),
+    );
+  });
+
+  afterEach(async () => {
+    await reader?.shutdown();
+    await writer?.shutdown();
+    reader = undefined;
+    writer = undefined;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("searches a store that a writer has open without changing it", async () => {
+    const before = fingerprint();
+
+    reader = new DocumentStore(dbPath, ftsConfig(), { readOnly: true });
+    await reader.initialize();
+    const results = await reader.findByContent("readonlylib", "1.0.0", "replicas", 10);
+    await reader.shutdown();
+    reader = undefined;
+
+    expect(results.map((result) => result.content)).toContain(
+      "Replicas answer search queries",
+    );
+    expect(fingerprint()).toBe(before);
+  });
+
+  it("rejects writes", async () => {
+    reader = new DocumentStore(dbPath, ftsConfig(), { readOnly: true });
+    await reader.initialize();
+
+    await expect(
+      reader.addDocuments(
+        "readonlylib",
+        "2.0.0",
+        1,
+        createScrapeResult("New", "https://example.com/new", "Should not be stored"),
+      ),
+    ).rejects.toThrow(/readonly database/);
+  });
+
+  it("refuses to start while a migration is pending", async () => {
+    // A newer release added a migration the worker has not applied yet
+    const db = openDatabase(dbPath);
+    db.exec(
+      "DELETE FROM _schema_migrations WHERE id = (SELECT MAX(id) FROM _schema_migrations)",
+    );
+    db.close();
+
+    reader = new DocumentStore(dbPath, ftsConfig(), { readOnly: true });
+    await expect(reader.initialize()).rejects.toThrow(/pending migration/);
+  });
+
+  it("refuses to open a database that does not exist, and creates none", () => {
+    const missing = join(tempDir, "missing.db");
+
+    expect(() => new DocumentStore(missing, ftsConfig(), { readOnly: true })).toThrow(
+      StoreError,
+    );
+    expect(existsSync(missing)).toBe(false);
   });
 });

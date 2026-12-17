@@ -167,6 +167,48 @@ function prepareMigrationSql(db: Database, filename: string, sql: string): strin
 }
 
 /**
+ * Lists the migration files in the order they apply.
+ * @returns The migration filenames, sorted by their numeric prefix.
+ */
+function listMigrationFiles(): string[] {
+  if (!fs.existsSync(MIGRATIONS_DIR)) {
+    throw new StoreError("Migrations directory not found");
+  }
+  return fs
+    .readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith(".sql"))
+    .sort(); // Sort alphabetically, relying on naming convention (001-, 002-)
+}
+
+/**
+ * Checks, without writing, that every migration has been applied. A read-only
+ * server uses this instead of {@link applyMigrations}, since it cannot migrate
+ * the store itself.
+ *
+ * @param db The better-sqlite3 database instance, which may be read-only.
+ * @throws {StoreError} If the store has no migration table or a migration is pending.
+ */
+export function assertMigrationsApplied(db: Database): void {
+  const startHint =
+    "Start the worker or a server without read-only mode once to migrate it, then restart this one.";
+  const hasTable = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(MIGRATIONS_TABLE);
+  if (!hasTable) {
+    throw new StoreError(`The store has not been initialized yet. ${startHint}`);
+  }
+
+  const applied = getAppliedMigrations(db);
+  const pending = listMigrationFiles().filter((filename) => !applied.has(filename));
+  if (pending.length > 0) {
+    throw new StoreError(
+      `The store has ${pending.length} pending migration(s) (${pending.join(", ")}), ` +
+        `which a read-only server cannot apply. ${startHint}`,
+    );
+  }
+}
+
+/**
  * Applies pending database migrations found in the migrations directory.
  * Migrations are expected to be .sql files with sequential prefixes (e.g., 001-, 002-).
  * It tracks applied migrations in the _schema_migrations table.
@@ -200,15 +242,7 @@ export async function applyMigrations(
     logger.debug("Checking database migrations...");
     ensureMigrationsTable(db);
     const appliedMigrations = getAppliedMigrations(db);
-
-    if (!fs.existsSync(MIGRATIONS_DIR)) {
-      throw new StoreError("Migrations directory not found");
-    }
-
-    const migrationFiles = fs
-      .readdirSync(MIGRATIONS_DIR)
-      .filter((file) => file.endsWith(".sql"))
-      .sort(); // Sort alphabetically, relying on naming convention (001-, 002-)
+    const migrationFiles = listMigrationFiles();
 
     const pendingMigrations = migrationFiles.filter(
       (filename) => !appliedMigrations.has(filename),

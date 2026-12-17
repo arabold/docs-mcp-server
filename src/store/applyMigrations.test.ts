@@ -8,7 +8,11 @@ import * as sqliteVec from "sqlite-vec";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { restorePre017Libraries } from "../../test/test-helpers";
 import { logger } from "../utils/logger";
-import { applyMigrations, parseMigrationSteps } from "./applyMigrations";
+import {
+  applyMigrations,
+  assertMigrationsApplied,
+  parseMigrationSteps,
+} from "./applyMigrations";
 import { openDatabase } from "./openDatabase";
 
 describe("Database Migrations", () => {
@@ -958,5 +962,38 @@ describe("Database Migrations", () => {
         ["react ", "react "],
       ]);
     });
+  });
+});
+
+describe("assertMigrationsApplied", () => {
+  let db: DatabaseType;
+
+  beforeEach(() => {
+    db = openDatabase(":memory:");
+    sqliteVec.load(db);
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it("rejects a store that was never migrated", () => {
+    expect(() => assertMigrationsApplied(db)).toThrow(/not been initialized/);
+  });
+
+  it("names the pending migration", async () => {
+    await applyMigrations(db);
+    const { id } = db.prepare("SELECT MAX(id) AS id FROM _schema_migrations").get() as {
+      id: string;
+    };
+    db.prepare("DELETE FROM _schema_migrations WHERE id = ?").run(id);
+
+    expect(() => assertMigrationsApplied(db)).toThrow(id);
+  });
+
+  it("accepts a fully migrated store", async () => {
+    await applyMigrations(db);
+
+    expect(() => assertMigrationsApplied(db)).not.toThrow();
   });
 });
