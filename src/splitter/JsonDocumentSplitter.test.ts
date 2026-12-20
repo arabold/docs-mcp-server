@@ -111,6 +111,107 @@ describe("JsonDocumentSplitter", () => {
       expect(chunks[0].content).toBe(content);
     });
 
+    it("cuts invalid JSON into full chunks that join back to the content", async () => {
+      const valid = JSON.stringify({
+        items: Array.from({ length: 3000 }, (_, i) => ({ id: i, name: `item ${i}` })),
+      });
+      // A JSONC file of about 8,000 characters: comments, blank lines and a closing bracket
+      // alone after a blank line
+      const jsonc = `[\n${Array.from({ length: 80 }, (_, i) => `  // entry ${i}\n  { "id": ${i}, "name": "${"n".repeat(60)}" },`).join("\n\n")}\n\n]\n`;
+      const cases: Array<[label: string, content: string]> = [
+        ["truncated end", valid.slice(0, 60_000)],
+        [
+          "stray character in the middle",
+          `${valid.slice(0, 30_000)}@${valid.slice(30_000, 60_000)}`,
+        ],
+        ["unclosed string", `{"a":"${"word ".repeat(12_000)}`],
+        ["unclosed string without spaces", `{"a":"${"w".repeat(12_000)}`],
+        ["JSONC with blank lines and a short tail", jsonc],
+        [
+          "JSONC with a closing brace alone",
+          `{\n  // a\n\n  "a": ${"1,".repeat(4000)}\n\n}`,
+        ],
+      ];
+
+      for (const [label, content] of cases) {
+        const chunks = await splitter.splitText(content);
+        const sizes = chunks.map((c) => c.content.length);
+
+        for (const chunk of chunks) {
+          expect.soft(chunk.content.trim(), label).not.toBe("");
+          expect.soft(chunk.types, label).toEqual(["code"]);
+          expect.soft(chunk.section, label).toEqual({ level: 1, path: ["invalid-json"] });
+        }
+        expect
+          .soft(Math.max(...sizes), label)
+          .toBeLessThanOrEqual(mockConfig.maxChunkSize);
+        // Chunks are filled up to the preferred size: only the last one may be small
+        expect
+          .soft(Math.min(...sizes.slice(0, -1)), label)
+          .toBeGreaterThan(mockConfig.preferredChunkSize / 2);
+        expect.soft(chunks.map((c) => c.content).join(""), label).toBe(content.trim());
+      }
+    });
+
+    it("returns no chunks for empty content", async () => {
+      expect(await splitter.splitText("  \n")).toEqual([]);
+    });
+
+    it("cuts a very long object key within maxChunkSize and joins back to the document", async () => {
+      const longKey = "k".repeat(60_000);
+      const cases: Array<[label: string, document: unknown]> = [
+        ["key of an object value", { [longKey]: { a: 1 } }],
+        ["key of a primitive value", { [longKey]: 1, next: 2 }],
+        ["key of an object value in an array", [{ [longKey]: { a: 1 } }, 2]],
+        ["key of a large object value", { [longKey]: { items: "v ".repeat(4000) } }],
+        ["key with spaces", { [`${"key ".repeat(15_000)}`]: { a: 1 } }],
+        ["key below the depth limit", { a: { b: { c: [{ [longKey]: [1, 2] }] } } }],
+      ];
+
+      for (const [label, document] of cases) {
+        const chunks = await splitter.splitText(JSON.stringify(document));
+
+        for (const chunk of chunks) {
+          expect.soft(chunk.content.trim(), label).not.toBe("");
+          expect.soft(chunk.section.level, label).toBe(chunk.section.path.length);
+          expect
+            .soft(chunk.content.length, label)
+            .toBeLessThanOrEqual(mockConfig.maxChunkSize);
+        }
+        expect
+          .soft(JSON.parse(chunks.map((c) => c.content).join("")), label)
+          .toEqual(document);
+      }
+    });
+
+    it("keeps a long value within maxChunkSize plus its indentation and comma", async () => {
+      // As on #682: a chunk may end one character over for the comma, and the indentation of the
+      // first piece of an array item counts as well. The bound does not grow with the value.
+      const value = "word ".repeat(12_000);
+      const cases: Array<[label: string, document: unknown]> = [
+        ["array item", [value, 1]],
+        ["property", { a: value, b: 1 }],
+        [
+          "value below the depth limit",
+          { a: { b: { c: { d: { e: { f: [value, 1] } } } } } },
+        ],
+      ];
+
+      for (const [label, document] of cases) {
+        const chunks = await splitter.splitText(JSON.stringify(document));
+
+        for (const chunk of chunks) {
+          expect.soft(chunk.content.trim(), label).not.toBe("");
+          expect
+            .soft(chunk.content.length, label)
+            .toBeLessThanOrEqual(mockConfig.maxChunkSize + 1 + 2 * 6);
+        }
+        expect
+          .soft(JSON.parse(chunks.map((c) => c.content).join("")), label)
+          .toEqual(document);
+      }
+    });
+
     it("round-trips empty containers and null values", async () => {
       const cases: Array<[label: string, content: string]> = [
         ["empty object", "{}"],

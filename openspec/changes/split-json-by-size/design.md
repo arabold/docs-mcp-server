@@ -9,7 +9,7 @@ The measurements behind this change use public files (CloudFormation, Azure quic
 Constraints kept from the existing design:
 - The chunks join, in order, into the document; reassembly joins them without a separator.
 - `level` equals the length of `path` for every chunk.
-- A value deeper than `splitter.json.maxNestingDepth` stays one chunk at its path; a document that would yield more than `splitter.json.maxChunks` chunks is split as plain text; content that does not parse is one chunk.
+- A value deeper than `splitter.json.maxNestingDepth` stays one chunk at its path; a document that would yield more than `splitter.json.maxChunks` chunks is split as plain text; content that does not parse is cut into pieces at path `["invalid-json"]`. A chunk does not grow with the input: a key or value longer than `splitter.maxChunkSize` is cut by the text splitter.
 
 ## Goals / Non-Goals
 
@@ -132,6 +132,7 @@ Measured result size of one match per query (string values, up to 10 per file, s
 - [Libraries hold both layouts after an upgrade] → Assembly handles both. A refresh leaves unchanged pages in the old layout (Migration Plan).
 - [More files stay structured instead of falling back to plain text] → Intended, and the reason result size is measured: files made of many small members, such as lock files, used to fall back to text chunks without paths and now keep their structure. On the public sets, 13 of 304 files hit the fallback before and 3 after.
 - [Key folding can exceed `preferredChunkSize`] → Bounded by `maxChunkSize`; documented.
+- [Oversized pieces lose their structure] → A key, a value or content that does not parse and is longer than `maxChunkSize` is cut as text under the path of its node. A search hit in a piece of invalid JSON still returns the whole document, because all pieces share one path; the indentation and trailing comma of a value may take a chunk a few characters over the limit, as before.
 
 ## Migration Plan
 
