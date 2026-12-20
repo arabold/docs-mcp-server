@@ -73,13 +73,19 @@ export class ZipAdapter implements ArchiveAdapter {
     return Buffer.concat(chunks);
   }
 
+  private static normalizeEntryPath(entryPath: string): string {
+    return entryPath.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+  }
+
   async getStream(path: string): Promise<Readable> {
     // Let's implement a cache of entries on first load.
     if (!this.entriesCache) {
       await this.loadEntries();
     }
 
-    const entry = this.entriesCache?.get(path);
+    const entry =
+      this.entriesCache?.get(path) ??
+      this.entriesCache?.get(ZipAdapter.normalizeEntryPath(path));
     if (!entry) {
       throw new Error(`File not found in zip: ${path}`);
     }
@@ -110,6 +116,10 @@ export class ZipAdapter implements ArchiveAdapter {
     return new Promise((resolve, reject) => {
       z.on("entry", (entry: yauzl.Entry) => {
         this.entriesCache?.set(entry.fileName, entry);
+        const normalized = ZipAdapter.normalizeEntryPath(entry.fileName);
+        if (normalized && !this.entriesCache?.has(normalized)) {
+          this.entriesCache?.set(normalized, entry);
+        }
         z.readEntry();
       });
       z.on("end", () => resolve());
