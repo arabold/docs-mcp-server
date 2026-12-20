@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import http, { createServer, type IncomingMessage, type Server } from "node:http";
@@ -45,6 +46,21 @@ export async function withStore<T>(
   } finally {
     await store.shutdown();
   }
+}
+
+/**
+ * Hashes a store's database file and its WAL, the files a write would change.
+ * A missing WAL counts as an empty one: a read-only connection may create the
+ * empty sidecar files when no writer has the database open.
+ *
+ * @param dbPath The database file, for example `<storePath>/documents.db`.
+ */
+export function storeFingerprint(dbPath: string): string {
+  const hash = createHash("sha256");
+  for (const file of [dbPath, `${dbPath}-wal`]) {
+    hash.update(fs.existsSync(file) ? fs.readFileSync(file) : "");
+  }
+  return hash.digest("hex");
 }
 
 /**

@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,7 +12,7 @@ import {
   vi,
 } from "vitest";
 import { startInProcessServer } from "../../test/in-process-server";
-import { withStore } from "../../test/test-helpers";
+import { storeFingerprint, withStore } from "../../test/test-helpers";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
 import { PipelineManager } from "../pipeline/PipelineManager";
@@ -247,16 +246,6 @@ describe("openBackend - read-only", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Hashes the database and its WAL; a missing WAL counts as an empty one. */
-  function fingerprint(): string {
-    const hash = createHash("sha256");
-    for (const file of ["documents.db", "documents.db-wal"]) {
-      const filePath = join(dir, file);
-      hash.update(existsSync(filePath) ? readFileSync(filePath) : "");
-    }
-    return hash.digest("hex");
-  }
-
   it("searches with embeddings on without writing the embedding metadata", async () => {
     dir = mkdtempSync(join(tmpdir(), "backend-read-only-"));
     vi.stubEnv("OPENAI_API_KEY", "test-key");
@@ -283,7 +272,7 @@ describe("openBackend - read-only", () => {
     await writer.initialize();
     try {
       await writer.addScrapeResult(library, "1.0.0", 1, page);
-      const before = fingerprint();
+      const before = storeFingerprint(join(dir, "documents.db"));
 
       const backend = await openBackend({
         appConfig: config(),
@@ -294,7 +283,7 @@ describe("openBackend - read-only", () => {
       await backend.close();
 
       expect(results.map((result) => result.content).join("\n")).toContain(phrase);
-      expect(fingerprint()).toBe(before);
+      expect(storeFingerprint(join(dir, "documents.db"))).toBe(before);
     } finally {
       await writer.shutdown();
     }

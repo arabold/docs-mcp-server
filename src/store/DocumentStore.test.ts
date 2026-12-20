@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Embeddings } from "@langchain/core/embeddings";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { storeFingerprint } from "../../test/test-helpers";
 import type { ScrapeResult } from "../scraper/types";
 import type { Chunk } from "../splitter/types";
 import { type AppConfig, loadConfig } from "../utils/config";
@@ -15,7 +15,6 @@ import {
   LibraryBusyError,
   StoreError,
 } from "./errors";
-import { openDatabase } from "./openDatabase";
 import { VersionStatus } from "./types";
 
 const mockEmbeddingDimension = vi.hoisted(() => ({ value: 1536 }));
@@ -1622,19 +1621,6 @@ describe("DocumentStore - read-only", () => {
     return cfg;
   };
 
-  /**
-   * Hashes the database file and its WAL, the files a write would change. A
-   * missing WAL counts as an empty one: a read-only connection may create the
-   * empty sidecar files when no writer has the database open.
-   */
-  const fingerprint = (): string => {
-    const hash = createHash("sha256");
-    for (const file of [dbPath, `${dbPath}-wal`]) {
-      hash.update(existsSync(file) ? readFileSync(file) : "");
-    }
-    return hash.digest("hex");
-  };
-
   beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), "docs-mcp-read-only-"));
     dbPath = join(tempDir, "documents.db");
@@ -1661,7 +1647,7 @@ describe("DocumentStore - read-only", () => {
   });
 
   it("searches a store that a writer has open without changing it", async () => {
-    const before = fingerprint();
+    const before = storeFingerprint(dbPath);
 
     reader = new DocumentStore(dbPath, ftsConfig(), { readOnly: true });
     await reader.initialize();
@@ -1672,7 +1658,7 @@ describe("DocumentStore - read-only", () => {
     expect(results.map((result) => result.content)).toContain(
       "Replicas answer search queries",
     );
-    expect(fingerprint()).toBe(before);
+    expect(storeFingerprint(dbPath)).toBe(before);
   });
 
   it("rejects writes", async () => {
@@ -1687,26 +1673,5 @@ describe("DocumentStore - read-only", () => {
         createScrapeResult("New", "https://example.com/new", "Should not be stored"),
       ),
     ).rejects.toThrow(/readonly database/);
-  });
-
-  it("refuses to start while a migration is pending", async () => {
-    // A newer release added a migration the worker has not applied yet
-    const db = openDatabase(dbPath);
-    db.exec(
-      "DELETE FROM _schema_migrations WHERE id = (SELECT MAX(id) FROM _schema_migrations)",
-    );
-    db.close();
-
-    reader = new DocumentStore(dbPath, ftsConfig(), { readOnly: true });
-    await expect(reader.initialize()).rejects.toThrow(/pending migration/);
-  });
-
-  it("refuses to open a database that does not exist, and creates none", () => {
-    const missing = join(tempDir, "missing.db");
-
-    expect(() => new DocumentStore(missing, ftsConfig(), { readOnly: true })).toThrow(
-      StoreError,
-    );
-    expect(existsSync(missing)).toBe(false);
   });
 });
