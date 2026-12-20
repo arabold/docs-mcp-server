@@ -111,4 +111,81 @@ describe("FetchUrlTool", () => {
     expect(closedPipelines()).toBe(pipelineCount);
     expect(fetcher.close).toHaveBeenCalledTimes(1);
   });
+
+  describe("concurrent calls", () => {
+    const html = { url: "https://example.com", scrapeMode: ScrapeMode.Fetch };
+
+    /** A fetch the test settles by hand. */
+    function pendingFetch(): { settle: () => void } {
+      let settle: () => void = () => undefined;
+      fetcher.fetch.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            settle = () =>
+              resolve({
+                content: "<h1>Test</h1>",
+                mimeType: "text/html",
+                source: html.url,
+              });
+          }),
+      );
+      return { settle: () => settle() };
+    }
+
+    it("keeps the fetcher open until the last overlapping call has finished", async () => {
+      const first = pendingFetch();
+      const firstCall = fetchUrlTool.execute(html);
+      const second = pendingFetch();
+      const secondCall = fetchUrlTool.execute(html);
+      expect(fetcher.fetch).toHaveBeenCalledTimes(2);
+
+      first.settle();
+      await firstCall;
+      expect(fetcher.close).not.toHaveBeenCalled();
+
+      second.settle();
+      await secondCall;
+      expect(fetcher.close).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the fetcher open when a call fails while another one runs", async () => {
+      const running = pendingFetch();
+      const runningCall = fetchUrlTool.execute(html);
+      expect(fetcher.fetch).toHaveBeenCalledTimes(1);
+
+      fetcher.fetch.mockRejectedValueOnce(new ScraperError("Fetch failed", true));
+      await expect(fetchUrlTool.execute(html)).rejects.toThrow(ToolError);
+      expect(fetcher.close).not.toHaveBeenCalled();
+
+      running.settle();
+      await runningCall;
+      expect(fetcher.close).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets a call that arrives during a close wait for it", async () => {
+      let finishClose: () => void = () => undefined;
+      let closeStarted: () => void = () => undefined;
+      const closeStart = new Promise<void>((resolve) => (closeStarted = resolve));
+      fetcher.close.mockImplementationOnce(() => {
+        closeStarted();
+        return new Promise<void>((resolve) => (finishClose = resolve));
+      });
+      respondWith("<h1>Test</h1>", "text/html");
+
+      const firstCall = fetchUrlTool.execute(html);
+      await closeStart;
+      let secondFinished = false;
+      const secondCall = fetchUrlTool.execute(html).finally(() => {
+        secondFinished = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(fetcher.fetch).toHaveBeenCalledTimes(1);
+      expect(secondFinished).toBe(false);
+
+      finishClose();
+      await firstCall;
+      await expect(secondCall).resolves.toContain("# Test");
+      expect(fetcher.fetch).toHaveBeenCalledTimes(2);
+    });
+  });
 });
