@@ -513,4 +513,33 @@ describe("LocalFileStrategy", () => {
       ]);
     });
   });
+
+  it("should index index.html files inside a crawled local directory", async () => {
+    const strategy = new LocalFileStrategy(appConfig);
+    const options: ScraperOptions = {
+      url: "file:///docs",
+      library: "docs",
+      version: "1.0",
+      maxPages: 10,
+      maxDepth: 2,
+    };
+    const progressCallback = vi.fn<ProgressCallback<ScraperProgressEvent>>();
+
+    vol.fromJSON(
+      {
+        "/docs/index.html":
+          "<html><head><title>Home</title></head><body><h1>Home</h1><p>Welcome</p></body></html>",
+        "/docs/sub/index.html":
+          "<html><head><title>Sub</title></head><body><h1>Sub</h1><p>Nested</p></body></html>",
+      },
+      "/",
+    );
+
+    await strategy.scrape(options, progressCallback);
+
+    expect(storedCalls(progressCallback).map(([event]) => event.currentUrl)).toEqual([
+      "file:///docs/index.html",
+      "file:///docs/sub/index.html",
+    ]);
+  });
 });
