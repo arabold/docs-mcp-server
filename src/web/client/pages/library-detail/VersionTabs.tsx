@@ -2,7 +2,8 @@
  * Version switcher for the Library Detail page: one `.ver-tab` button per
  * indexed version (a status dot + version label), plus a trailing "Add
  * version" tab that opens the shared documentation drawer pre-filled with
- * the current library.
+ * the current library. Without `onAddVersion`, as on a read-only server, the
+ * tab is left out.
  */
 import type { VersionSummary } from "../../../../store/types";
 import { Icon } from "../../components/Icon";
@@ -16,8 +17,8 @@ export interface VersionTabsProps {
   activeVersion: string;
   /** Called with the version to switch to when a tab is clicked. */
   onSelect: (version: string) => void;
-  /** Called when the trailing "Add version" tab is clicked. */
-  onAddVersion: () => void;
+  /** Called when the trailing "Add version" tab is clicked; omit to leave the tab out. */
+  onAddVersion?: () => void;
 }
 
 /**
@@ -48,15 +49,17 @@ export function VersionTabs({
           </button>
         );
       })}
-      <button
-        type="button"
-        className="ver-tab"
-        style={{ color: "var(--text-faint)" }}
-        onClick={onAddVersion}
-      >
-        <Icon name="i-plus" size="xs" />
-        Add version
-      </button>
+      {onAddVersion ? (
+        <button
+          type="button"
+          className="ver-tab"
+          style={{ color: "var(--text-faint)" }}
+          onClick={onAddVersion}
+        >
+          <Icon name="i-plus" size="xs" />
+          Add version
+        </button>
+      ) : null}
     </div>
   );
 }

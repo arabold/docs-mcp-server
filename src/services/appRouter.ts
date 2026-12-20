@@ -6,7 +6,7 @@
  * two transports always expose identical procedures and typing.
  */
 
-import { initTRPC } from "@trpc/server";
+import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { z } from "zod";
 import type { EventBusService } from "../events";
@@ -54,6 +54,28 @@ const t = initTRPC.context<AppRouterContext>().create({
   transformer: superjson,
 });
 
+/** What a read-only server answers a write with. */
+export const READ_ONLY_MESSAGE = "This server is read-only";
+
+/** Mutations that only read, so a read-only server still answers them. */
+const READ_ONLY_MUTATIONS: ReadonlySet<string> = new Set(["validateLibraryExists"]);
+
+/**
+ * Every procedure of the merged router starts here. On a read-only server it
+ * refuses every mutation except {@link READ_ONLY_MUTATIONS}, so the web
+ * interface and remote clients get a clear error instead of SQLite's, and a
+ * mutation added later is refused until it is listed.
+ */
+const procedure = t.procedure.use(({ ctx, type, path, next }) => {
+  if (type === "mutation" && ctx.systemInfo.readOnly && !READ_ONLY_MUTATIONS.has(path)) {
+    throw new TRPCError({ code: "FORBIDDEN", message: READ_ONLY_MESSAGE });
+  }
+  return next();
+});
+
+/** The tRPC instance the feature routers are built from, with {@link procedure}. */
+const tt = { ...t, procedure };
+
 /**
  * Builds the merged application tRPC router (health + pipeline + data + events).
  * Kept as a factory (rather than only exporting a singleton) so future
@@ -64,18 +86,18 @@ const t = initTRPC.context<AppRouterContext>().create({
  */
 export function buildAppRouter() {
   // Define a single root-level health check to avoid duplicate keys from feature routers
-  const healthRouter = t.router({
-    ping: t.procedure.query(async () => ({ status: "ok", ts: Date.now() })),
+  const healthRouter = tt.router({
+    ping: tt.procedure.query(async () => ({ status: "ok", ts: Date.now() })),
   });
 
   // Needs both the pipeline and the store, so it lives with neither router
-  const removalRouter = t.router({
+  const removalRouter = tt.router({
     /**
      * Removes a library version as every entry point does: a queued or running
      * job for it is cancelled first, then the version goes, and the library with
      * its last version.
      */
-    removeDocs: t.procedure
+    removeDocs: tt.procedure
       .input(z.object({ library: nonEmpty, version: optionalVersion }))
       .mutation(({ ctx, input }) =>
         new RemoveTool(ctx.docService, ctx.pipeline).execute({
@@ -86,14 +108,14 @@ export function buildAppRouter() {
   });
 
   // Runs the MCP search tool, so the web UI gets what an MCP client gets
-  const searchRouter = t.router({
+  const searchRouter = tt.router({
     /**
      * Searches a library as `search_docs` does: the version resolves to the
      * best stored match first, and an omitted or empty one to the newest. The
      * data router's `search` stays literal, since remote clients send it a
      * version the tool has already resolved.
      */
-    searchDocs: t.procedure
+    searchDocs: tt.procedure
       .input(
         z.object({
           library: nonEmpty,
@@ -112,14 +134,14 @@ export function buildAppRouter() {
       ),
   });
 
-  return t.router({
+  return tt.router({
     ...healthRouter._def.procedures,
-    ...createPipelineRouter(t)._def.procedures,
-    ...createDataRouter(t)._def.procedures,
+    ...createPipelineRouter(tt)._def.procedures,
+    ...createDataRouter(tt)._def.procedures,
     ...removalRouter._def.procedures,
     ...searchRouter._def.procedures,
-    ...createSystemHealthRouter(t)._def.procedures,
-    events: createEventsRouter(t),
+    ...createSystemHealthRouter(tt)._def.procedures,
+    events: createEventsRouter(tt),
   });
 }
 

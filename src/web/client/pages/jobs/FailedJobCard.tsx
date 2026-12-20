@@ -18,8 +18,9 @@ import type { Job } from "./types";
 export interface FailedJobCardProps {
   job: Job;
   now: number;
-  onRetry: (job: Job) => void;
-  onEditAndRetry: (job: Job) => void;
+  /** Retries the job; omit, with `onEditAndRetry`, to leave both buttons out. */
+  onRetry?: (job: Job) => void;
+  onEditAndRetry?: (job: Job) => void;
   retryPending?: boolean;
 }
 
@@ -46,18 +47,22 @@ export function FailedJobCard({
         <Chip>{job.version || "unversioned"}</Chip>
         <div className="jobc__right">
           <span className="jobc__elapsed">{formatRelative(now, job.finishedAt)}</span>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={retryPending}
-            onClick={() => onRetry(job)}
-          >
-            <Icon name="i-refresh" size="sm" />
-            Retry
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => onEditAndRetry(job)}>
-            Edit &amp; retry
-          </Button>
+          {onRetry ? (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={retryPending}
+              onClick={() => onRetry(job)}
+            >
+              <Icon name="i-refresh" size="sm" />
+              Retry
+            </Button>
+          ) : null}
+          {onEditAndRetry ? (
+            <Button variant="ghost" size="sm" onClick={() => onEditAndRetry(job)}>
+              Edit &amp; retry
+            </Button>
+          ) : null}
         </div>
       </div>
       <div className="jobc__error">

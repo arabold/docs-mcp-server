@@ -6,6 +6,7 @@
 import { useLocation, useParams } from "react-router-dom";
 import { libraryNamesMatch } from "../../../store/types";
 import { useListLibraries } from "../api/hooks";
+import { useReadOnly } from "../hooks/useReadOnly";
 import { useDocumentationDrawer } from "./AddEditDocumentationDrawer";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
@@ -42,16 +43,19 @@ function useRouteTitle(): RouteTitle {
 export function Topbar() {
   const { title, crumb } = useRouteTitle();
   const drawer = useDocumentationDrawer();
+  const readOnly = useReadOnly();
 
   return (
     <header className="topbar">
       <span className="topbar__title">{title}</span>
       <span className="topbar__crumb">{crumb}</span>
 
-      <Button variant="primary" onClick={() => drawer.open({ mode: "add" })}>
-        <Icon name="i-plus" size="sm" />
-        Add library
-      </Button>
+      {readOnly ? null : (
+        <Button variant="primary" onClick={() => drawer.open({ mode: "add" })}>
+          <Icon name="i-plus" size="sm" />
+          Add library
+        </Button>
+      )}
 
       <ThemeToggle />
     </header>
