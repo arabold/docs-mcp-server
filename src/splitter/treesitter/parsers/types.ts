@@ -17,7 +17,11 @@ export interface ParseResult {
 export interface CodeBoundary {
   /** Simple boundary type for context */
   type: "function" | "class" | "interface" | "enum" | "module" | "other";
-  /** Classification for downstream chunk typing */
+  /**
+   * Classification for downstream chunk typing. A structural boundary is a declaration that
+   * holds other declarations; the splitter opens it with an empty anchor chunk typed
+   * `structural` when it is nested, and keeps all of its text in content chunks.
+   */
   boundaryType: "structural" | "content";
   /** Optional simple name for debugging/context */
   name?: string;

@@ -164,7 +164,11 @@ export class TreesitterSourceCodeSplitter implements DocumentSplitter {
    *  - Collect line breakpoints: file start, each boundary start, each boundary end+1, file end+1
    *  - Create linear segments between breakpoints (each line appears exactly once)
    *  - Determine containing (innermost) boundary for each segment for path/level
-   *  - First segment belonging to a structural boundary => structural chunk; subsequent segments demoted to content
+   *  - Every segment becomes content, so that everything a declaration says is searchable
+   *  - A structural boundary nested in another boundary opens with an anchor: an empty chunk
+   *    typed structural at the boundary's path, placed right before the boundary's first
+   *    segment. Assembly looks for it and search skips it; it holds no text, so nothing is
+   *    hidden from search
    *  - Universal max size enforcement: any segment > maxChunkSize is further split via TextContentSplitter
    *  - No heuristic de-noising or whitespace merging; reconstruction is guaranteed by preserving order + exact text
    */
@@ -250,8 +254,13 @@ export class TreesitterSourceCodeSplitter implements DocumentSplitter {
     // Step 4: Convert segments directly to chunks (whitespace retained verbatim)
     const chunks: Chunk[] = [];
 
-    // Ensure only ONE structural chunk is emitted per structural boundary.
-    const structuralBoundaryFirstChunk = new Set<CodeBoundary>();
+    // Boundaries that get an anchor, in the order they are emitted: by start, outer before inner.
+    // A top-level declaration needs none, because assembly promotes a match to the top-level
+    // element named by the first path segment, which is that declaration.
+    const anchors = boundaries
+      .filter((boundary) => boundary.boundaryType === "structural" && boundary.parent)
+      .sort((a, b) => a.startLine - b.startLine || b.endLine - a.endLine);
+    let nextAnchor = 0;
 
     // Accumulate whitespace-only segments and prepend to next non-whitespace segment
     // to avoid emitting standalone whitespace chunks (tests assert no empty-trim chunks)
@@ -278,16 +287,18 @@ export class TreesitterSourceCodeSplitter implements DocumentSplitter {
         level = 0;
       }
 
-      // Determine initial structural classification
-      let isStructural = boundary?.boundaryType === "structural";
-
-      if (isStructural && boundary) {
-        if (structuralBoundaryFirstChunk.has(boundary)) {
-          // Demote subsequent segments of the same structural boundary
-          isStructural = false;
-        } else {
-          structuralBoundaryFirstChunk.add(boundary);
-        }
+      // Open every structural boundary that starts here with its anchor
+      while (
+        nextAnchor < anchors.length &&
+        anchors[nextAnchor].startLine <= segment.startLine
+      ) {
+        const anchored = anchors[nextAnchor++];
+        const anchorPath = anchored.path || [anchored.name || "unnamed"];
+        chunks.push({
+          types: ["code", "structural"],
+          content: "",
+          section: { level: anchored.level || anchorPath.length, path: anchorPath },
+        });
       }
 
       // If segment is too large, delegate to TextContentSplitter
@@ -297,14 +308,12 @@ export class TreesitterSourceCodeSplitter implements DocumentSplitter {
         level,
       );
 
-      // Overwrite types based on structural vs content classification (always include "code" for backward compatibility)
       for (const c of segmentChunks) {
         // Prepend any accumulated whitespace to the FIRST chunk emitted for this segment
         if (pendingWhitespace) {
           c.content = pendingWhitespace + c.content;
           pendingWhitespace = "";
         }
-        c.types = isStructural ? ["code", "structural"] : ["code"];
       }
 
       chunks.push(...segmentChunks);

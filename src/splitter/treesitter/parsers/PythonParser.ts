@@ -55,74 +55,42 @@ function isLocalHelper(node: SyntaxNode): boolean {
 }
 
 /**
- * Extract Python docstring from function or class body.
- * Python docstrings are string literals as the first statement in the body.
+ * Find where a declaration's chunk starts: at its first decorator, or at the comment block
+ * directly above the declaration or its decorators.
+ *
+ * In tree-sitter-python a decorated class or function is wrapped in a `decorated_definition`
+ * that spans the decorators and the definition, so the chunk starts at the wrapper. A comment
+ * belongs to the declaration when it sits on its own line(s) and no blank line separates it
+ * from the declaration. A comment trailing another statement (`x = 1  # note`) and a file
+ * header followed by a blank line stay where they are. Docstrings sit inside the body and
+ * need no handling here.
+ *
+ * The comments are found by walking `previousSibling` and comparing positions. Looking the
+ * node up in `parent.children` compares wrapper objects, which node-tree-sitter creates anew
+ * on access, so that lookup can fail and the same file would be cut differently from run to run.
  */
 function findDocumentationStart(
   node: SyntaxNode,
   source: string,
 ): { startLine: number; startByte: number } {
-  let startByte = node.startIndex;
-  let startLine = node.startPosition.row + 1;
+  const target = node.parent?.type === "decorated_definition" ? node.parent : node;
+  let startByte = target.startIndex;
+  let startLine = target.startPosition.row + 1;
 
-  // For Python, look for docstring inside the function/class body
-  if (
-    node.type === "function_definition" ||
-    node.type === "async_function_definition" ||
-    node.type === "class_definition"
-  ) {
-    // Find the body (block) of the function/class
-    const body = node.childForFieldName("body");
-    if (body && body.type === "block") {
-      const firstChild = body.children.find((child) => child.type !== "newline");
+  let next: SyntaxNode = target;
+  let prev = target.previousSibling;
+  while (prev && prev.type === "comment") {
+    // A blank line between comment and declaration detaches the comment
+    if (next.startPosition.row - prev.endPosition.row > 1) break;
 
-      // Check if first statement is a string (docstring)
-      if (firstChild && firstChild.type === "expression_statement") {
-        const expr = firstChild.childForFieldName("value") || firstChild.children[0];
-        if (expr && expr.type === "string") {
-          // We keep the function/class signature as the start, but we'll include
-          // the docstring in the content by not adjusting the boundaries here.
-          // The docstring will be naturally included in the function body.
-        }
-      }
-    }
-  }
+    // A comment that follows other code on its line belongs to that code
+    const lineStart = source.lastIndexOf("\n", prev.startIndex - 1) + 1;
+    if (source.slice(lineStart, prev.startIndex).trim() !== "") break;
 
-  // Look for preceding comments (Python uses # comments, not JSDoc)
-  const parent = node.parent;
-  if (!parent) {
-    return { startLine, startByte };
-  }
-
-  const siblings = parent.children;
-  const idx = siblings.indexOf(node);
-  if (idx === -1) {
-    return { startLine, startByte };
-  }
-
-  // Walk upward collecting contiguous comment block
-  let sawComment = false;
-  for (let i = idx - 1; i >= 0; i--) {
-    const s = siblings[i];
-    const text = source.slice(s.startIndex, s.endIndex);
-
-    if (s.type === "comment") {
-      sawComment = true;
-      startByte = s.startIndex;
-      startLine = s.startPosition.row + 1;
-      continue;
-    }
-
-    if (/^\s*$/.test(text)) {
-      if (sawComment) {
-        startByte = s.startIndex;
-        startLine = s.startPosition.row + 1;
-      }
-      continue;
-    }
-
-    // Hit non-comment code: stop
-    break;
+    startByte = prev.startIndex;
+    startLine = prev.startPosition.row + 1;
+    next = prev;
+    prev = prev.previousSibling;
   }
 
   return { startLine, startByte };
