@@ -9,6 +9,13 @@ export type FrontmatterFile = matter.GrayMatterFile<string> & {
   readonly ignoredJavaScript: boolean;
 };
 
+/** Stands in for gray-matter's JavaScript engine, which would pass the block to `eval()`. */
+const readNoJavaScript = (): Record<string, never> => ({});
+
+const SAFE_MATTER_OPTIONS = {
+  engines: { javascript: readNoJavaScript, js: readNoJavaScript },
+};
+
 /**
  * Parses the front matter of a Markdown document as data, never as code.
  *
@@ -16,7 +23,8 @@ export type FrontmatterFile = matter.GrayMatterFile<string> & {
  * chooses its own parser, and the built-in `javascript` engine (also reached as `js`)
  * runs the block as code. Scraped documents are untrusted, so that engine is replaced by
  * one that reads nothing: the block is set aside with no data, and the document goes on
- * from the text after it. The `language` option does not help, because the delimiter
+ * from the text after it. A JavaScript block that never closes is not front matter, and
+ * the document is kept whole. The `language` option does not help, because the delimiter
  * overrides it, and the typed `eval` option is not read by gray-matter 4. Passing options
  * also keeps documents out of gray-matter's module-level cache, which would otherwise grow
  * with every page. Every caller must go through this function rather than calling
@@ -28,13 +36,18 @@ export type FrontmatterFile = matter.GrayMatterFile<string> & {
  * @throws Error when YAML or JSON front matter does not parse.
  */
 export function parseFrontmatter(content: string): FrontmatterFile {
-  let ignoredJavaScript = false;
-  const ignoreJavaScript = (): Record<string, never> => {
-    ignoredJavaScript = true;
-    return {};
-  };
-  const file = matter(content, {
-    engines: { javascript: ignoreJavaScript, js: ignoreJavaScript },
+  const file = matter(content, SAFE_MATTER_OPTIONS);
+  // Judged on the delimiter rather than on the engine being called: gray-matter
+  // skips the engine for a block of comment lines alone.
+  if (!/^(?:js|javascript)$/i.test(file.language)) {
+    return Object.assign(file, { ignoredJavaScript: false });
+  }
+  // gray-matter reads a block that never closes to the end of the document, which
+  // would leave no page. Such a document has no front matter.
+  const closed = content.indexOf("\n---", content.indexOf("---") + 3) !== -1;
+  return Object.assign(file, {
+    data: {},
+    content: closed ? file.content : content,
+    ignoredJavaScript: closed,
   });
-  return Object.assign(file, { ignoredJavaScript });
 }

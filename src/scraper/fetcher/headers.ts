@@ -173,3 +173,25 @@ export function parseCookieHeader(
     return name ? [{ name, value }] : [];
   });
 }
+
+/**
+ * Turns a `Cookie` request header into cookies for a browser context's cookie jar.
+ *
+ * The cookies belong to `url`'s host, cover every path on it, and are HttpOnly, so the
+ * page's scripts, third-party ones included, cannot read them.
+ *
+ * @param header - The header's value, such as `session=abc; theme=dark`.
+ * @param url - A URL on the host the cookies are for.
+ * @returns The cookies, ready for `BrowserContext.addCookies`.
+ */
+export function browserCookies(
+  header: string,
+  url: string,
+): Array<{ name: string; value: string; url: string; httpOnly: true }> {
+  const root = new URL("/", url).toString();
+  return parseCookieHeader(header).map((cookie) => ({
+    ...cookie,
+    url: root,
+    httpOnly: true,
+  }));
+}

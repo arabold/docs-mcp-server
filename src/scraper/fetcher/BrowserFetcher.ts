@@ -13,10 +13,10 @@ import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { detectChallengePage } from "./challenge";
 import { FingerprintGenerator } from "./FingerprintGenerator";
 import {
+  browserCookies,
   DEFAULT_BROWSER_USER_AGENT,
   getHeader,
   isCustomHeaderTarget,
-  parseCookieHeader,
   withoutBrowserManagedHeaders,
   withoutCustomHeaders,
 } from "./headers";
@@ -166,10 +166,7 @@ export class BrowserFetcher implements ContentFetcher {
       // An abort before the context existed had nothing to close.
       options?.signal?.throwIfAborted();
       if (callerCookies) {
-        const url = new URL("/", source).toString();
-        await browserContext.addCookies(
-          parseCookieHeader(callerCookies).map((cookie) => ({ ...cookie, url })),
-        );
+        await browserContext.addCookies(browserCookies(callerCookies, source));
       }
       page = await browserContext.newPage();
       await page.setViewportSize({ width: 1920, height: 1080 });

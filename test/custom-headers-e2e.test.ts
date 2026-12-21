@@ -57,6 +57,13 @@ describe("Custom headers stay on the scraped site", () => {
         res.writeHead(302, { location: `${thirdPartyUrl}/back` }).end();
       } else if (path === "/redirect") {
         res.writeHead(302, { location: "/final" }).end();
+      } else if (path === "/post-away") {
+        res.writeHead(307, { location: `${thirdPartyUrl}/post-landing` }).end();
+      } else if (path === "/cookie-page") {
+        // Writes what the page's scripts can read of its cookies into the page.
+        res
+          .writeHead(200, { "content-type": "text/html" })
+          .end('<html><body><script>document.write("<p>cookies:" + document.cookie + "</p>")</script></body></html>');
       } else if (path === "/own-redirect.js") {
         res.writeHead(302, { location: `${thirdPartyUrl}/redirected.js` }).end();
       } else if (path.endsWith(".js")) {
@@ -259,5 +266,73 @@ describe("Custom headers stay on the scraped site", () => {
     }
 
     expect(customHeadersAt(`${thirdPartyUrl}/auth.js`)).toEqual({});
+  });
+
+  it("hides the caller's cookies from the page's scripts in the browser fetcher", async () => {
+    const fetcher = new BrowserFetcher(config.scraper);
+    let html: string;
+    try {
+      const result = await fetcher.fetch(`${siteUrl}/cookie-page`, { headers: CUSTOM_HEADERS });
+      html = result.content.toString();
+    } finally {
+      await fetcher.close();
+    }
+
+    expect(customHeadersAt(`${siteUrl}/cookie-page`).cookie).toBe("session=test");
+    expect(html).toContain("<p>cookies:</p>");
+  });
+
+  it("sends them with the page's own POST requests when rendering a page", async () => {
+    const pipeline = new HtmlPipeline(config);
+    const source = `${siteUrl}/page`;
+    // A synchronous request finishes before the page does.
+    const content = `<html><body><h1>Docs</h1><script>
+const request = new XMLHttpRequest();
+request.open("POST", "/api", false);
+request.send("query");
+</script></body></html>`;
+    try {
+      await pipeline.process(
+        { content, mimeType: "text/html", source, status: FetchStatus.SUCCESS },
+        {
+          url: source,
+          library: "test-lib",
+          version: "1.0.0",
+          scrapeMode: ScrapeMode.Playwright,
+          headers: CUSTOM_HEADERS,
+        },
+      );
+    } finally {
+      await pipeline.close();
+    }
+
+    expect(customHeadersAt(`${siteUrl}/api`)).toEqual(lowerCaseHeaders);
+  });
+
+  it("leaves the page URL's credentials off a POST redirected to another site", async () => {
+    const pipeline = new HtmlPipeline(config);
+    const source = `${siteUrl.replace("http://", "http://user:secret@")}/page`;
+    const content = `<html><body><h1>Docs</h1>
+<form method="post" action="/post-away"><input name="q" value="x"></form>
+<script>document.forms[0].submit()</script></body></html>`;
+    try {
+      // The form leaves the page, which may end the render with an error.
+      await pipeline
+        .process(
+        { content, mimeType: "text/html", source, status: FetchStatus.SUCCESS },
+        {
+          url: source,
+          library: "test-lib",
+          version: "1.0.0",
+          scrapeMode: ScrapeMode.Playwright,
+        },
+        )
+        .catch(() => undefined);
+    } finally {
+      await pipeline.close();
+    }
+
+    expect(received.get(`${siteUrl}/post-away`)?.authorization).toMatch(/^Basic /);
+    expect(customHeadersAt(`${thirdPartyUrl}/post-landing`)).toEqual({});
   });
 });

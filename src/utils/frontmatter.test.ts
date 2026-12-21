@@ -29,4 +29,22 @@ describe("parseFrontmatter", () => {
       expect.soft(file.content, fence).toBe("# Body");
     }
   });
+
+  it("sets aside a JavaScript block of comment lines alone", () => {
+    const file = parseFrontmatter("---js\n# Not a heading\n---\n# Body");
+
+    expect(file.ignoredJavaScript).toBe(true);
+    expect(file.content).toBe("# Body");
+  });
+
+  it("keeps a document whose JavaScript block never closes", () => {
+    const markdown = `---js\n{ title: (globalThis.${MARKER} = true, "T") }\n# Body`;
+
+    const file = parseFrontmatter(markdown);
+
+    expect(globals[MARKER]).toBeUndefined();
+    expect(file.ignoredJavaScript).toBe(false);
+    expect(file.data).toEqual({});
+    expect(file.content).toBe(markdown);
+  });
 });

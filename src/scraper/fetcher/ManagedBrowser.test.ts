@@ -94,6 +94,7 @@ describe("ManagedBrowser", () => {
       )?.[1];
       if (typeof handler !== "function") throw new Error("no redirect guard registered");
       return {
+        managed,
         session: browser.cdpSession,
         pause: handler as (event: ReturnType<typeof pausedRequest>) => void,
       };
@@ -107,6 +108,35 @@ describe("ManagedBrowser", () => {
       await vi.waitFor(() =>
         expect(session.send).toHaveBeenCalledWith("Fetch.continueRequest", {
           requestId: "interception-2",
+        }),
+      );
+    });
+
+    it("keeps a chain's headers on its site when another scope shares a header with it", async () => {
+      // Another scrape sends a header Chromium also sends on its own, such as
+      // Accept-Language: that header goes, but the chain stays on its site.
+      const { managed, session, pause } = await launchGuarded();
+      managed.scopeHeaders("https://93.184.215.14/", { authorization: "Bearer a" });
+      managed.scopeHeaders("https://93.184.215.15/", { "accept-language": "en" });
+      const headers = { authorization: "Bearer a", "accept-language": "en" };
+
+      pause({
+        requestId: "hop-2",
+        redirectedRequestId: "hop-1",
+        request: { url: "https://93.184.215.14/next", headers },
+        resourceType: "Document",
+      } as never);
+      pause({
+        requestId: "hop-3",
+        redirectedRequestId: "hop-2",
+        request: { url: "https://93.184.215.14/final", headers },
+        resourceType: "Document",
+      } as never);
+
+      await vi.waitFor(() =>
+        expect(session.send).toHaveBeenCalledWith("Fetch.continueRequest", {
+          requestId: "hop-3",
+          headers: [{ name: "authorization", value: "Bearer a" }],
         }),
       );
     });

@@ -16,6 +16,7 @@ import { withTimeout } from "../../utils/timeout";
 import { isLoadableUrl } from "../../utils/url";
 import { ManagedBrowser } from "../fetcher";
 import {
+  browserCookies,
   DEFAULT_BROWSER_USER_AGENT,
   getHeader,
   isCustomHeaderTarget,
@@ -1101,10 +1102,16 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     let renderedHtml: string | null = null;
     let browser: Browser | null = null;
     // A request Chromium sends itself (see continueRoute) keeps the caller's
-    // headers on its redirects unless the browser takes them off.
+    // headers, and the Basic header of credentials in the URL, on its redirects
+    // unless the browser takes them off.
+    const { credentials } = extractCredentialsAndOrigin(context.source);
     const endHeaderScope = this.managedBrowser.scopeHeaders(
       context.source,
       HtmlPlaywrightMiddleware.pageHeaders(context),
+    );
+    const endCredentialScope = this.managedBrowser.scopeHeaders(
+      context.source,
+      credentials ? { authorization: basicAuthorization(credentials) } : {},
     );
 
     try {
@@ -1137,6 +1144,7 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
         context.source,
       );
       endHeaderScope();
+      endCredentialScope();
       // A page or context that will not close may have left Chromium stuck, and
       // so may a render that failed before it had a context of its own: that
       // call was waiting on the browser itself. Either way, replace it. A failed
@@ -1207,6 +1215,12 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
       ...(credentials && origin ? { httpCredentials: { ...credentials, origin } } : {}),
     });
     handles.browserContext = browserContext;
+    // A route cannot set Cookie, so the caller's cookies go into the context's
+    // cookie jar for the page's host, where same-site POSTs get them too.
+    const cookies = getHeader(customHeaders, "cookie");
+    if (cookies) {
+      await browserContext.addCookies(browserCookies(cookies, context.source));
+    }
     const page = await browserContext.newPage();
     handles.page = page;
 
@@ -1379,13 +1393,23 @@ export function mergePlaywrightHeaders(
     headers[key] = value;
   }
   if (credentials && origin && reqOrigin === origin && !headers.authorization) {
-    const basic = Buffer.from(`${credentials.username}:${credentials.password}`).toString(
-      "base64",
-    );
     headers = {
       ...headers,
-      Authorization: `Basic ${basic}`,
+      Authorization: basicAuthorization(credentials),
     };
   }
   return headers;
+}
+
+/**
+ * Builds the `Authorization` header value for HTTP Basic authentication.
+ *
+ * @param credentials - The user name and password, as given in a URL.
+ * @returns The header value, `Basic` and the encoded credentials.
+ */
+export function basicAuthorization(credentials: {
+  username: string;
+  password: string;
+}): string {
+  return `Basic ${Buffer.from(`${credentials.username}:${credentials.password}`).toString("base64")}`;
 }
