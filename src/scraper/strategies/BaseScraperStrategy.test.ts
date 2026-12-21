@@ -602,6 +602,31 @@ describe("BaseScraperStrategy", () => {
         depth: 2,
       });
     });
+    it("reports a page whose pipeline errored with text but no chunks as failed", async () => {
+      // Recording it as empty would delete the stored content and store a
+      // validator that stops the next refresh from retrying.
+      const url = `${ROOT}page`;
+      const run = await crawl(
+        {
+          [ROOT]: page(),
+          [url]: page([], {
+            content: {
+              textContent: "content",
+              chunks: [],
+              links: [],
+              errors: [new Error("rendering failed")],
+            },
+            etag: '"v2"',
+          }),
+        },
+        { initialQueue: [stored(url, 101, { etag: '"v1"' })] },
+      );
+
+      expect(eventFor(run.events, url)).toMatchObject({
+        outcome: PageOutcome.Empty,
+        emptyPage: { pipelineFailed: true, etag: null },
+      });
+    });
   });
 
   describe("page identity", () => {

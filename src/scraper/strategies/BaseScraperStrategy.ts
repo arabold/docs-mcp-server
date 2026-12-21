@@ -868,6 +868,12 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         // processed and produces nothing, but it is not a page and must not be
         // recorded as one.
         const wasPage = result.isContainer !== true;
+        // A result that reached here with content (text but no chunks, or a
+        // processor that passes every result through) failed if its pipeline
+        // recorded errors: the same rule `WebScraperStrategy` applies to a
+        // result without text.
+        const pipelineFailed =
+          result.pipelineFailed === true || (result.content?.errors?.length ?? 0) > 0;
         await report(PageOutcome.Empty, {
           currentUrl: finalUrl,
           // A stored row for a container was written by a version that kept
@@ -890,11 +896,9 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
                 // Withheld when the pipeline errored: storing the validator against
                 // a failure we do not understand would make the next refresh answer
                 // 304 and never retry, turning a transient fault permanent.
-                etag: result.pipelineFailed ? null : (result.etag ?? null),
-                lastModified: result.pipelineFailed
-                  ? null
-                  : (result.lastModified ?? null),
-                pipelineFailed: result.pipelineFailed === true,
+                etag: pipelineFailed ? null : (result.etag ?? null),
+                lastModified: pipelineFailed ? null : (result.lastModified ?? null),
+                pipelineFailed,
               },
         });
         throwIfCrawlAborted();
