@@ -25,12 +25,7 @@ import { TextDocumentSplitter } from "./TextDocumentSplitter";
 import type { Chunk, DocumentSplitter, SplitterConfig } from "./types";
 
 type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
 /**
  * Options for the JsonDocumentSplitter

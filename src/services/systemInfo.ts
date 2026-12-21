@@ -35,8 +35,7 @@ export interface SystemInfoServices {
  * to a remote worker reachable over HTTP/WebSocket.
  */
 export type SystemInfoWorker =
-  | { mode: "embedded"; maxConcurrency: number }
-  | { mode: "remote"; url: string };
+  { mode: "embedded"; maxConcurrency: number } | { mode: "remote"; url: string };
 
 /**
  * MCP protocol exposure. `endpoints` lists the paths the MCP server answers

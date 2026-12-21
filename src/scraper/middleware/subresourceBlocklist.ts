@@ -18,11 +18,7 @@
  */
 
 export type BlocklistCategory =
-  | "Analytics"
-  | "Session Replay"
-  | "Chat Widget"
-  | "Captcha"
-  | "Social Embed";
+  "Analytics" | "Session Replay" | "Chat Widget" | "Captcha" | "Social Embed";
 
 interface HostEntry {
   host: string;
@@ -38,8 +34,7 @@ interface HostPathEntry {
 type BlocklistEntry = HostEntry | HostPathEntry;
 
 export type BlocklistMatch =
-  | { blocked: true; category: BlocklistCategory }
-  | { blocked: false };
+  { blocked: true; category: BlocklistCategory } | { blocked: false };
 
 const BLOCKLIST_NOT_BLOCKED: BlocklistMatch = Object.freeze({ blocked: false });
 
