@@ -14,6 +14,7 @@ import {
   normalizeUrl,
   stripMarkdownExtension,
   type UrlNormalizerOptions,
+  withoutUrlCredentials,
 } from "../../utils/url";
 import { AutoDetectFetcher, ManagedBrowser } from "../fetcher";
 import { isCustomHeaderTarget } from "../fetcher/headers";
@@ -521,10 +522,12 @@ export class WebScraperStrategy extends BaseScraperStrategy {
           Object.keys(options.headers ?? {}).length > 0 &&
           !isCustomHeaderTarget(options.url, fetchedSource)
         ) {
+          const requested = withoutUrlCredentials(options.url);
+          const final = withoutUrlCredentials(fetchedSource);
           logger.warn(
-            `⚠️  ${options.url} redirected to another site, ${fetchedSource}. ` +
+            `⚠️  ${requested} redirected to another site, ${final}. ` +
               `Custom headers go only to the site the scrape starts on, so this scrape ` +
-              `continues without them. To send them, start from ${fetchedSource}.`,
+              `continues without them. To send them, start from ${final}.`,
           );
         }
         this.updateCanonicalBaseUrl(effectiveSource, options);
