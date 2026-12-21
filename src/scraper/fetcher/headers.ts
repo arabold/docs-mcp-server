@@ -156,3 +156,20 @@ export function withoutBrowserManagedHeaders(
     ),
   );
 }
+
+/**
+ * Splits a `Cookie` request header into its cookies.
+ *
+ * @param header - The header's value, such as `session=abc; theme=dark`.
+ * @returns The cookies in order, without the ones that have no name.
+ */
+export function parseCookieHeader(
+  header: string,
+): Array<{ name: string; value: string }> {
+  return header.split(";").flatMap((pair) => {
+    const separator = pair.indexOf("=");
+    const name = (separator === -1 ? pair : pair.slice(0, separator)).trim();
+    const value = separator === -1 ? "" : pair.slice(separator + 1).trim();
+    return name ? [{ name, value }] : [];
+  });
+}

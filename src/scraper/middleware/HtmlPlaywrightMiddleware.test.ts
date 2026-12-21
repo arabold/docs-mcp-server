@@ -235,14 +235,18 @@ describe("HtmlPlaywrightMiddleware", () => {
         label: string;
         source: string;
         headers: Record<string, string>;
-        httpCredentials?: { username: string; password: string };
+        httpCredentials?: { username: string; password: string; origin: string };
         userAgent: unknown;
       }> = [
         {
-          label: "credentials embedded in the URL",
+          label: "credentials embedded in the URL, for its origin only",
           source: "https://user:password@example.com/",
           headers: {},
-          httpCredentials: { username: "user", password: "password" },
+          httpCredentials: {
+            username: "user",
+            password: "password",
+            origin: "https://example.com",
+          },
           userAgent: expect.stringContaining("Mozilla/5.0"),
         },
         {

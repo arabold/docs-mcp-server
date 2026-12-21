@@ -71,7 +71,8 @@ interface RenderHandles {
  * This middleware also supports URLs with embedded credentials (user:password@host) and ensures
  * credentials are used for all same-origin resource requests (not just the main page) via HTTP Basic Auth.
  *
- * Additionally, all custom headers from context.options?.headers are forwarded to Playwright requests.
+ * Custom headers from context.options.headers go to the page's requests on the site the scrape
+ * asked for, and to no other site (see pageHeaders).
  */
 export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
   private readonly managedBrowser: ManagedBrowser;
@@ -1052,7 +1053,8 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
    * - Parses credentials from the URL (if present).
    * - Uses browser.newContext({ httpCredentials }) for HTTP Basic Auth on the main page and subresources.
    * - Injects Authorization header for all same-origin requests if credentials are present and not already set.
-   * - Forwards all custom headers from context.options?.headers to Playwright requests.
+   * - Forwards the custom headers from context.options.headers to the page's requests on the
+   *   site the scrape asked for.
    * - Waits for common loading indicators to disappear before extracting HTML.
    * - When rendering fails, `auto` mode records the error and keeps the fetched HTML.
    *
@@ -1102,7 +1104,7 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     // headers on its redirects unless the browser takes them off.
     const endHeaderScope = this.managedBrowser.scopeHeaders(
       context.source,
-      context.options?.headers ?? {},
+      HtmlPlaywrightMiddleware.pageHeaders(context),
     );
 
     try {
@@ -1163,6 +1165,23 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
   }
 
   /**
+   * Returns the caller's headers for rendering the page in `context`.
+   *
+   * The headers belong to the site the scrape asked for (`options.url`, see
+   * isCustomHeaderTarget). A page that a redirect led to another site renders
+   * without them, so its own scripts and requests do not get them either.
+   *
+   * @param context - The page being rendered.
+   * @returns The caller's headers, or none when the page is on another site.
+   */
+  private static pageHeaders(context: MiddlewareContext): Record<string, string> {
+    const headers = context.options?.headers ?? {};
+    return isCustomHeaderTarget(context.options?.url ?? "", context.source)
+      ? headers
+      : {};
+  }
+
+  /**
    * Renders `context.content` in a new browser context and returns the result.
    *
    * Records the context and page in `handles` as soon as they exist, so the caller
@@ -1174,7 +1193,7 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     handles: RenderHandles,
   ): Promise<string> {
     const { credentials, origin } = extractCredentialsAndOrigin(context.source);
-    const customHeaders: Record<string, string> = context.options?.headers ?? {};
+    const customHeaders = HtmlPlaywrightMiddleware.pageHeaders(context);
 
     // Always create a browser context (with or without credentials)
     const browserContext = await browser.newContext({
@@ -1183,7 +1202,9 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
       ignoreHTTPSErrors: this.accessPolicy.shouldAllowInvalidTls(
         "https://browser-context.local",
       ),
-      ...(credentials ? { httpCredentials: credentials } : {}),
+      // Bound to the page's origin, so a third-party resource that asks for
+      // Basic authentication does not get them.
+      ...(credentials && origin ? { httpCredentials: { ...credentials, origin } } : {}),
     });
     handles.browserContext = browserContext;
     const page = await browserContext.newPage();

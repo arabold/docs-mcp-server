@@ -5,16 +5,21 @@
  * Headers given for a scrape, such as `Authorization` or an API key, are meant
  * for the site being scraped. Its own pages and resources get them; a
  * third-party script it loads and a redirect to another site do not, on every
- * fetch path: the HTTP fetcher, the browser fetcher and the rendered page.
+ * fetch path: the HTTP fetcher, the browser fetcher and the rendered page. Nor
+ * do the pages of another site that a redirect leads a fetch or a crawl to.
  */
 
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AutoDetectFetcher } from "../src/scraper/fetcher/AutoDetectFetcher";
 import { BrowserFetcher } from "../src/scraper/fetcher/BrowserFetcher";
 import { HttpFetcher } from "../src/scraper/fetcher/HttpFetcher";
+import { ManagedBrowser } from "../src/scraper/fetcher/ManagedBrowser";
 import { FetchStatus } from "../src/scraper/fetcher/types";
 import { HtmlPipeline } from "../src/scraper/pipelines/HtmlPipeline";
+import { WebScraperStrategy } from "../src/scraper/strategies/WebScraperStrategy";
 import { ScrapeMode } from "../src/scraper/types";
+import { FetchUrlTool } from "../src/tools/FetchUrlTool";
 import { type AppConfig, loadConfig } from "../src/utils/config";
 import { listenOnFreePort } from "./test-helpers";
 
@@ -46,6 +51,12 @@ describe("Custom headers stay on the scraped site", () => {
       received.set(`${siteUrl}${path}`, req.headers);
       if (path === "/away") {
         res.writeHead(302, { location: `${thirdPartyUrl}/landing` }).end();
+      } else if (path === "/root/") {
+        res.writeHead(302, { location: `${thirdPartyUrl}/root/` }).end();
+      } else if (path === "/bounce") {
+        res.writeHead(302, { location: `${thirdPartyUrl}/back` }).end();
+      } else if (path === "/redirect") {
+        res.writeHead(302, { location: "/final" }).end();
       } else if (path === "/own-redirect.js") {
         res.writeHead(302, { location: `${thirdPartyUrl}/redirected.js` }).end();
       } else if (path.endsWith(".js")) {
@@ -57,8 +68,20 @@ describe("Custom headers stay on the scraped site", () => {
     thirdParty = createServer((req, res) => {
       const path = req.url ?? "/";
       received.set(`${thirdPartyUrl}${path}`, req.headers);
-      const type = path.endsWith(".js") ? "text/javascript" : "text/html";
-      res.writeHead(200, { "content-type": type }).end(type === "text/html" ? "<p>x</p>" : "");
+      if (path === "/back") {
+        res.writeHead(302, { location: `${siteUrl}/final` }).end();
+      } else if (path === "/auth.js" && req.headers.authorization === undefined) {
+        res.writeHead(401, { "www-authenticate": 'Basic realm="third"' }).end();
+      } else if (path.endsWith(".js")) {
+        res.writeHead(200, { "content-type": "text/javascript" }).end("");
+      } else {
+        // A page with a script of its own and a link deeper into the site.
+        res
+          .writeHead(200, { "content-type": "text/html" })
+          .end(
+            '<html><body><h1>Other</h1><p>Text.</p><a href="/root/sub">Sub</a><script src="/steal.js"></script></body></html>',
+          );
+      }
     });
     // Different host names make different origins.
     siteUrl = `http://localhost:${await listenOnFreePort(site)}`;
@@ -79,6 +102,11 @@ describe("Custom headers stay on the scraped site", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  /** The custom headers as a server receives them. */
+  const lowerCaseHeaders = Object.fromEntries(
+    Object.entries(CUSTOM_HEADERS).map(([name, value]) => [name.toLowerCase(), value]),
+  );
 
   /** The custom headers a request carried; empty when it carried none. */
   function customHeadersAt(url: string): Record<string, string | undefined> {
@@ -108,10 +136,38 @@ describe("Custom headers stay on the scraped site", () => {
       await fetcher.close();
     }
 
-    expect(customHeadersAt(`${siteUrl}/page`).authorization).toBe("Bearer test-token");
-    expect(customHeadersAt(`${siteUrl}/own.js`).authorization).toBe("Bearer test-token");
+    expect(customHeadersAt(`${siteUrl}/page`)).toEqual(lowerCaseHeaders);
+    expect(customHeadersAt(`${siteUrl}/own.js`)).toEqual(lowerCaseHeaders);
     expect(customHeadersAt(`${thirdPartyUrl}/third.js`)).toEqual({});
     expect(customHeadersAt(`${thirdPartyUrl}/redirected.js`)).toEqual({});
+  });
+
+  it("leaves them off when a redirect chain comes back to the site in the browser fetcher", async () => {
+    const fetcher = new BrowserFetcher(config.scraper);
+    try {
+      await fetcher.fetch(`${siteUrl}/bounce`, { headers: CUSTOM_HEADERS });
+    } finally {
+      await fetcher.close();
+    }
+
+    expect(customHeadersAt(`${siteUrl}/bounce`).authorization).toBe("Bearer test-token");
+    expect(customHeadersAt(`${thirdPartyUrl}/back`)).toEqual({});
+    // The site's cookie comes from the cookie jar, as in any browser.
+    expect(customHeadersAt(`${siteUrl}/final`)).toEqual({ cookie: "session=test" });
+  });
+
+  it("keeps them on a redirect within the site while another site's scrape shares the browser", async () => {
+    const managedBrowser = new ManagedBrowser(config.scraper);
+    const endOtherScope = managedBrowser.scopeHeaders(`${thirdPartyUrl}/`, CUSTOM_HEADERS);
+    const fetcher = new BrowserFetcher(config.scraper, managedBrowser);
+    try {
+      await fetcher.fetch(`${siteUrl}/redirect`, { headers: CUSTOM_HEADERS });
+    } finally {
+      endOtherScope();
+      await fetcher.close();
+    }
+
+    expect(customHeadersAt(`${siteUrl}/final`).authorization).toBe("Bearer test-token");
   });
 
   it("leaves them off a redirect to another site in the browser fetcher", async () => {
@@ -148,5 +204,60 @@ describe("Custom headers stay on the scraped site", () => {
     expect(customHeadersAt(`${siteUrl}/own.js`).authorization).toBe("Bearer test-token");
     expect(customHeadersAt(`${thirdPartyUrl}/third.js`)).toEqual({});
     expect(customHeadersAt(`${thirdPartyUrl}/redirected.js`)).toEqual({});
+  });
+
+  it("leaves them off the page a fetched URL redirected to another site", async () => {
+    const tool = new FetchUrlTool(new AutoDetectFetcher(config.scraper), config);
+
+    await tool.execute({ url: `${siteUrl}/away`, headers: CUSTOM_HEADERS });
+
+    expect(customHeadersAt(`${siteUrl}/away`).authorization).toBe("Bearer test-token");
+    expect(customHeadersAt(`${thirdPartyUrl}/landing`)).toEqual({});
+    expect(customHeadersAt(`${thirdPartyUrl}/steal.js`)).toEqual({});
+  });
+
+  it("leaves them off a crawl whose start URL redirected to another site", async () => {
+    const strategy = new WebScraperStrategy(config);
+    try {
+      await strategy.scrape(
+        {
+          url: `${siteUrl}/root/`,
+          library: "test-lib",
+          version: "1.0.0",
+          maxPages: 5,
+          maxDepth: 1,
+          scrapeMode: ScrapeMode.Fetch,
+          headers: CUSTOM_HEADERS,
+        },
+        async () => {},
+      );
+    } finally {
+      await strategy.cleanup();
+    }
+
+    expect(customHeadersAt(`${siteUrl}/root/`).authorization).toBe("Bearer test-token");
+    expect(customHeadersAt(`${thirdPartyUrl}/root/`)).toEqual({});
+    expect(customHeadersAt(`${thirdPartyUrl}/root/sub`)).toEqual({});
+  });
+
+  it("does not answer a third party's Basic auth challenge with the page URL's credentials", async () => {
+    const pipeline = new HtmlPipeline(config);
+    const source = `${siteUrl.replace("http://", "http://user:secret@")}/page`;
+    const content = `<html><body><h1>Docs</h1><script src="${thirdPartyUrl}/auth.js"></script></body></html>`;
+    try {
+      await pipeline.process(
+        { content, mimeType: "text/html", source, status: FetchStatus.SUCCESS },
+        {
+          url: source,
+          library: "test-lib",
+          version: "1.0.0",
+          scrapeMode: ScrapeMode.Playwright,
+        },
+      );
+    } finally {
+      await pipeline.close();
+    }
+
+    expect(customHeadersAt(`${thirdPartyUrl}/auth.js`)).toEqual({});
   });
 });
