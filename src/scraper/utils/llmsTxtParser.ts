@@ -26,7 +26,111 @@ const emptyLlmsTxtResult = (): LlmsTxtResult => ({
   links: [],
 });
 
-const markdownLinkPattern = /^\s*[-*+•]\s+\[([^\]\n]+)]\(([^)\s]+)\)\s*(?::(.+))?$/;
+const listLinkPrefixPattern = /^\s*[-*+•]\s+\[([^\]\n]+)]\(/;
+
+/**
+ * Parses a single llms.txt list-item link line in linear time.
+ *
+ * Supports bare destinations (`(url)`), CommonMark angle-bracket destinations
+ * (`(<url with spaces>)`), and optional quoted link titles (`(url "title")`).
+ */
+function parseMarkdownLinkLine(
+  line: string,
+): { title: string; url: string; description?: string } | null {
+  const prefixMatch = listLinkPrefixPattern.exec(line);
+  if (!prefixMatch) {
+    return null;
+  }
+
+  let cursor = prefixMatch[0].length;
+  const len = line.length;
+
+  // Skip leading spaces/tabs inside `(...)`
+  while (cursor < len && (line[cursor] === " " || line[cursor] === "\t")) {
+    cursor++;
+  }
+
+  let url: string;
+  if (cursor < len && line[cursor] === "<") {
+    const closeAngle = line.indexOf(">", cursor + 1);
+    if (closeAngle === -1) {
+      return null;
+    }
+    const inner = line.slice(cursor + 1, closeAngle);
+    if (!inner.trim() || inner.includes("<")) {
+      return null;
+    }
+    url = inner.trim();
+    cursor = closeAngle + 1;
+  } else {
+    const start = cursor;
+    while (
+      cursor < len &&
+      line[cursor] !== ")" &&
+      line[cursor] !== " " &&
+      line[cursor] !== "\t"
+    ) {
+      cursor++;
+    }
+    if (cursor === start) {
+      return null;
+    }
+    url = line.slice(start, cursor);
+  }
+
+  // Skip whitespace between destination and optional title or closing `)`
+  const beforeSpace = cursor;
+  while (cursor < len && (line[cursor] === " " || line[cursor] === "\t")) {
+    cursor++;
+  }
+
+  // Optional CommonMark link title ("..." or '...') separated by whitespace
+  if (
+    cursor > beforeSpace &&
+    cursor < len &&
+    (line[cursor] === '"' || line[cursor] === "'")
+  ) {
+    const quote = line[cursor];
+    cursor++;
+    while (cursor < len && line[cursor] !== quote) {
+      if (line[cursor] === "\\" && cursor + 1 < len) {
+        cursor += 2;
+      } else {
+        cursor++;
+      }
+    }
+    if (cursor >= len) {
+      return null;
+    }
+    cursor++; // consume closing quote
+    while (cursor < len && (line[cursor] === " " || line[cursor] === "\t")) {
+      cursor++;
+    }
+  }
+
+  if (cursor >= len || line[cursor] !== ")") {
+    return null;
+  }
+  cursor++; // consume `)`
+
+  const rest = line.slice(cursor).trim();
+  let description: string | undefined;
+  if (rest.length > 0) {
+    if (!rest.startsWith(":")) {
+      return null;
+    }
+    const trimmedDesc = rest.slice(1).trim();
+    if (trimmedDesc.length > 0) {
+      description = trimmedDesc;
+    }
+  }
+
+  return {
+    title: prefixMatch[1].trim(),
+    url,
+    ...(description ? { description } : {}),
+  };
+}
 
 const htmlDocumentPattern = /^\s*<(?:!doctype\s+html|html|body|head)(?:\s|>)/i;
 
@@ -192,17 +296,17 @@ export function parseLlmsTxt(content: string): LlmsTxtResult {
       }
     }
 
-    const linkMatch = markdownLinkPattern.exec(line);
-    if (!linkMatch) {
+    const parsedLink = parseMarkdownLinkLine(line);
+    if (!parsedLink) {
       continue;
     }
 
     const link: LlmsTxtLink = {
-      title: linkMatch[1].trim(),
-      url: linkMatch[2].trim(),
+      title: parsedLink.title,
+      url: parsedLink.url,
       optional: currentSection?.optional ?? false,
       ...(currentSection ? { section: currentSection.title } : {}),
-      ...(linkMatch[3]?.trim() ? { description: linkMatch[3].trim() } : {}),
+      ...(parsedLink.description ? { description: parsedLink.description } : {}),
     };
 
     currentSection?.links.push(link);
