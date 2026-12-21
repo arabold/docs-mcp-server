@@ -218,9 +218,7 @@ export const DEFAULT_CONFIG = {
     requestTimeoutMs: 30_000,
     initTimeoutMs: 30_000,
     vectorDimension: 1536,
-    maxConcurrentTexts: 10_000,
     maxTokensPerMinute: undefined as number | undefined,
-    queryReservedTexts: 1,
     rateLimitRetryBudgetMs: 5 * 60 * 1000,
   },
   db: {
@@ -439,31 +437,13 @@ export const AppConfigSchema = z.object({
         .int()
         .min(1, "embedding dimension must be at least 1")
         .default(DEFAULT_CONFIG.embeddings.vectorDimension),
-      maxConcurrentTexts: z.coerce
-        .number()
-        .int()
-        .positive()
-        .default(DEFAULT_CONFIG.embeddings.maxConcurrentTexts),
       maxTokensPerMinute: z.coerce.number().int().positive().optional(),
-      queryReservedTexts: z.coerce
-        .number()
-        .int()
-        .nonnegative()
-        .default(DEFAULT_CONFIG.embeddings.queryReservedTexts),
       rateLimitRetryBudgetMs: z.coerce
         .number()
         .int()
         .positive()
         .default(DEFAULT_CONFIG.embeddings.rateLimitRetryBudgetMs),
     })
-    .refine(
-      (embeddings) => embeddings.queryReservedTexts < embeddings.maxConcurrentTexts,
-      {
-        message:
-          "embeddings.queryReservedTexts must be lower than embeddings.maxConcurrentTexts",
-        path: ["queryReservedTexts"],
-      },
-    )
     .default(DEFAULT_CONFIG.embeddings),
   db: z
     .object({
@@ -715,28 +695,6 @@ export function loadConfig(
     }
   }
 
-  // A bad embeddings limit (a reserve as large as the bound, a bound of 0) is an
-  // operator error too, and resetting the whole file would hide it.
-  throwOnInvalidEmbeddingLimits(parseResult.error);
-
-  const fallbackInput = deepMerge(
-    defaults,
-    deepMerge(envConfig, cliConfig),
-  ) as ConfigObject;
-  if (
-    !getAtPath(fallbackInput, ["app", "embeddingModel"]) &&
-    process.env.OPENAI_API_KEY
-  ) {
-    setAtPath(fallbackInput, ["app", "embeddingModel"], "text-embedding-3-small");
-  }
-  // Parse before the file is moved aside: a fallback that cannot load (for example an
-  // environment variable that breaks the embeddings limits) must not cost the user's file.
-  const fallbackResult = AppConfigSchema.safeParse(fallbackInput);
-  if (!fallbackResult.success) {
-    throwOnInvalidEmbeddingLimits(fallbackResult.error);
-    throw fallbackResult.error;
-  }
-  const fallback = fallbackResult.data;
   // The file on disk is structurally wrong (e.g., array fields saved as
   // objects by a prior buggy version, or a hand-edit with a typo). Rather
   // than refusing to start, fall back to env-and-CLI-on-defaults and replace
@@ -759,6 +717,17 @@ export function loadConfig(
       `Configuration file has invalid shape; resetting to defaults. Reason: ${parseResult.error.message}`,
     );
   }
+  const fallbackInput = deepMerge(
+    defaults,
+    deepMerge(envConfig, cliConfig),
+  ) as ConfigObject;
+  if (
+    !getAtPath(fallbackInput, ["app", "embeddingModel"]) &&
+    process.env.OPENAI_API_KEY
+  ) {
+    setAtPath(fallbackInput, ["app", "embeddingModel"], "text-embedding-3-small");
+  }
+  const fallback = AppConfigSchema.parse(fallbackInput);
   const fallbackConfig = markVectorDimensionSource(
     fallback as AppConfig,
     wasVectorDimensionExplicit({}, envConfig, cliConfig, false, false),
@@ -1060,23 +1029,6 @@ function hasPath(obj: ConfigObject, pathArr: string[]): boolean {
   }
   return true;
 }
-const EMBEDDING_LIMIT_SETTINGS = ["maxConcurrentTexts", "queryReservedTexts"];
-
-/**
- * Throws a named error when the parse failed on one of the embeddings limits,
- * so the operator sees which setting to fix instead of a reset or a raw schema error.
- */
-function throwOnInvalidEmbeddingLimits(error: z.ZodError): void {
-  for (const issue of error.issues) {
-    const [section, setting] = issue.path;
-    if (section === "embeddings" && EMBEDDING_LIMIT_SETTINGS.includes(String(setting))) {
-      throw new Error(
-        `Invalid configuration for embeddings.${String(setting)}: ${error.message}`,
-      );
-    }
-  }
-}
-
 function hasParseIssueAtPath(error: z.ZodError, pathArr: string[]): boolean {
   return error.issues.some((issue) => issue.path.join(".") === pathArr.join("."));
 }

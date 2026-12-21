@@ -13,27 +13,13 @@ const MAX_BACKOFF_MS = 60_000;
  */
 export interface RateLimitConfig {
   /**
-   * Maximum number of texts in flight (queries and documents) across all callers in this process.
-   * A batch larger than its share runs when nothing else is in flight, so it never deadlocks;
-   * queries still use their reserve beside it.
-   */
-  maxConcurrentTexts: number;
-
-  /**
    * Optional token budget per minute. Tokens are estimated from the text length.
    * When unset, no token budget is enforced. Only document calls wait for the budget.
    */
   maxTokensPerMinute?: number;
 
   /**
-   * Query texts that are admitted regardless of running document calls, so
-   * search is not queued behind indexing. Document calls share the remaining
-   * `maxConcurrentTexts - queryReservedTexts` texts.
-   */
-  queryReservedTexts: number;
-
-  /**
-   * Maximum time in milliseconds to spend retrying a rate-limited call
+   * Maximum time in milliseconds to spend retrying a rate-limited document call
    * before rejecting it with the original error. The application default is 5 minutes.
    */
   rateLimitRetryBudgetMs: number;
@@ -41,7 +27,6 @@ export interface RateLimitConfig {
 
 interface QueuedCall {
   texts: string[];
-  kind: "query" | "document";
   resolve: (result: number[][]) => void;
   reject: (reason: unknown) => void;
   rateLimitStart?: number;
@@ -54,21 +39,17 @@ interface TokenWindowEntry {
   tokens: number;
 }
 
-type Blocker = "concurrency" | "tokens";
-
 /**
  * Wraps any LangChain Embeddings implementation with:
- * - Bounded concurrency (texts in flight)
- * - Optional token-per-minute budget with a sliding window
- * - Query capacity reservation
  * - Retry with exponential backoff on rate limits, one probe call after each pause
+ * - Optional token-per-minute budget with a sliding window
+ *
+ * Both apply to document calls. A query goes straight to the client: it never waits
+ * for a pause or the budget, and a rate limit rejects it at once with the original error.
  *
  * Applied by EmbeddingFactory to all providers.
  */
 export class RateLimitedEmbeddings extends Embeddings {
-  private queryTextsInFlight = 0;
-  private documentTextsInFlight = 0;
-  private queryQueue: QueuedCall[] = [];
   private documentQueue: QueuedCall[] = [];
   private pausedUntil = 0;
   private tokenWindow: TokenWindowEntry[] = [];
@@ -85,15 +66,11 @@ export class RateLimitedEmbeddings extends Embeddings {
   }
 
   /**
-   * Returns the wrapped embedding client. Exposed so tests can assert on the
-   * actual provider type after the factory wraps it.
+   * Returns the wrapped embedding client. Callers use it to see the actual
+   * provider type behind the limiter.
    */
   get wrappedClient(): Embeddings {
     return this.embeddings;
-  }
-
-  private get textsInFlight(): number {
-    return this.queryTextsInFlight + this.documentTextsInFlight;
   }
 
   /**
@@ -115,106 +92,63 @@ export class RateLimitedEmbeddings extends Embeddings {
   }
 
   /**
-   * Returns what blocks a call from being admitted, or null when it can run.
-   *
-   * Queries use their reserved texts or the shared capacity, and ignore the
-   * token budget. Documents wait until all texts in flight, queries included, plus the
-   * unused query reserve leave room for them, and for the token budget.
-   * A document batch that never fits runs when nothing is in flight.
+   * Returns true when the token budget has no room for the call.
+   * An estimate that exceeds the budget runs when the window is empty.
    */
-  private blockedBy(call: QueuedCall): Blocker | null {
-    const n = call.texts.length;
-    const { maxConcurrentTexts, queryReservedTexts, maxTokensPerMinute } = this.config;
-
-    if (call.kind === "query") {
-      const reserved = this.queryTextsInFlight < queryReservedTexts;
-      const shared = this.textsInFlight + n <= maxConcurrentTexts;
-      return reserved || shared ? null : "concurrency";
+  private blockedByTokens(call: QueuedCall): boolean {
+    const { maxTokensPerMinute } = this.config;
+    if (maxTokensPerMinute === undefined) {
+      return false;
     }
 
-    // Every text in flight counts, queries included, and the unused part of the query
-    // reserve stays free so that a reserved query never pushes the total over the bound.
-    const reserveLeft = Math.max(0, queryReservedTexts - this.queryTextsInFlight);
-    if (
-      this.textsInFlight > 0 &&
-      this.textsInFlight + n + reserveLeft > maxConcurrentTexts
-    ) {
-      return "concurrency";
+    this.purgeTokenWindow(Date.now());
+    let used = 0;
+    for (const entry of this.tokenWindow) {
+      used += entry.tokens;
     }
-
-    if (maxTokensPerMinute !== undefined) {
-      this.purgeTokenWindow(Date.now());
-      let used = 0;
-      for (const entry of this.tokenWindow) {
-        used += entry.tokens;
-      }
-      // An oversized estimate runs when the window is empty.
-      if (
-        this.tokenWindow.length > 0 &&
-        used + this.estimateTokens(call.texts) > maxTokensPerMinute
-      ) {
-        return "tokens";
-      }
-    }
-
-    return null;
-  }
-
-  /**
-   * Admits a call: reserves capacity and records its tokens in the window.
-   */
-  private admit(call: QueuedCall): void {
-    if (call.kind === "query") {
-      this.queryTextsInFlight += call.texts.length;
-    } else {
-      this.documentTextsInFlight += call.texts.length;
-    }
-
-    if (this.config.maxTokensPerMinute !== undefined) {
-      this.tokenWindow.push({
-        time: Date.now(),
-        tokens: this.estimateTokens(call.texts),
-      });
-    }
-
-    logger.debug(
-      `Admitted ${call.kind} batch: ${call.texts.length} texts, ${this.textsInFlight} in flight`,
+    return (
+      this.tokenWindow.length > 0 &&
+      used + this.estimateTokens(call.texts) > maxTokensPerMinute
     );
   }
 
   /**
-   * Releases a call's concurrency capacity (the spent token budget stays in the window).
+   * Records the tokens of a call in the window. They stay until the window moves past them.
    */
-  private release(call: QueuedCall): void {
-    if (call.kind === "query") {
-      this.queryTextsInFlight -= call.texts.length;
-    } else {
-      this.documentTextsInFlight -= call.texts.length;
+  private recordTokens(texts: string[]): void {
+    if (this.config.maxTokensPerMinute !== undefined) {
+      const now = Date.now();
+      // Purge here too, so a server that only answers queries keeps the window small
+      this.purgeTokenWindow(now);
+      this.tokenWindow.push({
+        time: now,
+        tokens: this.estimateTokens(texts),
+      });
     }
   }
 
   /**
-   * Admits calls from the head of a queue until one is blocked.
+   * Admits calls from the head of the queue until one is blocked by the token budget.
    * After a rate limit it admits a single call and waits for its outcome.
    *
-   * @returns What blocks the head of the queue, or null
+   * @returns True when the head of the queue waits for the token budget
    */
-  private admitFrom(queue: QueuedCall[]): Blocker | null {
-    while (queue.length > 0 && this.probeCall === null) {
-      const call = queue[0];
-      const blocker = this.blockedBy(call);
-      if (blocker !== null) {
-        return blocker;
+  private admitDocuments(): boolean {
+    while (this.documentQueue.length > 0 && this.probeCall === null) {
+      const call = this.documentQueue[0];
+      if (this.blockedByTokens(call)) {
+        return true;
       }
-      queue.shift();
+      this.documentQueue.shift();
       if (this.probePending) {
         this.probePending = false;
         this.probeCall = call;
       }
-      this.admit(call);
+      this.recordTokens(call.texts);
+      logger.debug(`Admitted document batch: ${call.texts.length} texts`);
       void this.execute(call);
     }
-    return null;
+    return false;
   }
 
   private clearDrainTimer(): void {
@@ -239,10 +173,10 @@ export class RateLimitedEmbeddings extends Embeddings {
   }
 
   /**
-   * Admits queued calls (queries first, then documents, FIFO within each kind) and
-   * arms one timer for the next moment that can unblock the queues: the end of a
-   * pause, or the expiry of the oldest token window entry when the head document
-   * waits for tokens. No timer runs while the queues are empty or wait for a running call.
+   * Admits queued document calls in FIFO order and arms one timer for the next moment
+   * that can unblock the queue: the end of a pause, or the expiry of the oldest token
+   * window entry when the head waits for tokens. No timer runs while the queue is empty
+   * or waits for the probe call.
    */
   private drain(): void {
     this.clearDrainTimer();
@@ -252,18 +186,14 @@ export class RateLimitedEmbeddings extends Embeddings {
       this.pausedUntil = 0;
     }
 
-    const hasQueue = this.queryQueue.length > 0 || this.documentQueue.length > 0;
     if (this.pausedUntil > now) {
-      if (hasQueue) {
+      if (this.documentQueue.length > 0) {
         this.armDrainTimer(this.pausedUntil);
       }
       return;
     }
 
-    this.admitFrom(this.queryQueue);
-    const documentBlocker = this.admitFrom(this.documentQueue);
-
-    if (documentBlocker === "tokens" && this.tokenWindow.length > 0) {
+    if (this.admitDocuments() && this.tokenWindow.length > 0) {
       this.armDrainTimer(this.tokenWindow[0].time + TOKEN_WINDOW_MS);
     }
   }
@@ -273,13 +203,7 @@ export class RateLimitedEmbeddings extends Embeddings {
    */
   private async execute(call: QueuedCall): Promise<void> {
     try {
-      let result: number[][];
-      if (call.kind === "query") {
-        result = [await this.embeddings.embedQuery(call.texts[0])];
-      } else {
-        result = await this.embeddings.embedDocuments(call.texts);
-      }
-      call.resolve(result);
+      call.resolve(await this.embeddings.embedDocuments(call.texts));
     } catch (error) {
       try {
         this.handleError(call, error);
@@ -288,7 +212,6 @@ export class RateLimitedEmbeddings extends Embeddings {
         call.reject(error);
       }
     } finally {
-      this.release(call);
       if (this.probeCall === call) {
         this.probeCall = null;
       }
@@ -298,7 +221,7 @@ export class RateLimitedEmbeddings extends Embeddings {
 
   /**
    * Rejects a call with its error, or re-queues it after a rate limit.
-   * The pause is set before the caller's `finally` drains the queues.
+   * The pause is set before the caller's `finally` drains the queue.
    */
   private handleError(call: QueuedCall, error: unknown): void {
     if (!isRateLimitError(error)) {
@@ -331,64 +254,45 @@ export class RateLimitedEmbeddings extends Embeddings {
       this.pausedUntil = nextWakeUp;
       if (!wasPaused) {
         logger.warn(
-          `⚠️  Rate-limited by the embedding provider, pausing embedding requests for ${(delay / 1000).toFixed(1)} s`,
+          `⚠  Rate-limited by the embedding provider, pausing document embedding requests for ${(delay / 1000).toFixed(1)} s`,
         );
       }
     }
 
     call.rateLimitAttempt++;
-    if (call.kind === "query") {
-      this.queryQueue.unshift(call);
-    } else {
-      this.documentQueue.unshift(call);
-    }
-  }
-
-  private enqueue(call: QueuedCall): void {
-    if (call.kind === "query") {
-      this.queryQueue.push(call);
-    } else {
-      this.documentQueue.push(call);
-    }
-    this.drain();
+    this.documentQueue.unshift(call);
   }
 
   /**
-   * Embeds one query text. Waits while the provider is paused after a rate limit,
-   * but not for running document calls or the token budget.
+   * Embeds one query text. The call goes straight to the client: it does not wait for a
+   * pause or the token budget, and a rate limit error reaches the caller unchanged.
+   * The query counts in the token window.
    *
    * @param text - The text to embed
    * @returns The embedding vector
    */
   async embedQuery(text: string): Promise<number[]> {
-    return new Promise<number[]>((resolve, reject) => {
-      this.enqueue({
-        texts: [text],
-        kind: "query",
-        resolve: (results) => resolve(results[0]),
-        reject,
-        rateLimitAttempt: 0,
-      });
-    });
+    this.recordTokens([text]);
+    return this.embeddings.embedQuery(text);
   }
 
   /**
-   * Embeds a batch of document texts within the concurrency and token limits.
-   * A rate-limited batch is retried until the retry budget is spent, then
-   * rejected with its first error.
+   * Embeds a batch of document texts. The batch waits while the provider is paused after
+   * a rate limit or while the token budget is spent. A rate-limited batch is retried until
+   * the retry budget is spent, then rejected with its first error.
    *
    * @param documents - The texts to embed
    * @returns One embedding vector per text
    */
   async embedDocuments(documents: string[]): Promise<number[][]> {
     return new Promise<number[][]>((resolve, reject) => {
-      this.enqueue({
+      this.documentQueue.push({
         texts: documents,
-        kind: "document",
         resolve,
         reject,
         rateLimitAttempt: 0,
       });
+      this.drain();
     });
   }
 }

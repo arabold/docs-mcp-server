@@ -205,32 +205,27 @@ describe("createEmbeddingModel", () => {
     });
 
     test("applies the limits of the given config", async () => {
-      const model = createEmbeddingModel("openai:text-embedding-3-small", {
-        vectorDimension: 1536,
-        config: { ...appConfig.embeddings, maxConcurrentTexts: 2, queryReservedTexts: 0 },
-      });
-      const client = unwrap(model);
-      let release: () => void = () => undefined;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const embedDocuments = vi
-        .spyOn(client, "embedDocuments")
-        .mockImplementation(async (texts) => {
-          await held;
-          return texts.map(() => [1]);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const model = createEmbeddingModel("openai:text-embedding-3-small", {
+          vectorDimension: 1536,
+          config: { ...appConfig.embeddings, maxTokensPerMinute: 1 },
         });
+        const embedDocuments = vi
+          .spyOn(unwrap(model), "embedDocuments")
+          .mockImplementation(async (texts) => texts.map(() => [1]));
 
-      const results = [
-        model.embedDocuments(["a", "b"]),
-        model.embedDocuments(["c", "d"]),
-      ];
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(embedDocuments).toHaveBeenCalledTimes(1);
+        await model.embedDocuments(["a"]);
+        const second = model.embedDocuments(["b"]);
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(embedDocuments).toHaveBeenCalledTimes(1);
 
-      release();
-      await Promise.all(results);
-      expect(embedDocuments).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        await second;
+        expect(embedDocuments).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     describe("client retries", () => {

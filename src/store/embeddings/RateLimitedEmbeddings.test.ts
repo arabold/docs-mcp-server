@@ -31,9 +31,6 @@ function createHold(): Hold {
  */
 class FakeEmbeddings extends Embeddings {
   readonly calls: Call[] = [];
-  /** Texts currently inside a provider call, and the highest value seen. */
-  textsInFlight = 0;
-  maxTextsInFlight = 0;
   private readonly holds: Hold[] = [];
   behave: (call: Call, callNumber: number) => Promise<void> | void = async () => {
     const hold = this.holds.shift();
@@ -56,13 +53,7 @@ class FakeEmbeddings extends Embeddings {
   private async run(kind: Call["kind"], texts: string[]): Promise<void> {
     const call: Call = { kind, texts, at: Date.now() };
     this.calls.push(call);
-    this.textsInFlight += texts.length;
-    this.maxTextsInFlight = Math.max(this.maxTextsInFlight, this.textsInFlight);
-    try {
-      await this.behave(call, this.calls.length);
-    } finally {
-      this.textsInFlight -= texts.length;
-    }
+    await this.behave(call, this.calls.length);
   }
 
   async embedQuery(text: string): Promise<number[]> {
@@ -85,8 +76,6 @@ function createLimiter(
   overrides: Partial<RateLimitConfig> = {},
 ): RateLimitedEmbeddings {
   return new RateLimitedEmbeddings(fake, {
-    maxConcurrentTexts: 10,
-    queryReservedTexts: 1,
     rateLimitRetryBudgetMs: 600_000,
     ...overrides,
   });
@@ -154,80 +143,11 @@ describe("RateLimitedEmbeddings routing", () => {
   });
 });
 
-describe("RateLimitedEmbeddings concurrency", () => {
-  test("holds back a batch that would exceed the bound", async () => {
-    const fake = new FakeEmbeddings();
-    const first = fake.hold();
-    const second = fake.hold();
-    // Document share: 5 - 1 reserved = 4 texts.
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 5 });
-
-    const results = [
-      limiter.embedDocuments(["a", "b"]),
-      limiter.embedDocuments(["c", "d"]),
-      limiter.embedDocuments(["e", "f"]),
-    ];
-    await flush();
-    expect(fake.calls).toHaveLength(2);
-
-    first.release();
-    await flush();
-    expect(fake.calls).toHaveLength(3);
-
-    second.release();
-    await Promise.all(results);
-  });
-
-  test("admits a batch larger than the bound when nothing else runs, and holds back the next", async () => {
-    const fake = new FakeEmbeddings();
-    const big = fake.hold();
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 3 });
-
-    const results = [limiter.embedDocuments(texts(10)), limiter.embedDocuments(["x"])];
-    await flush();
-    expect(fake.calls.map((c) => c.texts.length)).toEqual([10]);
-
-    big.release();
-    await flush();
-    expect(fake.calls.map((c) => c.texts.length)).toEqual([10, 1]);
-    await Promise.all(results);
-  });
-
-  test("a batch of exactly maxConcurrentTexts completes", async () => {
-    const fake = new FakeEmbeddings();
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 5 });
-
-    const vectors = await limiter.embedDocuments(texts(5));
-
-    expect(vectors).toHaveLength(5);
-  });
-
-  test("does not let a small batch overtake a blocked head (FIFO)", async () => {
-    const fake = new FakeEmbeddings();
-    const running = fake.hold();
-    // Document share is 4 texts: the 3-text head is blocked, the 1-text batch would fit.
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 5 });
-
-    const results = [
-      limiter.embedDocuments(texts(3, "running")),
-      limiter.embedDocuments(texts(3, "head")),
-      limiter.embedDocuments(texts(1, "small")),
-    ];
-    await flush();
-    expect(fake.calls.map((c) => c.texts[0])).toEqual(["running"]);
-
-    running.release();
-    await Promise.all(results);
-    expect(fake.calls.map((c) => c.texts[0])).toEqual(["running", "head", "small"]);
-  });
-
-  test("passes parallel calls through under the default bound, without a timer", async () => {
+describe("RateLimitedEmbeddings document calls", () => {
+  test("passes parallel calls straight through, without a timer", async () => {
     const fake = new FakeEmbeddings();
     const holds = Array.from({ length: 9 }, () => fake.hold());
-    const limiter = createLimiter(fake, {
-      maxConcurrentTexts: 10_000,
-      rateLimitRetryBudgetMs: 5 * 60 * 1000,
-    });
+    const limiter = createLimiter(fake, { rateLimitRetryBudgetMs: 5 * 60 * 1000 });
 
     const results = Array.from({ length: 9 }, () => limiter.embedDocuments(texts(100)));
     await flush();
@@ -240,73 +160,22 @@ describe("RateLimitedEmbeddings concurrency", () => {
     await Promise.all(results);
   });
 
-  test("bounds the texts in flight, queries and documents together", async () => {
+  test("does not let a small batch overtake a blocked head (FIFO)", async () => {
     const fake = new FakeEmbeddings();
-    fake.behave = () => new Promise((resolve) => setTimeout(resolve, 100));
-    const limiter = createLimiter(fake, {
-      maxConcurrentTexts: 10,
-      queryReservedTexts: 1,
-    });
+    const limiter = createLimiter(fake, { maxTokensPerMinute: 10 });
 
-    const results: Promise<unknown>[] = [];
-    for (let i = 0; i < 10; i++) {
-      results.push(limiter.embedQuery(`q${i}`));
-    }
-    results.push(limiter.embedDocuments(texts(9)));
-    results.push(limiter.embedDocuments(texts(4)));
-    for (let i = 0; i < 6; i++) {
-      results.push(limiter.embedQuery(`late${i}`));
-    }
-    results.push(limiter.embedDocuments(texts(9)));
-    await vi.advanceTimersByTimeAsync(10_000);
+    await limiter.embedDocuments(texts(10, "a")); // 10 tokens: the budget
+    // The 5-token head must wait for the window, the 1-token batch would fit.
+    const results = [
+      limiter.embedDocuments(texts(5, "head")),
+      limiter.embedDocuments(texts(1, "small")),
+    ];
+    await flush();
+    expect(fake.calls).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
     await Promise.all(results);
-
-    expect(fake.maxTextsInFlight).toBeLessThanOrEqual(10);
-    expect(fake.calls).toHaveLength(19);
-  });
-
-  test("holds a document batch while shared query texts fill the bound", async () => {
-    const fake = new FakeEmbeddings();
-    const queries = Array.from({ length: 10 }, () => fake.hold());
-    const limiter = createLimiter(fake, {
-      maxConcurrentTexts: 10,
-      queryReservedTexts: 1,
-    });
-
-    const results: Promise<unknown>[] = Array.from({ length: 10 }, (_, i) =>
-      limiter.embedQuery(`q${i}`),
-    );
-    results.push(limiter.embedDocuments(texts(2)));
-    await flush();
-    expect(fake.calls.filter((c) => c.kind === "document")).toHaveLength(0);
-
-    for (const hold of queries) {
-      hold.release();
-    }
-    await Promise.all(results);
-    expect(fake.calls.filter((c) => c.kind === "document")).toHaveLength(1);
-    expect(fake.maxTextsInFlight).toBeLessThanOrEqual(10);
-  });
-
-  test("keeps room for the query reserve beside a document batch", async () => {
-    const fake = new FakeEmbeddings();
-    const batch = fake.hold();
-    const limiter = createLimiter(fake, {
-      maxConcurrentTexts: 10,
-      queryReservedTexts: 1,
-    });
-
-    // 9 document texts fit; a batch of 10 would leave no room for the reserved query.
-    const documents = limiter.embedDocuments(texts(9));
-    await flush();
-    const query = limiter.embedQuery("q");
-    await flush();
-
-    expect(fake.calls.map((c) => c.kind)).toEqual(["document", "query"]);
-    expect(fake.maxTextsInFlight).toBe(10);
-    await query;
-    batch.release();
-    await documents;
+    expect(fake.calls.map((c) => c.texts[0])).toEqual(["a", "head", "small"]);
   });
 
   test("arms no timer while idle", async () => {
@@ -320,57 +189,92 @@ describe("RateLimitedEmbeddings concurrency", () => {
   });
 });
 
-describe("RateLimitedEmbeddings query reserve", () => {
-  test("admits a query while an oversized document batch runs", async () => {
+describe("RateLimitedEmbeddings queries", () => {
+  test("runs a query at once while a pause holds document calls", async () => {
     const fake = new FakeEmbeddings();
-    const batch = fake.hold();
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 10 });
+    fake.behave = (_call, n) => {
+      if (n === 1) {
+        throw rateLimited({ "retry-after": "30" });
+      }
+    };
+    const limiter = createLimiter(fake);
 
-    const documents = limiter.embedDocuments(texts(20));
-    await flush();
-    const query = limiter.embedQuery("q");
-    await flush();
-
-    expect(fake.calls.map((c) => c.kind)).toEqual(["document", "query"]);
-    await query;
-    batch.release();
-    await documents;
-  });
-
-  test("admits a query while documents use their whole share", async () => {
-    const fake = new FakeEmbeddings();
-    const batch = fake.hold();
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 4, queryReservedTexts: 1 });
-
-    const documents = limiter.embedDocuments(texts(3));
+    const documents = limiter.embedDocuments(["a"]);
     await flush();
     await limiter.embedQuery("q");
 
     expect(fake.calls.map((c) => c.kind)).toEqual(["document", "query"]);
-    batch.release();
+    await vi.advanceTimersByTimeAsync(30_000);
     await documents;
   });
 
-  test("holds queries beyond the reserved texts until capacity frees", async () => {
+  test("runs a query at once while the probe call after a pause is in flight", async () => {
     const fake = new FakeEmbeddings();
-    const batch = fake.hold();
-    const firstQuery = fake.hold();
-    // The oversized batch fills the bound; one query text is reserved.
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 3, queryReservedTexts: 1 });
+    const probe = fake.hold();
+    fake.behave = async (_call, n) => {
+      if (n === 1) {
+        throw rateLimited();
+      }
+      if (n === 2) {
+        await probe.promise;
+      }
+    };
+    const limiter = createLimiter(fake);
 
-    const documents = limiter.embedDocuments(texts(5));
-    await flush();
-    const first = limiter.embedQuery("q1");
-    const second = limiter.embedQuery("q2");
-    await flush();
-    expect(fake.calls.map((c) => c.texts[0])).toEqual(["text", "q1"]);
+    const documents = limiter.embedDocuments(["a"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await limiter.embedQuery("q");
 
-    firstQuery.release();
-    await flush();
-    expect(fake.calls.map((c) => c.texts[0])).toEqual(["text", "q1", "q2"]);
+    expect(fake.calls.map((c) => c.kind)).toEqual(["document", "document", "query"]);
+    probe.release();
+    await documents;
+  });
 
-    batch.release();
-    await Promise.all([documents, first, second]);
+  test("rejects a rate-limited query at once with the original error and does not retry", async () => {
+    const fake = new FakeEmbeddings();
+    const error = rateLimited({ "retry-after": "5" });
+    fake.behave = () => {
+      throw error;
+    };
+    const limiter = createLimiter(fake);
+
+    const result = settle(limiter.embedQuery("q"));
+    await flush();
+
+    expect(result.rejection()).toBe(error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fake.calls).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("does not pause document calls when a query is rate-limited", async () => {
+    const fake = new FakeEmbeddings();
+    fake.behave = (call) => {
+      if (call.kind === "query") {
+        throw rateLimited();
+      }
+    };
+    const limiter = createLimiter(fake);
+
+    await limiter.embedQuery("q").catch(() => undefined);
+    await limiter.embedDocuments(["a"]);
+
+    expect(fake.calls.map((c) => c.kind)).toEqual(["query", "document"]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  test("rejects a failing query with its error", async () => {
+    const fake = new FakeEmbeddings();
+    const error = new Error("bad input");
+    fake.behave = () => {
+      throw error;
+    };
+    const limiter = createLimiter(fake);
+
+    const result = settle(limiter.embedQuery("q"));
+    await flush();
+
+    expect(result.rejection()).toBe(error);
   });
 
   test("admits a query when the token budget is spent", async () => {
@@ -648,26 +552,6 @@ describe("RateLimitedEmbeddings rate-limit retry", () => {
     expect(fake.calls.map((c) => c.texts[0])).toEqual(["a", "a", "b"]);
   });
 
-  test("keeps a query behind a pause as well", async () => {
-    const fake = new FakeEmbeddings();
-    fake.behave = (_call, n) => {
-      if (n === 1) {
-        throw rateLimited();
-      }
-    };
-    const limiter = createLimiter(fake);
-
-    const first = limiter.embedDocuments(["a"]);
-    await flush();
-    const query = limiter.embedQuery("q");
-    await vi.advanceTimersByTimeAsync(999);
-    expect(fake.calls.filter((c) => c.kind === "query")).toHaveLength(0);
-
-    await vi.advanceTimersByTimeAsync(1000);
-    await Promise.all([first, query]);
-    expect(fake.calls.filter((c) => c.kind === "query")).toHaveLength(1);
-  });
-
   test("logs one warning when several calls extend the same pause", async () => {
     const fake = new FakeEmbeddings();
     const retryAfter = ["2", "3", "5"];
@@ -764,6 +648,37 @@ describe("RateLimitedEmbeddings rate-limit retry", () => {
   });
 });
 
+describe("RateLimitedEmbeddings with the OpenAI client", () => {
+  test("rejects a 429 on a query at once, after one request", async () => {
+    let requests = 0;
+    const fetchStub = async (): Promise<Response> => {
+      requests++;
+      return new Response(
+        JSON.stringify({ error: { message: "Rate limit reached", type: "requests" } }),
+        {
+          status: 429,
+          headers: { "content-type": "application/json", "retry-after": "5" },
+        },
+      );
+    };
+    const client = new OpenAIEmbeddings({
+      apiKey: "test-key",
+      model: "text-embedding-3-small",
+      encodingFormat: "float",
+      onFailedAttempt: rethrowRateLimitErrors,
+      configuration: { fetch: fetchStub },
+    });
+    const limiter = createLimiter(client);
+
+    const result = settle(limiter.embedQuery("q"));
+    await flush();
+
+    expect(result.done()).toBe(true);
+    expect(result.rejection()).toMatchObject({ status: 429 });
+    expect(requests).toBe(1);
+  });
+});
+
 describe("RateLimitedEmbeddings probe after a pause", () => {
   test("admits one call when the pause ends and the rest after it succeeds", async () => {
     const fake = new FakeEmbeddings();
@@ -833,7 +748,7 @@ describe("RateLimitedEmbeddings probe after a pause", () => {
         throw rateLimited();
       }
     };
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 10_000 });
+    const limiter = createLimiter(fake);
 
     const results = Array.from({ length: 30 }, (_, i) =>
       limiter.embedDocuments([`t${i}`]),
@@ -982,7 +897,7 @@ describe("RateLimitedEmbeddings errors", () => {
         throw new Error("bad input");
       }
     };
-    const limiter = createLimiter(fake, { maxConcurrentTexts: 1, queryReservedTexts: 0 });
+    const limiter = createLimiter(fake);
 
     const failed = settle(limiter.embedDocuments(["a"]));
     const next = limiter.embedDocuments(["b"]);
@@ -1015,24 +930,30 @@ describe("RateLimitedEmbeddings timers", () => {
     expect(timeouts.mock.calls.length).toBeLessThan(10);
   });
 
-  test("arms no timer while blocked by concurrency, even with an expired token window entry", async () => {
+  test("arms no timer while calls wait for the probe, even with an expired token window entry", async () => {
     const fake = new FakeEmbeddings();
-    const running = fake.hold();
-    const limiter = createLimiter(fake, {
-      maxConcurrentTexts: 2,
-      queryReservedTexts: 0,
-      maxTokensPerMinute: 1_000_000,
-    });
-    const first = limiter.embedDocuments(["a", "b"]);
-    const second = limiter.embedDocuments(["c"]);
+    const probe = createHold();
+    fake.behave = async (_call, n) => {
+      if (n === 1) {
+        throw rateLimited();
+      }
+      if (n === 2) {
+        await probe.promise;
+      }
+    };
+    const limiter = createLimiter(fake, { maxTokensPerMinute: 1_000_000 });
+    const first = limiter.embedDocuments(["a"]);
     await flush();
+    const second = limiter.embedDocuments(["b"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.calls).toHaveLength(2);
 
     const timeouts = vi.spyOn(globalThis, "setTimeout");
     await vi.advanceTimersByTimeAsync(119_000);
     expect(timeouts).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
 
-    running.release();
+    probe.release();
     await Promise.all([first, second]);
   });
 

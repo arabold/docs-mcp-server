@@ -4,8 +4,6 @@
 
 `createEmbeddingModel` builds one `Embeddings` client per provider (OpenAI, Vertex AI, Gemini, AWS Bedrock, Azure OpenAI). On the OpenAI client, one `embedDocuments` call with `embeddings.batchSize` texts is one request with an array input. On Bedrock, one text is one request.
 
-The texts in flight follow from three unrelated settings: jobs (`scraper.maxConcurrency`) × pages in parallel per job × texts per batch (`embeddings.batchSize`). With default settings that is 3 × 3 × 100 = 900 texts.
-
 `VectorIndex.embedDocumentsWithRetry` already splits and retries a batch on a size error. A size error has to pass through the limiter with its identity, so that split still runs.
 
 What the clients do today on a rate limit, measured with `@langchain/core` 1.3:
@@ -17,40 +15,41 @@ What the clients do today on a rate limit, measured with `@langchain/core` 1.3:
 ## Goals / Non-Goals
 
 **Goals:**
-- Pause and retry on rate limits, with backoff, jitter and `Retry-After`, until a retry budget is used.
-- Bound the texts in flight, with room kept for queries.
+- Pause and retry document calls on rate limits, with backoff, jitter and `Retry-After`, until a retry budget is used.
 - Optionally enforce a token budget per minute.
+- Never make a query wait for a pause, and fail a rate-limited query at once.
 - Leave a run that is never throttled unchanged.
 - Pass size errors and every other error through unchanged.
 
 **Non-Goals:**
+- Bounding the texts in flight. A provider quota is a token or request rate, which the token budget and the retry loop address.
 - Coordinating several server processes that share a quota.
 - A retry budget shared between calls; each call has its own.
 - Cancelling queued calls when a job is cancelled; a cancelled job's calls finish their wait.
 
 ## Decisions
 
-### Texts are counted, not requests
+### Queries bypass the pause and the retry loop
 
-A request holds 1 to `batchSize` texts, and Bedrock sends one request per text. The texts in flight track the load the provider sees, whatever the client does with them.
+A user waits for a search, and since #674 `searchVersionContent` falls back to full-text search when the query embedding fails. A query therefore goes straight to the client. It does not wait while indexing is paused, and a query that is rate-limited fails at once with the provider's error, which reaches the caller unchanged. A query does not start a pause, because the next document call finds out for itself. The startup dimension check (`embedQuery("test")` against `initTimeoutMs`) surfaces the real 429 instead of a connection timeout.
 
-### The default bound is effectively off
+The factory's `onFailedAttempt` handler makes the client rethrow a 429 at once, which is what a query needs. Other errors still go through LangChain's default handler and its retries, as before.
 
-`maxConcurrentTexts` defaults to 10000. Default settings reach 900 texts in flight, so the bound does not delay a default run. It limits runs that raise `scraper.maxConcurrency` or the batch size. With the defaults, the retry and backoff path is the main fix; the bound and the token budget are for users who know their quota.
+A query counts in the token window, since it uses the provider's quota, but it never waits for the budget.
+
+### Document calls have no concurrency bound
+
+The limiter does not bound the texts in flight. A document call goes straight to the client unless a pause, the probe call or the token budget holds it. Calls that wait run first in, first out, so a small batch does not overtake a larger one at the head.
 
 `maxTokensPerMinute` is unset: the right value depends on the provider's quota, and a wrong default would throttle users who never hit a limit.
 
 `rateLimitRetryBudgetMs` is 5 minutes. The backoff doubles from 1 s up to a cap of 60 s, so the budget covers a throttle that lasts several minutes, and a longer outage fails the job with the provider's error.
 
-### The query reserve ignores the token budget
-
-A query is one text and is needed for a search that a user waits for. Queries count against the token window but never wait for it, and they are admitted while the query texts in flight are below `queryReservedTexts`, even when an oversized document batch is running alone. A document call is admitted only while the texts in flight (queries included), its own texts and the unused part of the reserve add up to at most `maxConcurrentTexts`, so the bound holds for every text in flight and a reserved query never pushes the total over it. A document batch that never fits runs when nothing else is in flight; queries within the reserve still run beside it, the one case in which the bound is exceeded. Running documents and the token budget do not hold a query back; a pause does.
-
-`queryReservedTexts` must be lower than `maxConcurrentTexts`; otherwise the document limit would drop to one text, and the configuration rejects the value.
+The token budget treats an estimate larger than the budget as runnable when the window is empty, so one large batch cannot wait forever.
 
 ### One probe call after each pause
 
-When a pause ends, every waiting call would hit the provider at once and be throttled again. The limiter admits one call, resumes the others when it completes, and pauses again, with a longer backoff, when the probe is rate limited.
+When a pause ends, every waiting call would hit the provider at once and be throttled again. The limiter admits one document call, resumes the others when it completes, and pauses again, with a longer backoff, when the probe is rate limited.
 
 ### `Retry-After` is a lower bound
 
@@ -72,17 +71,17 @@ Each process tracks its own calls. Processes that share a quota each set `maxTok
 
 ```
 src/store/
-~ VectorIndex.ts                       # passes the embeddings settings to the factory
+~ VectorIndex.ts                       # passes the embeddings settings; looks through the limiter for truncation
   embeddings/
-+   RateLimitedEmbeddings.ts           # bounded texts, token window, pause, retry, probe
++   RateLimitedEmbeddings.ts           # token window, pause, retry, probe; queries bypass them
 +   RateLimitedEmbeddings.test.ts
 +   rateLimitErrors.ts                 # classification, Retry-After, client failed-attempt handler
 +   rateLimitErrors.test.ts
 ~   EmbeddingFactory.ts                # wraps every provider; clients rethrow rate limit errors
 ~   EmbeddingFactory.test.ts
-~ VectorIndex.test.ts                  # the factory receives the settings; size and rate limit errors
+~ VectorIndex.test.ts                  # the factory receives the settings; truncation behind the limiter; startup probe
 src/utils/
-~ config.ts                            # four keys, range check, legacy-defaults check on five keys
+~ config.ts                            # two keys, legacy-defaults check on five keys
 ~ config.test.ts
 docs/
 ~ setup/configuration.md
@@ -98,18 +97,17 @@ VectorIndex.embedDocumentsWithRetry()      # splits the batch on a size error
       provider SDK request
 ```
 
-A size error leaves the limiter with its identity and reaches `embedDocumentsWithRetry`. A rate limit error never does until the retry budget is used.
+A size error leaves the limiter with its identity and reaches `embedDocumentsWithRetry`. A rate limit error never does until the retry budget is used. A query skips the limiter's queue and goes to the client directly.
 
 ```ts
 interface RateLimitConfig {
-  maxConcurrentTexts: number;
   maxTokensPerMinute?: number;
-  queryReservedTexts: number;
   rateLimitRetryBudgetMs: number;
 }
 
 class RateLimitedEmbeddings extends Embeddings {
   constructor(embeddings: Embeddings, config: RateLimitConfig);
+  get wrappedClient(): Embeddings;
 }
 
 function isRateLimitError(error: unknown): boolean;
@@ -119,14 +117,14 @@ function rethrowRateLimitErrors(error: unknown): void;
 
 Error contract:
 
-- `RateLimitedEmbeddings` rejects a call with the first rate limit error it saw once the retry budget is used, with any other error as it is, and with a thrown non-`Error` value as it is. A failure inside the classification rejects the call with the original error; a call always settles.
+- `RateLimitedEmbeddings` rejects a document call with the first rate limit error it saw once the retry budget is used, with any other error as it is, and with a thrown non-`Error` value as it is. It rejects a query with whatever the client throws. A failure inside the classification rejects the call with the original error; a call always settles.
 - `isRateLimitError` returns false for quota and billing errors, for `rateLimitType: "stop"`, and for anything that is not an `Error`. It follows `error.cause` one level.
 - `retryAfterMs` returns undefined for a missing, negative, past or unreadable header.
 
 Constraints:
 
 - The factory wraps every provider, with the default settings when none are given.
-- Admission is first in, first out per kind, queries before documents. A call larger than its limit runs when nothing of its kind is in flight.
-- The pause is process-wide. The first rate limit of a pause logs one warning with the wait in seconds.
-- The drain timer exists only while calls wait for a pause or for the token window, and it keeps the process alive: an unreferenced timer would let a CLI scrape exit with work unfinished.
+- Waiting document calls are admitted first in, first out. A call whose token estimate exceeds the budget runs when the window is empty.
+- The pause holds document calls only, and is process-wide. The first rate limit of a pause logs one warning with the wait in seconds.
+- The drain timer exists only while document calls wait for a pause or for the token window, and it keeps the process alive: an unreferenced timer would let a CLI scrape exit with work unfinished.
 - The retry budget is per call, measured from its first rate limit error.

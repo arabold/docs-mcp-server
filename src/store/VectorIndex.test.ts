@@ -18,6 +18,7 @@ import { logger } from "../utils/logger";
 import { DocumentStore } from "./DocumentStore";
 import { EmbeddingConfig } from "./embeddings/EmbeddingConfig";
 import { createEmbeddingModel } from "./embeddings/EmbeddingFactory";
+import { FixedDimensionEmbeddings } from "./embeddings/FixedDimensionEmbeddings";
 import { RateLimitedEmbeddings } from "./embeddings/RateLimitedEmbeddings";
 import { DimensionError, EmbeddingModelChangedError, StoreError } from "./errors";
 
@@ -749,6 +750,70 @@ describe("VectorIndex - Embedding Model Change Safety", () => {
 
       const metadata = store.getEmbeddingMetadata();
       expect(metadata.dimension).toBe("1536");
+    });
+
+    it("truncates the vectors of a truncating model behind the rate limiter instead of failing", async () => {
+      vi.stubEnv("GOOGLE_API_KEY", "test-key");
+      class WideEmbeddings extends Embeddings {
+        constructor() {
+          super({});
+        }
+        async embedQuery(): Promise<number[]> {
+          return new Array(3072).fill(0.1);
+        }
+        async embedDocuments(texts: string[]): Promise<number[][]> {
+          return texts.map(() => new Array(3072).fill(0.1));
+        }
+      }
+      // The real factory wraps every client in the limiter, a Gemini client in the
+      // dimension wrapper first.
+      vi.mocked(createEmbeddingModel).mockImplementationOnce(
+        () =>
+          new RateLimitedEmbeddings(
+            new FixedDimensionEmbeddings(
+              new WideEmbeddings(),
+              768,
+              "gemini:gemini-embedding-001",
+              true,
+            ),
+            { rateLimitRetryBudgetMs: 1000 },
+          ),
+      );
+
+      try {
+        store = await createStore("gemini:gemini-embedding-001", 768);
+
+        expect(store.getEmbeddingMetadata()).toEqual({
+          model: "gemini:gemini-embedding-001",
+          dimension: "768",
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it("fails the startup dimension probe with the provider's 429 instead of a timeout", async () => {
+      class ThrottledEmbeddings extends Embeddings {
+        constructor() {
+          super({});
+        }
+        async embedQuery(): Promise<number[]> {
+          throw Object.assign(new Error("429 Too Many Requests"), { status: 429 });
+        }
+        async embedDocuments(): Promise<number[][]> {
+          throw Object.assign(new Error("429 Too Many Requests"), { status: 429 });
+        }
+      }
+      vi.mocked(createEmbeddingModel).mockImplementationOnce(
+        () =>
+          new RateLimitedEmbeddings(new ThrottledEmbeddings(), {
+            rateLimitRetryBudgetMs: 300_000,
+          }),
+      );
+
+      await expect(createStore("openai:custom-throttled-model")).rejects.toThrow(
+        /429 Too Many Requests/,
+      );
     });
 
     it("should reject explicit dimensions smaller than non-MRL model output", async () => {

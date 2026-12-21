@@ -629,12 +629,7 @@ describe("loadConfig", () => {
       const legacy = structuredClone(defaults) as unknown as {
         embeddings: Record<string, unknown>;
       };
-      for (const key of [
-        "maxConcurrentTexts",
-        "maxTokensPerMinute",
-        "queryReservedTexts",
-        "rateLimitRetryBudgetMs",
-      ]) {
+      for (const key of ["maxTokensPerMinute", "rateLimitRetryBudgetMs"]) {
         delete legacy.embeddings[key];
       }
       fs.mkdirSync(managed.dir, { recursive: true });
@@ -662,66 +657,22 @@ describe("loadConfig", () => {
 
 describe("embeddings rate-limit settings", () => {
   it("reads the settings from their environment variables", () => {
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_CONCURRENT_TEXTS", "50");
     vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_TOKENS_PER_MINUTE", "45000");
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_QUERY_RESERVED_TEXTS", "5");
     vi.stubEnv("DOCS_MCP_EMBEDDINGS_RATE_LIMIT_RETRY_BUDGET_MS", "1000");
 
     const { embeddings } = loadConfig({}, {});
 
     expect(embeddings).toMatchObject({
-      maxConcurrentTexts: 50,
       maxTokensPerMinute: 45_000,
-      queryReservedTexts: 5,
       rateLimitRetryBudgetMs: 1000,
     });
   });
 
-  it("rejects a query reserve that leaves no room for documents, naming both settings", () => {
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_CONCURRENT_TEXTS", "50");
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_QUERY_RESERVED_TEXTS", "60");
+  it("defaults to no token budget and a retry budget of 5 minutes", () => {
+    const { embeddings } = loadConfig({}, {});
 
-    expect(() => loadConfig({}, {})).toThrow(
-      /embeddings\.queryReservedTexts.*embeddings\.maxConcurrentTexts/s,
-    );
-  });
-
-  it("rejects a query reserve equal to the bound", () => {
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_CONCURRENT_TEXTS", "50");
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_QUERY_RESERVED_TEXTS", "50");
-
-    expect(() => loadConfig({}, {})).toThrow(/queryReservedTexts/);
-  });
-
-  it("names the bound when it is 0", () => {
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_CONCURRENT_TEXTS", "0");
-
-    expect(() => loadConfig({}, {})).toThrow(
-      /Invalid configuration for embeddings\.maxConcurrentTexts/,
-    );
-  });
-
-  it("names the bound and keeps the file when a broken file and the environment disagree on the limits", () => {
-    const file = structuredClone(defaults) as unknown as {
-      embeddings: Record<string, unknown>;
-    };
-    file.embeddings.batchSize = "x";
-    fs.mkdirSync(managed.dir, { recursive: true });
-    fs.writeFileSync(managedConfigPath(), yaml.stringify(file));
-    // The default reserve is 1, so a bound of 1 leaves no room for documents.
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_CONCURRENT_TEXTS", "1");
-
-    expect(() => loadConfig({}, {})).toThrow(
-      /Invalid configuration for embeddings\.queryReservedTexts/,
-    );
-    expect(fs.readdirSync(managed.dir)).toEqual(["config.yaml"]);
-  });
-
-  it("accepts a bound of 1 with no reserve", () => {
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_CONCURRENT_TEXTS", "1");
-    vi.stubEnv("DOCS_MCP_EMBEDDINGS_QUERY_RESERVED_TEXTS", "0");
-
-    expect(loadConfig({}, {}).embeddings.maxConcurrentTexts).toBe(1);
+    expect(embeddings.maxTokensPerMinute).toBeUndefined();
+    expect(embeddings.rateLimitRetryBudgetMs).toBe(300_000);
   });
 });
 
