@@ -1,3 +1,52 @@
+# [3.7.0](https://github.com/arabold/docs-mcp-server/compare/v3.6.1...v3.7.0) (2026-12-21)
+
+### Breaking changes
+
+- **Java libraries indexed before this release need to be scraped again** to receive the new Java chunk boundaries for search and assembly. ([#679](https://github.com/arabold/docs-mcp-server/issues/679), [#677](https://github.com/arabold/docs-mcp-server/issues/677))
+
+### Features
+
+- The **web interface** now updates library job lists after crawl progress with fewer refetches and correctly tracks jobs missing from the browser cache. ([#672](https://github.com/arabold/docs-mcp-server/issues/672), [#619](https://github.com/arabold/docs-mcp-server/issues/619))
+- The **web interface** now lets you rename a library from its detail page; versions and indexed content remain available, and name conflicts or busy libraries show inline in the dialog. ([#625](https://github.com/arabold/docs-mcp-server/issues/625))
+- The Go splitter now adds Go source boundaries for functions, methods, types, and top-level constant or variable declarations, improving chunking and search assembly. ([#680](https://github.com/arabold/docs-mcp-server/issues/680), [#678](https://github.com/arabold/docs-mcp-server/issues/678))
+- JSON indexing now creates chunks based on size and content structure, while keeping matched content in its enclosing object scope during search assembly. ([#682](https://github.com/arabold/docs-mcp-server/issues/682))
+- Java source indexing now splits classes, interfaces, enums, records, annotation types, methods, and constructors into searchable chunks. ([#679](https://github.com/arabold/docs-mcp-server/issues/679), [#677](https://github.com/arabold/docs-mcp-server/issues/677))
+- Structural declarations now retain searchable header text, documentation, annotations, decorators, and comments while nested declarations continue to assemble correctly in search results. ([#688](https://github.com/arabold/docs-mcp-server/issues/688), [#687](https://github.com/arabold/docs-mcp-server/issues/687))
+- The server now supports Helm and OpenShift deployment, with non-root container paths, writable runtime storage, optional Helm configuration, and support for arbitrary OpenShift users. ([#513](https://github.com/arabold/docs-mcp-server/issues/513))
+- **Read-only servers** can now open an existing store without writing migration or embedding metadata, sharing it safely with a single worker; incompatible or migrated stores are rejected before startup. ([#714](https://github.com/arabold/docs-mcp-server/issues/714), [#553](https://github.com/arabold/docs-mcp-server/issues/553))
+- The Docker image and deployment configuration now support Helm installs and OpenShift runtime permissions.
+
+### Bug fixes
+
+- Table text indexing now preserves empty header cells and escaped pipe characters, preventing values from moving into the wrong column. ([#675](https://github.com/arabold/docs-mcp-server/issues/675))
+- **Scraping** continues instead of failing when a page has a hidden body, giving slow Docsify-style pages time to finish loading. ([#683](https://github.com/arabold/docs-mcp-server/issues/683))
+- **Scraper host rules** now match regular-expression allowlist entries case-insensitively while preserving case-sensitive URL regex behavior. ([#684](https://github.com/arabold/docs-mcp-server/issues/684))
+- The CLI now reports byte sizes such as 1024 KB and 1023 bytes using the correctly rounded next unit. ([#685](https://github.com/arabold/docs-mcp-server/issues/685))
+- **Scraping** now strips quoted charset values from Content-Type headers, preventing garbled text on non-UTF-8 pages. ([#686](https://github.com/arabold/docs-mcp-server/issues/686))
+- **Migration duration output** now rounds tenths before converting to minutes and seconds, avoiding values such as 60.0 seconds or 1 minute 60.0 seconds. ([#690](https://github.com/arabold/docs-mcp-server/issues/690))
+- Final short paragraphs are no longer omitted during text splitting, and whitespace-only fragments are merged safely. ([#696](https://github.com/arabold/docs-mcp-server/issues/696), [#695](https://github.com/arabold/docs-mcp-server/issues/695))
+- JSON indexing now bounds chunks for invalid JSON, oversized keys, and empty content, while embedding retries now recognize Amazon Bedrock input-length errors and continue from the beginning of the text. ([#694](https://github.com/arabold/docs-mcp-server/issues/694), [#692](https://github.com/arabold/docs-mcp-server/issues/692))
+- **Local-file crawling** keeps index.html distinct from its parent directory URL. ([#711](https://github.com/arabold/docs-mcp-server/issues/711))
+- ZIP archive lookups now ignore leading ./ prefixes consistently. ([#712](https://github.com/arabold/docs-mcp-server/issues/712))
+- **Store indexing** now preserves stored page content when an empty competing representation arrives. ([#713](https://github.com/arabold/docs-mcp-server/issues/713))
+- **Search** falls back to full-text search when creating a query embedding fails. ([#674](https://github.com/arabold/docs-mcp-server/issues/674))
+- **Concurrent fetch_url calls** no longer close a browser still being used by another call. ([#693](https://github.com/arabold/docs-mcp-server/issues/693), [#691](https://github.com/arabold/docs-mcp-server/issues/691))
+- **Scraping** now applies link gates to pages with empty content. ([#718](https://github.com/arabold/docs-mcp-server/issues/718))
+- The MCP remove_docs tool now makes clear that omitting the version removes unversioned documentation. ([#720](https://github.com/arabold/docs-mcp-server/issues/720))
+- **Read-only servers** now reject every write with a forbidden response and hide write controls and job actions in the web interface. ([#714](https://github.com/arabold/docs-mcp-server/issues/714), [#553](https://github.com/arabold/docs-mcp-server/issues/553))
+- The scraper now recognizes CommonMark angle-bracket links and titled links in llms.txt files. ([#719](https://github.com/arabold/docs-mcp-server/issues/719))
+- Filtering document chunks now preserves their original page chunk positions. ([#676](https://github.com/arabold/docs-mcp-server/issues/676))
+- The Helm chart now deploys the image version matching each release rather than a stale app version. ([#689](https://github.com/arabold/docs-mcp-server/issues/689))
+
+### Internal changes
+
+- Store migration restores now report whether they changed a row, while failed version-status restores are logged instead of silently ignored. ([#635](https://github.com/arabold/docs-mcp-server/issues/635))
+- Runtime and store modules are now separated to remove module cycles and split vector indexing, search, analytics, and document-store subsystems. ([#676](https://github.com/arabold/docs-mcp-server/issues/676))
+- The Helm app version is now updated automatically for semantic-release and manual releases. ([#689](https://github.com/arabold/docs-mcp-server/issues/689))
+- Dependency updates move css-what, vite, and semver beyond the affected advisory ranges; css-what 6 under cheerio remains pending an upstream cheerio update. ([#698](https://github.com/arabold/docs-mcp-server/issues/698), [#697](https://github.com/arabold/docs-mcp-server/issues/697), [#721](https://github.com/arabold/docs-mcp-server/issues/721))
+- npm releases now use OIDC trusted publishing and stage packages for maintainer approval instead of publishing with an npm token. ([#722](https://github.com/arabold/docs-mcp-server/issues/722))
+- Release tooling now runs on the compatible Node and npm versions for staged publishing and semantic-release. ([#722](https://github.com/arabold/docs-mcp-server/issues/722))
+
 ## [3.6.1](https://github.com/arabold/docs-mcp-server/compare/v3.6.0...v3.6.1) (2026-12-09)
 
 ### Bug fixes
