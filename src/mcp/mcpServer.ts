@@ -290,7 +290,9 @@ function createToolInputSchemas(config: AppConfig) {
         .string()
         .trim()
         .optional()
-        .describe("Library version (optional, removes latest if omitted)."),
+        .describe(
+          "Library version (optional; omit to remove unversioned documentation).",
+        ),
     }),
     fetchUrl: z.object({
       url: z.string().url().describe("URL to fetch and convert to Markdown."),

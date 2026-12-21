@@ -457,9 +457,13 @@ describe("MCP tool advertisement over protocol 2026-07-28", () => {
     const tools = await listToolsOverTheWire(mockConfig);
     const scrape = tools.find((tool) => tool.name === "scrape_docs");
     const search = tools.find((tool) => tool.name === "search_docs");
+    const remove = tools.find((tool) => tool.name === "remove_docs");
 
     expect(scrape?.inputSchema.properties.url.description).toBe(
       "Documentation root URL to scrape.",
+    );
+    expect(remove?.inputSchema.properties.version.description).toBe(
+      "Library version (optional; omit to remove unversioned documentation).",
     );
     expect(scrape?.inputSchema.properties.includePatterns.description).toMatch(
       /^Patterns for including URLs during scraping/,
