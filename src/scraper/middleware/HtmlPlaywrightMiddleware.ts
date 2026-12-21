@@ -15,7 +15,12 @@ import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { withTimeout } from "../../utils/timeout";
 import { isLoadableUrl } from "../../utils/url";
 import { ManagedBrowser } from "../fetcher";
-import { DEFAULT_BROWSER_USER_AGENT, getHeader } from "../fetcher/headers";
+import {
+  DEFAULT_BROWSER_USER_AGENT,
+  getHeader,
+  isCustomHeaderTarget,
+  withoutCustomHeaders,
+} from "../fetcher/headers";
 import { ScrapeMode } from "../types";
 import { SimpleMemoryCache } from "../utils/SimpleMemoryCache";
 import { isBlockedSubresource } from "./subresourceBlocklist";
@@ -789,9 +794,11 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
       return;
     }
 
+    // The caller's headers are meant for the page's own site, not for the
+    // third-party scripts and styles it loads.
     const headers = mergePlaywrightHeaders(
       route.request().headers(),
-      customHeaders,
+      origin && isCustomHeaderTarget(origin, reqUrl) ? customHeaders : {},
       credentials,
       origin,
       reqOrigin ?? undefined,
@@ -815,7 +822,11 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     }
 
     try {
-      const response = await this.fetchFollowingAllowedRedirects(route, headers);
+      const response = await this.fetchFollowingAllowedRedirects(
+        route,
+        headers,
+        customHeaders,
+      );
       if (response === null) {
         await this.abortRoute(route, reqUrl, "redirect policy abort", "blockedbyclient");
         return;
@@ -845,11 +856,14 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
    *
    * @param route - The intercepted request.
    * @param headers - The headers to send with the first hop.
+   * @param customHeaders - The caller's headers, which with any credential
+   * header stay off the hops after a redirect leaves the site.
    * @returns The final response, or null when the policy denies a redirect target.
    */
   private async fetchFollowingAllowedRedirects(
     route: Route,
     headers: Record<string, string>,
+    customHeaders: Record<string, string>,
   ): Promise<APIResponse | null> {
     let url = route.request().url();
     let hopHeaders = headers;
@@ -872,14 +886,10 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
         logger.debug(`Blocked redirect from ${url} to ${redirectUrl}`);
         return null;
       }
-      // Playwright's rule when it follows redirects itself: credentials do not
-      // follow a redirect to another origin.
-      if (new URL(redirectUrl).origin !== new URL(url).origin) {
-        hopHeaders = Object.fromEntries(
-          Object.entries(hopHeaders).filter(
-            ([name]) => name.toLowerCase() !== "authorization",
-          ),
-        );
+      // Credentials and the caller's headers do not follow a redirect to
+      // another site.
+      if (!isCustomHeaderTarget(url, redirectUrl)) {
+        hopHeaders = withoutCustomHeaders(hopHeaders, customHeaders);
       }
       url = redirectUrl;
     }
@@ -1088,6 +1098,12 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     const handles: RenderHandles = { page: null, browserContext: null };
     let renderedHtml: string | null = null;
     let browser: Browser | null = null;
+    // A request Chromium sends itself (see continueRoute) keeps the caller's
+    // headers on its redirects unless the browser takes them off.
+    const endHeaderScope = this.managedBrowser.scopeHeaders(
+      context.source,
+      context.options?.headers ?? {},
+    );
 
     try {
       // Outside the deadline: launching has its own timeout, and a browser that
@@ -1118,6 +1134,7 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
         handles.browserContext,
         context.source,
       );
+      endHeaderScope();
       // A page or context that will not close may have left Chromium stuck, and
       // so may a render that failed before it had a context of its own: that
       // call was waiting on the browser itself. Either way, replace it. A failed

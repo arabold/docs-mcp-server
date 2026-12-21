@@ -34,6 +34,65 @@ export function getHeader(
 }
 
 /**
+ * Headers that carry credentials. A request outside the scraped site goes
+ * without them even when the caller did not supply them, such as the Basic
+ * `Authorization` built from credentials in the URL.
+ */
+const CREDENTIAL_HEADERS = ["authorization", "cookie", "proxy-authorization"];
+
+/**
+ * Tells whether a request to `url` may carry the custom headers given for
+ * `scopeUrl`.
+ *
+ * Caller-supplied headers, such as `Authorization`, a cookie or an API key, are
+ * meant for the site being scraped: its own origin, or the HTTPS version of the
+ * same host and port. Third-party resources and redirects to other sites get
+ * none of them.
+ *
+ * @param scopeUrl The URL, or origin, the headers were given for.
+ * @param url The URL of the request.
+ * @returns True when the request may carry the headers.
+ */
+export function isCustomHeaderTarget(scopeUrl: string, url: string): boolean {
+  let scope: URL;
+  let target: URL;
+  try {
+    scope = new URL(scopeUrl);
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    scope.hostname === target.hostname &&
+    scope.port === target.port &&
+    (scope.protocol === target.protocol ||
+      (scope.protocol === "http:" && target.protocol === "https:"))
+  );
+}
+
+/**
+ * Returns request headers without the caller's custom headers or any
+ * credential header, for a request outside the site they were given for.
+ *
+ * @param headers The headers of the request.
+ * @param customHeaders The caller-supplied headers to leave out, by name.
+ * @returns The headers minus every custom and credential header, in any letter
+ * case.
+ */
+export function withoutCustomHeaders(
+  headers: Record<string, string>,
+  customHeaders: Record<string, string>,
+): Record<string, string> {
+  const excluded = new Set([
+    ...CREDENTIAL_HEADERS,
+    ...Object.keys(customHeaders).map((name) => name.toLowerCase()),
+  ]);
+  return Object.fromEntries(
+    Object.entries(headers).filter(([name]) => !excluded.has(name.toLowerCase())),
+  );
+}
+
+/**
  * Connection-level headers, which the client that opens a connection sets for
  * itself. Chromium refuses to take them from a page: a navigation that carries
  * one fails with `net::ERR_INVALID_ARGUMENT`. Generated Firefox fingerprints

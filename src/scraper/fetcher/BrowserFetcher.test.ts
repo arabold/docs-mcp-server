@@ -107,6 +107,21 @@ function crashingBrowser() {
   return browser;
 }
 
+/**
+ * Passes a request for `url` through the route the page registered, as
+ * Chromium would, and returns the route to inspect how it was continued.
+ */
+async function routeRequest(page: ReturnType<typeof buildBrowser>["page"], url: string) {
+  const handler = page.route.mock.calls[0]?.[1] as (route: unknown) => Promise<void>;
+  const route = {
+    request: () => ({ url: () => url, headers: () => ({ accept: "text/html,*/*" }) }),
+    continue: vi.fn().mockResolvedValue(undefined),
+    abort: vi.fn().mockResolvedValue(undefined),
+  };
+  await handler(route);
+  return route;
+}
+
 describe("BrowserFetcher", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -125,7 +140,7 @@ describe("BrowserFetcher", () => {
     );
   });
 
-  it("sets up the page with the fingerprint and caller headers and a desktop viewport", async () => {
+  it("sets up the page with the fingerprint headers, the caller's user agent and a desktop viewport", async () => {
     const { page, browser } = mockBrowser();
     const fetcher = new BrowserFetcher(makeScraperConfig());
 
@@ -134,21 +149,35 @@ describe("BrowserFetcher", () => {
     await fetcher.fetch("https://example.com", {
       headers: { "X-Test": "1", "user-agent": "CustomAgent/1.0" },
     });
-    // A caller's own Accept header is kept rather than replaced.
-    await fetcher.fetch("https://example.com", { headers: { accept: "text/html" } });
 
     expect(page.setViewportSize).toHaveBeenCalledWith({ width: 1920, height: 1080 });
     expect(browser.newContext).toHaveBeenCalledWith(
       expect.objectContaining({ userAgent: "CustomAgent/1.0" }),
     );
-    const [[defaultHeaders], [callerAccept]] = page.setExtraHTTPHeaders.mock.calls;
-    expect(defaultHeaders).toEqual(
-      expect.objectContaining({
-        "X-Test": "1",
-        accept: expect.stringMatching(/^text\/html,/),
-      }),
+    // The fingerprint goes with every request the page makes; the caller's
+    // headers do not.
+    const [pageHeaders] = page.setExtraHTTPHeaders.mock.calls[0];
+    expect(pageHeaders).toEqual(
+      expect.objectContaining({ accept: expect.stringMatching(/^text\/html,/) }),
     );
-    expect(callerAccept).toEqual(expect.objectContaining({ accept: "text/html" }));
+    expect(pageHeaders).not.toHaveProperty("X-Test");
+  });
+
+  it("adds the caller's headers to requests on the source's site only", async () => {
+    const { page } = mockBrowser();
+    const fetcher = new BrowserFetcher(makeScraperConfig());
+    // A caller's own Accept header is kept rather than replaced.
+    await fetcher.fetch("https://example.com", {
+      headers: { "X-Test": "1", Accept: "text/markdown" },
+    });
+
+    const own = await routeRequest(page, "https://example.com/app.js");
+    const other = await routeRequest(page, "https://example.com:8443/app.js");
+
+    expect(own.continue).toHaveBeenCalledWith({
+      headers: { accept: "text/markdown", "x-test": "1" },
+    });
+    expect(other.continue).toHaveBeenCalledWith();
   });
 
   it("keeps connection-level headers off the page so Chromium can navigate", async () => {
@@ -165,7 +194,11 @@ describe("BrowserFetcher", () => {
       });
 
       const [headers] = vi.mocked(page.setExtraHTTPHeaders).mock.calls[0];
-      expect(headers).toEqual({ "user-agent": "Fingerprint/1.0", "X-Test": "1" });
+      expect(headers).toEqual({ "user-agent": "Fingerprint/1.0" });
+      const route = await routeRequest(page, "https://example.com/");
+      expect(route.continue).toHaveBeenCalledWith({
+        headers: { accept: "text/html,*/*", "x-test": "1" },
+      });
     } finally {
       generateHeaders.mockRestore();
     }
@@ -398,8 +431,8 @@ describe("BrowserFetcher", () => {
       ...pageHeaders,
       "sec-fetch-mode": "navigate",
       "sec-fetch-dest": "document",
+      "X-Test": "1",
     });
-    expect(requestOptions.headers).toEqual(expect.objectContaining({ "X-Test": "1" }));
   });
 
   it("does not fetch through the request API when the page was detached mid-navigation", async () => {

@@ -15,7 +15,7 @@ import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { detectChallengePage } from "./challenge";
 import { FingerprintGenerator } from "./FingerprintGenerator";
 import { HostBackoff, parseRetryAfter } from "./HostBackoff";
-import { withoutConnectionHeaders } from "./headers";
+import { isCustomHeaderTarget, withoutConnectionHeaders } from "./headers";
 import {
   type ContentFetcher,
   type FetchOptions,
@@ -162,6 +162,9 @@ export class HttpFetcher implements ContentFetcher {
       let currentUrl = source;
       try {
         let redirectCount = 0;
+        // The caller's headers are meant for the source's site. Once a redirect
+        // leaves it, the rest of the chain goes without them.
+        let sendCustomHeaders = true;
 
         while (true) {
           // Node's HTTP client manages the connection, so the fingerprint's
@@ -175,7 +178,8 @@ export class HttpFetcher implements ContentFetcher {
           // by its own URL instead (llms.txt entries, `.md` links).
           const headers: Record<string, string> = {
             ...fingerprint,
-            ...options?.headers, // User-provided headers override generated ones
+            // User-provided headers override generated ones
+            ...(sendCustomHeaders ? options?.headers : undefined),
           };
 
           // Add If-None-Match header for conditional requests if ETag is provided
@@ -269,6 +273,7 @@ export class HttpFetcher implements ContentFetcher {
               const redirectUrl = new URL(location, currentUrl).href;
               await this.accessPolicy.assertNetworkUrlAllowed(redirectUrl);
 
+              sendCustomHeaders &&= isCustomHeaderTarget(source, redirectUrl);
               currentUrl = redirectUrl;
               redirectCount += 1;
               continue;
