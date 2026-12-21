@@ -24,6 +24,7 @@ import { Pill } from "../components/Pill";
 import { ProgressBar } from "../components/ProgressBar";
 import { Loading } from "../components/Spinner";
 import { StatusDot } from "../components/StatusDot";
+import { useReadOnly } from "../hooks/useReadOnly";
 import { displayHost, displayUrl, formatRelativeShort } from "../utils/format";
 import { workerStatus } from "../utils/workerStatus";
 import { progressPercent } from "./jobs/format";
@@ -198,6 +199,7 @@ const CHART_NUM_STYLE = { fontFamily: "var(--mono)", color: "var(--text)" } as c
  */
 function ActivityCard() {
   const { data, isLoading, isError, error } = useActivityHistory(ACTIVITY_WINDOW_DAYS);
+  const readOnly = useReadOnly();
 
   const values = data?.days.map((day) => day.pages) ?? [];
   const hasActivity = data ? data.totalPages > 0 : false;
@@ -237,7 +239,11 @@ function ActivityCard() {
         <EmptyState
           icon="i-file"
           title="No indexing activity yet"
-          description={`Nothing has been indexed in the last ${ACTIVITY_WINDOW_DAYS} days. Add a library to start building history.`}
+          description={
+            readOnly
+              ? `Nothing has been indexed in the last ${ACTIVITY_WINDOW_DAYS} days.`
+              : `Nothing has been indexed in the last ${ACTIVITY_WINDOW_DAYS} days. Add a library to start building history.`
+          }
         />
       )}
     </Card>

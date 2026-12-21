@@ -189,7 +189,7 @@ General application settings.
 |:-------|:--------|:------------|
 | `storePath` | System data directory | Directory of the database. See [Data Directory](#data-directory). |
 | `telemetryEnabled` | `true` | Send usage events. [Telemetry](../infrastructure/telemetry.md) lists what they contain. |
-| `readOnly` | `false` | Register only the MCP tools that read the index. The tools that scrape, refresh, remove documentation or manage jobs are left out. |
+| `readOnly` | `false` | Register only the MCP tools that read the index. The tools that scrape, refresh, remove documentation or manage jobs are left out, the web interface hides those actions, and the API refuses them. With a local store, the default command and `mcp` also open the database read-only and never write to it, and they will not start until a writer (the default command, `mcp`, `web` or `worker` without read-only mode) has created the store and applied its migrations. A `worker` ignores this setting. |
 | `embeddingModel` | `text-embedding-3-small` | Model for vector embeddings. See [Embedding Models](../guides/embedding-models.md). |
 
 ### Server (`server`)

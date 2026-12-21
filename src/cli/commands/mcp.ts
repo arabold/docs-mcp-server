@@ -69,7 +69,7 @@ export function createMcpCommand(cli: Argv) {
           .option("read-only", {
             type: "boolean",
             description:
-              "Run in read-only mode (only expose read tools, disable write/job tools)",
+              "Run in read-only mode (only expose read tools, never write to a local store)",
             defaultDescription: "false",
             alias: "readOnly",
           }),
@@ -123,6 +123,8 @@ export function createMcpCommand(cli: Argv) {
           // No job recovery here; a read-only server runs no jobs, so it leaves
           // interrupted ones to the process that does
           jobs: { interruptedJobs: appConfig.app.readOnly ? "leave" : "fail" },
+          // A read-only server opens the store read-only and never writes to it
+          readOnly: appConfig.app.readOnly,
           onEmbeddingModelChange: (error, service) =>
             handleEmbeddingModelChange(
               error,

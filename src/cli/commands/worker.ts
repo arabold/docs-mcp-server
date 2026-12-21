@@ -66,10 +66,16 @@ export function createWorkerCommand(cli: Argv) {
       const _port = validatePort((argv.port as string) || "8080");
       const _host = validateHost((argv.host as string) || "127.0.0.1");
 
-      const appConfig = loadConfig(argv, {
+      const loadedConfig = loadConfig(argv, {
         configPath: argv.config as string,
         searchDir: argv.storePath as string, // resolved globally in index.ts middleware
       });
+      // A worker is the writer: read-only mode, say from a config file it
+      // shares with replicas, does not apply to it.
+      const appConfig = {
+        ...loadedConfig,
+        app: { ...loadedConfig.app, readOnly: false },
+      };
 
       try {
         // Ensure browsers are installed for scraping

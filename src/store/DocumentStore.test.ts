@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Embeddings } from "@langchain/core/embeddings";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { storeFingerprint } from "../../test/test-helpers";
 import type { ScrapeResult } from "../scraper/types";
 import type { Chunk } from "../splitter/types";
 import { type AppConfig, loadConfig } from "../utils/config";
@@ -1605,5 +1606,72 @@ describe("DocumentStore - Page Lookup", () => {
         "https://x.dev/docs/components/button",
       ]);
     });
+  });
+});
+
+describe("DocumentStore - read-only", () => {
+  let tempDir: string;
+  let dbPath: string;
+  let writer: DocumentStore | undefined;
+  let reader: DocumentStore | undefined;
+
+  const ftsConfig = (): AppConfig => {
+    const cfg = loadConfig();
+    cfg.app.embeddingModel = "";
+    return cfg;
+  };
+
+  beforeEach(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "docs-mcp-read-only-"));
+    dbPath = join(tempDir, "documents.db");
+    writer = new DocumentStore(dbPath, ftsConfig());
+    await writer.initialize();
+    await writer.addDocuments(
+      "readonlylib",
+      "1.0.0",
+      1,
+      createScrapeResult(
+        "Guide",
+        "https://example.com/guide",
+        "Replicas answer search queries",
+      ),
+    );
+  });
+
+  afterEach(async () => {
+    await reader?.shutdown();
+    await writer?.shutdown();
+    reader = undefined;
+    writer = undefined;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("searches a store that a writer has open without changing it", async () => {
+    const before = storeFingerprint(dbPath);
+
+    reader = new DocumentStore(dbPath, ftsConfig(), { readOnly: true });
+    await reader.initialize();
+    const results = await reader.findByContent("readonlylib", "1.0.0", "replicas", 10);
+    await reader.shutdown();
+    reader = undefined;
+
+    expect(results.map((result) => result.content)).toContain(
+      "Replicas answer search queries",
+    );
+    expect(storeFingerprint(dbPath)).toBe(before);
+  });
+
+  it("rejects writes", async () => {
+    reader = new DocumentStore(dbPath, ftsConfig(), { readOnly: true });
+    await reader.initialize();
+
+    await expect(
+      reader.addDocuments(
+        "readonlylib",
+        "2.0.0",
+        1,
+        createScrapeResult("New", "https://example.com/new", "Should not be stored"),
+      ),
+    ).rejects.toThrow(/readonly database/);
   });
 });

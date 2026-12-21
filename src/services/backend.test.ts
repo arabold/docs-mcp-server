@@ -12,11 +12,12 @@ import {
   vi,
 } from "vitest";
 import { startInProcessServer } from "../../test/in-process-server";
-import { withStore } from "../../test/test-helpers";
+import { storeFingerprint, withStore } from "../../test/test-helpers";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
 import { PipelineManager } from "../pipeline/PipelineManager";
 import { type PipelineJob, PipelineJobStatus } from "../pipeline/types";
+import type { ScrapeResult } from "../scraper/types";
 import { DocumentManagementService } from "../store/DocumentManagementService";
 import { EmbeddingModelChangedError } from "../store/errors";
 import { VersionStatus } from "../store/types";
@@ -233,4 +234,58 @@ describe("openBackend", () => {
       expect(reportedStart(runningJob.id)).toBe(false);
     });
   });
+});
+
+describe("openBackend - read-only", () => {
+  const library = "replica-lib";
+  const phrase = "Read-only replicas share one store with the worker.";
+  let dir = "";
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("searches with embeddings on without writing the embedding metadata", async () => {
+    dir = mkdtempSync(join(tmpdir(), "backend-read-only-"));
+    vi.stubEnv("OPENAI_API_KEY", "test-key");
+    const config = () => {
+      const appConfig = loadConfig();
+      appConfig.app.storePath = dir;
+      appConfig.app.embeddingModel = "openai:text-embedding-3-small";
+      return appConfig;
+    };
+    const page: ScrapeResult = {
+      url: "https://example.com/docs/replicas",
+      title: "Replicas",
+      sourceContentType: "text/markdown",
+      contentType: "text/markdown",
+      textContent: phrase,
+      links: [],
+      errors: [],
+      chunks: [
+        { types: ["text"], content: phrase, section: { level: 1, path: ["Replicas"] } },
+      ],
+    };
+    // The worker: it records the model and keeps the store open
+    const writer = new DocumentManagementService(new EventBusService(), config());
+    await writer.initialize();
+    try {
+      await writer.addScrapeResult(library, "1.0.0", 1, page);
+      const before = storeFingerprint(join(dir, "documents.db"));
+
+      const backend = await openBackend({
+        appConfig: config(),
+        eventBus: new EventBusService(),
+        readOnly: true,
+      });
+      const results = await backend.docService.searchStore(library, "1.0.0", "replicas");
+      await backend.close();
+
+      expect(results.map((result) => result.content).join("\n")).toContain(phrase);
+      expect(storeFingerprint(join(dir, "documents.db"))).toBe(before);
+    } finally {
+      await writer.shutdown();
+    }
+  }, 60_000);
 });

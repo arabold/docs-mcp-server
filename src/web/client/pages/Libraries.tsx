@@ -24,6 +24,7 @@ import { Pill } from "../components/Pill";
 import { Loading } from "../components/Spinner";
 import { Table, TableBody, TableHead, Td, Th } from "../components/Table";
 import { useToast } from "../components/Toast";
+import { useReadOnly } from "../hooks/useReadOnly";
 import {
   aggregateStatus,
   displayUrl,
@@ -31,11 +32,18 @@ import {
   versionChipLabel,
 } from "./library-detail/format";
 
+/** The empty state's hint: no match for the filter, or nothing indexed yet. */
+function emptyDescription(hasLibraries: boolean, readOnly: boolean): string {
+  if (hasLibraries) return "Try a different search term.";
+  if (readOnly) return "A writer indexes libraries into this store.";
+  return "Add a library to start building your knowledge base.";
+}
 export default function Libraries() {
   const { data, isLoading, isError, error } = useListLibraries();
   const enqueueRefreshJob = useEnqueueRefreshJob();
   const toast = useToast();
   const drawer = useDocumentationDrawer();
+  const readOnly = useReadOnly();
   const navigate = useNavigate();
   const utils = trpc.useUtils();
   const [filter, setFilter] = useState("");
@@ -107,13 +115,9 @@ export default function Libraries() {
                 ? "No libraries match your filter"
                 : "No libraries indexed yet"
             }
-            description={
-              data && data.length > 0
-                ? "Try a different search term."
-                : "Add a library to start building your knowledge base."
-            }
+            description={emptyDescription(Boolean(data && data.length > 0), readOnly)}
             action={
-              !data || data.length === 0 ? (
+              !readOnly && (!data || data.length === 0) ? (
                 <Button onClick={() => drawer.open({ mode: "add" })}>Add library</Button>
               ) : undefined
             }
@@ -188,19 +192,21 @@ export default function Libraries() {
                       >
                         <Icon name="i-ext" size="sm" />
                       </button>
-                      <button
-                        type="button"
-                        className="act"
-                        title="Refresh"
-                        onClick={() =>
-                          handleRefresh(
-                            lib.library,
-                            lib.versions.map((v) => v.ref.version),
-                          )
-                        }
-                      >
-                        <Icon name="i-refresh" size="sm" />
-                      </button>
+                      {readOnly ? null : (
+                        <button
+                          type="button"
+                          className="act"
+                          title="Refresh"
+                          onClick={() =>
+                            handleRefresh(
+                              lib.library,
+                              lib.versions.map((v) => v.ref.version),
+                            )
+                          }
+                        >
+                          <Icon name="i-refresh" size="sm" />
+                        </button>
+                      )}
                     </div>
                   </Td>
                 </tr>

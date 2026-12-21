@@ -19,6 +19,7 @@ import { Icon } from "../components/Icon";
 import { LibIcon } from "../components/LibIcon";
 import { Loading } from "../components/Spinner";
 import { useToast } from "../components/Toast";
+import { useReadOnly } from "../hooks/useReadOnly";
 import { ChunkExplorer } from "./library-detail/ChunkExplorer";
 import { ContentTypesPanel } from "./library-detail/ContentTypesPanel";
 import { displayUrl, formatCount } from "./library-detail/format";
@@ -33,6 +34,7 @@ export default function LibraryDetail() {
   const { data, isLoading, isFetching, isError, error } = useListLibraries();
   const enqueueRefreshJob = useEnqueueRefreshJob();
   const drawer = useDocumentationDrawer();
+  const readOnly = useReadOnly();
   const toast = useToast();
   const utils = trpc.useUtils();
 
@@ -139,47 +141,53 @@ export default function LibraryDetail() {
             <Chip>{formatCount(totalChunks)} chunks</Chip>
           </div>
         </div>
-        <div className="detail-actions">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => drawer.open({ mode: "add", library: libraryName })}
-          >
-            <Icon name="i-plus" size="sm" />
-            Add version
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleRefreshAll}
-            disabled={enqueueRefreshJob.isPending}
-          >
-            <Icon name="i-refresh" size="sm" />
-            Refresh all
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setRenameOpen(true)}>
-            <Icon name="i-edit" size="sm" />
-            Rename
-          </Button>
-        </div>
+        {readOnly ? null : (
+          <div className="detail-actions">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => drawer.open({ mode: "add", library: libraryName })}
+            >
+              <Icon name="i-plus" size="sm" />
+              Add version
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleRefreshAll}
+              disabled={enqueueRefreshJob.isPending}
+            >
+              <Icon name="i-refresh" size="sm" />
+              Refresh all
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setRenameOpen(true)}>
+              <Icon name="i-edit" size="sm" />
+              Rename
+            </Button>
+          </div>
+        )}
       </Card>
 
-      <RenameLibraryDialog
-        open={renameOpen}
-        library={libraryName}
-        onClose={() => setRenameOpen(false)}
-        onRenamed={(newName) => {
-          setRenameOpen(false);
-          toast.success(`Renamed ${libraryName} to ${newName}`);
-          navigate(`/libraries/${encodeURIComponent(newName)}`, { replace: true });
-        }}
-      />
+      {readOnly ? null : (
+        <RenameLibraryDialog
+          open={renameOpen}
+          library={libraryName}
+          onClose={() => setRenameOpen(false)}
+          onRenamed={(newName) => {
+            setRenameOpen(false);
+            toast.success(`Renamed ${libraryName} to ${newName}`);
+            navigate(`/libraries/${encodeURIComponent(newName)}`, { replace: true });
+          }}
+        />
+      )}
 
       <VersionTabs
         versions={libraryVersions}
         activeVersion={activeVersion ?? ""}
         onSelect={setActiveVersion}
-        onAddVersion={() => drawer.open({ mode: "add", library: libraryName })}
+        onAddVersion={
+          readOnly ? undefined : () => drawer.open({ mode: "add", library: libraryName })
+        }
       />
 
       <div className="detail-grid">

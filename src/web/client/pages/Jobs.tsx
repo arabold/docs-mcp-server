@@ -34,6 +34,7 @@ import { Loading } from "../components/Spinner";
 import { StatusDot } from "../components/StatusDot";
 import { Table, TableBody, TableHead, Td, Th } from "../components/Table";
 import { useToast } from "../components/Toast";
+import { useReadOnly } from "../hooks/useReadOnly";
 import { FailedJobCard } from "./jobs/FailedJobCard";
 import { formatDuration, formatRelative } from "./jobs/format";
 import { JobCard } from "./jobs/JobCard";
@@ -66,6 +67,7 @@ export default function Jobs() {
   const confirm = useConfirm();
   const toast = useToast();
   const drawer = useDocumentationDrawer();
+  const readOnly = useReadOnly();
   const utils = trpc.useUtils();
 
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -316,8 +318,8 @@ export default function Jobs() {
                 key={job.id}
                 job={job}
                 now={now}
-                onRetry={handleRetry}
-                onEditAndRetry={handleEditAndRetry}
+                onRetry={readOnly ? undefined : handleRetry}
+                onEditAndRetry={readOnly ? undefined : handleEditAndRetry}
                 retryPending={retryingId === job.id}
               />
             ))}
@@ -346,12 +348,17 @@ export default function Jobs() {
               key={job.id}
               job={job}
               now={now}
-              onCancel={handleCancel}
+              onCancel={readOnly ? undefined : handleCancel}
               cancelPending={cancellingId === job.id}
             />
           ))}
           {cancellingJobs.map((job) => (
-            <JobCard key={job.id} job={job} now={now} onCancel={handleCancel} />
+            <JobCard
+              key={job.id}
+              job={job}
+              now={now}
+              onCancel={readOnly ? undefined : handleCancel}
+            />
           ))}
           {queuedJobs.map((job, index) => (
             <JobCard
@@ -359,7 +366,7 @@ export default function Jobs() {
               job={job}
               position={index + 1}
               now={now}
-              onCancel={handleCancel}
+              onCancel={readOnly ? undefined : handleCancel}
               cancelPending={cancellingId === job.id}
             />
           ))}
@@ -371,15 +378,17 @@ export default function Jobs() {
           <span className="eyebrow">History</span>
           <h2>Recently finished</h2>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={finishedTotalCount === 0}
-          onClick={handleClearCompleted}
-        >
-          <Icon name="i-trash" size="sm" />
-          Clear completed
-        </Button>
+        {readOnly ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={finishedTotalCount === 0}
+            onClick={handleClearCompleted}
+          >
+            <Icon name="i-trash" size="sm" />
+            Clear completed
+          </Button>
+        )}
       </div>
       {finishedJobs.length === 0 ? (
         <Card>

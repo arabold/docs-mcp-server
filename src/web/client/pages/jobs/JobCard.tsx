@@ -19,7 +19,8 @@ export interface JobCardProps {
   /** 1-based position in the FIFO queue. Only meaningful for queued jobs. */
   position?: number;
   now: number;
-  onCancel: (id: string) => void;
+  /** Cancels the job; omit to leave the Cancel button out. */
+  onCancel?: (id: string) => void;
   /** True while this specific job's cancel request is in flight. */
   cancelPending?: boolean;
 }
@@ -120,14 +121,16 @@ export function JobCard({
           ) : isCancelling ? (
             <span className="jobc__elapsed">finishing current page…</span>
           ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={isCancelling || cancelPending}
-            onClick={() => onCancel(job.id)}
-          >
-            Cancel
-          </Button>
+          {onCancel ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={isCancelling || cancelPending}
+              onClick={() => onCancel(job.id)}
+            >
+              Cancel
+            </Button>
+          ) : null}
         </div>
       </div>
 

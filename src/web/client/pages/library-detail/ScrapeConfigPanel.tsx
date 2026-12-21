@@ -19,6 +19,7 @@ import { Icon } from "../../components/Icon";
 import { Pill } from "../../components/Pill";
 import { Loading } from "../../components/Spinner";
 import { useToast } from "../../components/Toast";
+import { useReadOnly } from "../../hooks/useReadOnly";
 import {
   aggregateStatus,
   displayUrl,
@@ -55,6 +56,7 @@ export function ScrapeConfigPanel({
   const confirm = useConfirm();
   const toast = useToast();
   const drawer = useDocumentationDrawer();
+  const readOnly = useReadOnly();
   const utils = trpc.useUtils();
 
   const status = aggregateStatus([version.status]);
@@ -233,31 +235,37 @@ export function ScrapeConfigPanel({
         </div>
       )}
 
-      <div className="cfg-actions">
-        <Button onClick={handleRefresh} disabled={enqueueRefreshJob.isPending}>
-          <Icon name="i-refresh" size="sm" />
-          Refresh (incremental)
-        </Button>
-        <Button
-          variant="ghost"
-          onClick={() =>
-            drawer.open({ mode: "edit", library, version: version.ref.version })
-          }
-        >
-          <Icon name="i-settings" size="sm" />
-          Edit &amp; re-index
-        </Button>
-        <button
-          type="button"
-          className="linkbtn"
-          style={{ color: "var(--err)", justifyContent: "center", alignSelf: "stretch" }}
-          onClick={handleRemove}
-          disabled={removeVersion.isPending}
-        >
-          <Icon name="i-trash" size="xs" />
-          Remove version
-        </button>
-      </div>
+      {readOnly ? null : (
+        <div className="cfg-actions">
+          <Button onClick={handleRefresh} disabled={enqueueRefreshJob.isPending}>
+            <Icon name="i-refresh" size="sm" />
+            Refresh (incremental)
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() =>
+              drawer.open({ mode: "edit", library, version: version.ref.version })
+            }
+          >
+            <Icon name="i-settings" size="sm" />
+            Edit &amp; re-index
+          </Button>
+          <button
+            type="button"
+            className="linkbtn"
+            style={{
+              color: "var(--err)",
+              justifyContent: "center",
+              alignSelf: "stretch",
+            }}
+            onClick={handleRemove}
+            disabled={removeVersion.isPending}
+          >
+            <Icon name="i-trash" size="xs" />
+            Remove version
+          </button>
+        </div>
+      )}
     </Card>
   );
 }

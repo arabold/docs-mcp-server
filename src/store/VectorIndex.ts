@@ -49,6 +49,7 @@ export class VectorIndex {
   private readonly embeddingBatchSize: number;
   private readonly embeddingBatchChars: number;
   private readonly embeddingInitTimeoutMs: number;
+  private readonly readOnly: boolean;
 
   private embeddings: Embeddings | null = null;
   private dbDimension: number;
@@ -60,10 +61,17 @@ export class VectorIndex {
    *
    * @param db - Open better-sqlite3 database handle.
    * @param appConfig - Resolved application configuration.
+   * @param options.readOnly - Leave the database unchanged: skip the metadata
+   *   write and refuse to start instead of rebuilding `documents_vec`.
    */
-  constructor(db: DatabaseType, appConfig: AppConfig) {
+  constructor(
+    db: DatabaseType,
+    appConfig: AppConfig,
+    options: { readOnly?: boolean } = {},
+  ) {
     this.db = db;
     this.config = appConfig;
+    this.readOnly = options.readOnly ?? false;
     this.dbDimension = appConfig.embeddings.vectorDimension;
     this.splitterMaxChunkSize = appConfig.splitter.maxChunkSize;
     this.embeddingBatchSize = appConfig.embeddings.batchSize;
@@ -395,7 +403,11 @@ export class VectorIndex {
         `Embeddings initialized: ${config.provider}:${config.model} (${this.dbDimension}d)`,
       );
 
-      this.setMetadata(config.modelSpec, this.dbDimension);
+      // checkModelChange() has already compared the stored model, so a
+      // read-only index has nothing to record
+      if (!this.readOnly) {
+        this.setMetadata(config.modelSpec, this.dbDimension);
+      }
     } catch (error) {
       this.throwEmbeddingInitializationError(error, config);
     }
@@ -407,7 +419,10 @@ export class VectorIndex {
    *
    * Idempotent: no-op when the table already matches; otherwise rebuilds in a
    * transaction while preserving compatible vectors and backfilling from
-   * `documents.embedding`.
+   * `documents.embedding`. A read-only index never rebuilds: it throws when
+   * the table is missing, or does not match while vector search is configured.
+   *
+   * @throws {StoreError} In read-only mode, when the table would need a rebuild.
    */
   ensureVectorTable(): void {
     const dim = this.dbDimension;
@@ -425,6 +440,11 @@ export class VectorIndex {
       if (existingDim === dim && this.hasVectorPartitionKeys(existingSql.sql)) {
         return;
       }
+    }
+
+    if (this.readOnly) {
+      this.assertReadableVectorTable(existingSql !== undefined);
+      return;
     }
 
     logger.info(
@@ -633,6 +653,31 @@ export class VectorIndex {
     }
 
     throw error;
+  }
+
+  /**
+   * Decides whether a read-only index can use a `documents_vec` table that
+   * does not match the resolved schema. Without vector search, queries never
+   * read the vectors, so any existing table will do.
+   */
+  private assertReadableVectorTable(exists: boolean): void {
+    const hint =
+      "Start the worker or a server without read-only mode once to update it, then restart this one.";
+    if (!exists) {
+      throw new StoreError(`The store has no vector table (documents_vec) yet. ${hint}`);
+    }
+    const vectorSearchConfigured =
+      this.embeddingConfig !== null &&
+      areCredentialsAvailable(this.embeddingConfig.provider);
+    if (vectorSearchConfigured) {
+      throw new StoreError(
+        `The vector table (documents_vec) does not match ${this.dbDimension} dimensions ` +
+          `with partition keys, and a read-only server cannot rebuild it. ${hint}`,
+      );
+    }
+    logger.debug(
+      "Read-only index: vector search is off, so the vector table is left as it is",
+    );
   }
 
   private hasVectorPartitionKeys(sql: string): boolean {
