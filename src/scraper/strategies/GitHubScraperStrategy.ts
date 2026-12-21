@@ -266,6 +266,7 @@ function decodeRepoPath(urlPath: string): string {
  *
  * Features:
  * - Handles base GitHub repository URLs (e.g., https://github.com/owner/repo)
+ * - Handles clone URLs (e.g., https://github.com/owner/repo.git)
  * - Handles branch-specific URLs (e.g., https://github.com/owner/repo/tree/branch)
  * - Handles single file URLs (e.g., https://github.com/owner/repo/blob/branch/path)
  * - Discovers all files efficiently using GitHub's Tree API
@@ -304,7 +305,10 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       throw new Error(`Invalid GitHub repository URL: ${url}`);
     }
 
-    const [, owner, repo] = match;
+    // A clone URL such as github.com/owner/repo.git names the same repository,
+    // but the API answers 404 for `repo.git`.
+    const [, owner, rawRepo] = match;
+    const repo = rawRepo.replace(/\.git$/, "");
 
     // Extract branch and optional subpath from URLs like /tree/<branch>/<subPath>
     const segments = parsedUrl.pathname.split("/").filter(Boolean);
