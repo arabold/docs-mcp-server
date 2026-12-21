@@ -6,6 +6,7 @@ import remarkParse from "remark-parse";
 import TurndownService from "turndown";
 import { unified } from "unified";
 import { createJSDOM } from "../utils/dom";
+import { parseFrontmatter } from "../utils/frontmatter";
 import { logger } from "../utils/logger";
 import { fullTrim } from "../utils/string";
 import { ContentSplitterError, MinimumChunkSizeError } from "./errors";
@@ -158,7 +159,7 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
 
     try {
       // Check for frontmatter
-      const file = matter(markdown);
+      const file = parseFrontmatter(markdown);
       if (
         SemanticMarkdownSplitter.hasClosedFrontmatterBlock(markdown) &&
         SemanticMarkdownSplitter.hasFrontmatterData(file.data)
@@ -257,12 +258,10 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
    * Recovers the raw frontmatter block, including its delimiters, from the original markdown.
    *
    * gray-matter exposes the raw block as `file.matter`, but that property is non-enumerable
-   * and the library caches parsed results: a repeated parse of the same string returns a
-   * shallow `Object.assign({}, cached)` copy, which drops it. Our pipeline parses the same
-   * content more than once (see MarkdownMetadataExtractorMiddleware), so `file.matter` is
-   * `undefined` here in practice. `file.content` is the input with the frontmatter block
-   * stripped from the front, so the block is recovered by slicing that suffix off instead,
-   * which also preserves the author's original formatting and YAML comments.
+   * and a cached parse returns a shallow copy without it (#503). `file.content` is the input
+   * with the frontmatter block stripped from the front, so the block is recovered by slicing
+   * that suffix off instead, which does not depend on how gray-matter returned the result
+   * and preserves the author's original formatting and YAML comments.
    *
    * @param markdown The original markdown passed to gray-matter.
    * @param file The parsed gray-matter result for that markdown.

@@ -83,7 +83,7 @@ graph LR
 
 ### Markdown
 
-`MarkdownPipeline` takes the title from the front matter `title` field, or else from the first `#` heading. It collects inline and reference-style link targets for the crawler and splits the text with the same splitters as HTML. A Markdown response, from a `.md` URL or a caller's own `Accept` header, skips the HTML chain entirely.
+`MarkdownPipeline` takes the title from the front matter `title` field, or else from the first `#` heading. Front matter is read as YAML or JSON data through `parseFrontmatter`; JavaScript front matter (`---js`) is refused rather than run, and the page is indexed without it. It collects inline and reference-style link targets for the crawler and splits the text with the same splitters as HTML. A Markdown response, from a `.md` URL or a caller's own `Accept` header, skips the HTML chain entirely.
 
 ### Documents
 

@@ -1,4 +1,4 @@
-import matter from "gray-matter";
+import { parseFrontmatter } from "../../utils/frontmatter";
 import { logger } from "../../utils/logger";
 import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
 
@@ -19,7 +19,7 @@ export class MarkdownMetadataExtractorMiddleware implements ContentProcessorMidd
 
       // 1. Try to extract title from YAML frontmatter
       try {
-        const file = matter(context.content);
+        const file = parseFrontmatter(context.content);
         if (file.data && file.data.title !== undefined && file.data.title !== null) {
           // Convert to string to handle numeric titles (e.g. title: 2024)
           frontmatterTitle = String(file.data.title).trim();

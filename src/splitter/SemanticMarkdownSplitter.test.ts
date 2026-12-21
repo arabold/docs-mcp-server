@@ -1,4 +1,3 @@
-import matter from "gray-matter";
 import { describe, expect, it } from "vitest";
 import { SemanticMarkdownSplitter } from "./SemanticMarkdownSplitter";
 
@@ -423,10 +422,8 @@ ${codeLines}
   });
 
   it("extracts the raw YAML frontmatter block into its own chunk", async () => {
-    // Regression for #503: gray-matter caches parsed results and returns a shallow copy
-    // for repeated parses, which drops the non-enumerable `matter` property. The pipeline
-    // parses the same content in MarkdownMetadataExtractorMiddleware before it reaches the
-    // splitter, so the cache is always warm here.
+    // Regression for #503: the block is sliced from the original text, so it does not rely
+    // on gray-matter's non-enumerable `matter` property, which cached parses drop.
     const splitter = new SemanticMarkdownSplitter(100, 5000);
     const markdown = `---
 # A YAML comment
@@ -434,8 +431,6 @@ title:   Spaced Out
 tags: [one, two]
 ---
 # Main Content`;
-
-    matter(markdown); // warm gray-matter's cache, as the middleware does
 
     const result = await splitter.splitText(markdown);
 
@@ -490,6 +485,23 @@ tags: [one, two]
       expect
         .soft(result.map((c) => c.content).join("\n"), `${label}: text`)
         .toContain(kept);
+    }
+  });
+
+  it("does not run JavaScript front matter and keeps the page", async () => {
+    const globals = globalThis as Record<string, unknown>;
+    const splitter = new SemanticMarkdownSplitter(100, 5000);
+    const markdown =
+      '---js\n{ title: (globalThis.__splitterFrontmatterRan = true, "T") }\n---\n# Main Content';
+
+    try {
+      const result = await splitter.splitText(markdown);
+
+      expect(globals.__splitterFrontmatterRan).toBeUndefined();
+      expect(result.some((c) => c.types.includes("frontmatter"))).toBe(false);
+      expect(result.some((c) => c.content.includes("Main Content"))).toBe(true);
+    } finally {
+      delete globals.__splitterFrontmatterRan;
     }
   });
 
