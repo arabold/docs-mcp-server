@@ -187,6 +187,51 @@ Quickstart
     expect(result.links).toHaveLength(1);
     expect(result.links[0].description).toBe(`Intro${spaces}x`);
   });
+
+  it("parses CommonMark angle-bracket destinations, spaces, and optional link titles", () => {
+    const result = parseLlmsTxt(`# Docs
+
+- [Angle](</docs/angle.md>): Angle-bracket destination
+- [Spaced](<https://example.com/docs/my guide.md>): Destination with spaces
+- [Double Titled](/docs/titled.md "Optional title"): Destination with double-quoted title
+- [Single Titled](/docs/single.md 'Single title')
+- [Angle Titled](</docs/both guide.md> "With title"): Both angle brackets and title
+- [Empty Angle](<>)
+- [Unclosed Angle](</docs/bad.md)
+`);
+
+    expect(result.links).toEqual([
+      {
+        title: "Angle",
+        url: "/docs/angle.md",
+        description: "Angle-bracket destination",
+        optional: false,
+      },
+      {
+        title: "Spaced",
+        url: "https://example.com/docs/my guide.md",
+        description: "Destination with spaces",
+        optional: false,
+      },
+      {
+        title: "Double Titled",
+        url: "/docs/titled.md",
+        description: "Destination with double-quoted title",
+        optional: false,
+      },
+      {
+        title: "Single Titled",
+        url: "/docs/single.md",
+        optional: false,
+      },
+      {
+        title: "Angle Titled",
+        url: "/docs/both guide.md",
+        description: "Both angle brackets and title",
+        optional: false,
+      },
+    ]);
+  });
 });
 
 describe("isLlmsTxtUrl", () => {
