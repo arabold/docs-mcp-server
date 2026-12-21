@@ -14,8 +14,10 @@ import {
   normalizeUrl,
   stripMarkdownExtension,
   type UrlNormalizerOptions,
+  withoutUrlCredentials,
 } from "../../utils/url";
 import { AutoDetectFetcher, ManagedBrowser } from "../fetcher";
+import { isCustomHeaderTarget } from "../fetcher/headers";
 import { FetchStatus, type RawContent } from "../fetcher/types";
 import {
   createMimeTypeCapabilityPredicate,
@@ -122,7 +124,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     return {
       signal,
       followRedirects: options.followRedirects,
-      headers: options.headers,
+      // The caller's headers are for the site the scrape starts on (see
+      // isCustomHeaderTarget). A page elsewhere, such as the whole crawl after
+      // the start URL redirected to another host, is fetched without them.
+      headers: isCustomHeaderTarget(options.url, item.url) ? options.headers : undefined,
       etag: item.etag,
       // Fetch-time gate. The fetcher stays ignorant of pipelines; it is simply
       // told what this strategy is able to read.
@@ -513,6 +518,18 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       // URL and its canonical form resolve to one identity however each was found.
       const effectiveSource = this.resolvePageIdentity(fetchedSource, rawContent);
       if (this.isRequestedRoot(item, options)) {
+        if (
+          Object.keys(options.headers ?? {}).length > 0 &&
+          !isCustomHeaderTarget(options.url, fetchedSource)
+        ) {
+          const requested = withoutUrlCredentials(options.url);
+          const final = withoutUrlCredentials(fetchedSource);
+          logger.warn(
+            `⚠️  ${requested} redirected to another site, ${final}. ` +
+              `Custom headers go only to the site the scrape starts on, so this scrape ` +
+              `continues without them. To send them, start from ${final}.`,
+          );
+        }
         this.updateCanonicalBaseUrl(effectiveSource, options);
         // Patterns are measured from the folder of the URL the bytes came
         // from: `/old/guide.md` keeps `/old/`, which its identity `/old/guide`

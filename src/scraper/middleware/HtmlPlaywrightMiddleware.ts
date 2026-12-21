@@ -16,6 +16,7 @@ import { withTimeout } from "../../utils/timeout";
 import { isLoadableUrl } from "../../utils/url";
 import { ManagedBrowser } from "../fetcher";
 import {
+  browserCookies,
   DEFAULT_BROWSER_USER_AGENT,
   getHeader,
   isCustomHeaderTarget,
@@ -71,7 +72,8 @@ interface RenderHandles {
  * This middleware also supports URLs with embedded credentials (user:password@host) and ensures
  * credentials are used for all same-origin resource requests (not just the main page) via HTTP Basic Auth.
  *
- * Additionally, all custom headers from context.options?.headers are forwarded to Playwright requests.
+ * Custom headers from context.options.headers go to the page's requests on the site the scrape
+ * asked for, and to no other site (see pageHeaders).
  */
 export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
   private readonly managedBrowser: ManagedBrowser;
@@ -1052,7 +1054,8 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
    * - Parses credentials from the URL (if present).
    * - Uses browser.newContext({ httpCredentials }) for HTTP Basic Auth on the main page and subresources.
    * - Injects Authorization header for all same-origin requests if credentials are present and not already set.
-   * - Forwards all custom headers from context.options?.headers to Playwright requests.
+   * - Forwards the custom headers from context.options.headers to the page's requests on the
+   *   site the scrape asked for.
    * - Waits for common loading indicators to disappear before extracting HTML.
    * - When rendering fails, `auto` mode records the error and keeps the fetched HTML.
    *
@@ -1099,10 +1102,16 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     let renderedHtml: string | null = null;
     let browser: Browser | null = null;
     // A request Chromium sends itself (see continueRoute) keeps the caller's
-    // headers on its redirects unless the browser takes them off.
+    // headers, and the Basic header of credentials in the URL, on its redirects
+    // unless the browser takes them off.
+    const { credentials } = extractCredentialsAndOrigin(context.source);
     const endHeaderScope = this.managedBrowser.scopeHeaders(
       context.source,
-      context.options?.headers ?? {},
+      HtmlPlaywrightMiddleware.pageHeaders(context),
+    );
+    const endCredentialScope = this.managedBrowser.scopeHeaders(
+      context.source,
+      credentials ? { authorization: basicAuthorization(credentials) } : {},
     );
 
     try {
@@ -1135,6 +1144,7 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
         context.source,
       );
       endHeaderScope();
+      endCredentialScope();
       // A page or context that will not close may have left Chromium stuck, and
       // so may a render that failed before it had a context of its own: that
       // call was waiting on the browser itself. Either way, replace it. A failed
@@ -1163,6 +1173,23 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
   }
 
   /**
+   * Returns the caller's headers for rendering the page in `context`.
+   *
+   * The headers belong to the site the scrape asked for (`options.url`, see
+   * isCustomHeaderTarget). A page that a redirect led to another site renders
+   * without them, so its own scripts and requests do not get them either.
+   *
+   * @param context - The page being rendered.
+   * @returns The caller's headers, or none when the page is on another site.
+   */
+  private static pageHeaders(context: MiddlewareContext): Record<string, string> {
+    const headers = context.options?.headers ?? {};
+    return isCustomHeaderTarget(context.options?.url ?? "", context.source)
+      ? headers
+      : {};
+  }
+
+  /**
    * Renders `context.content` in a new browser context and returns the result.
    *
    * Records the context and page in `handles` as soon as they exist, so the caller
@@ -1174,18 +1201,28 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
     handles: RenderHandles,
   ): Promise<string> {
     const { credentials, origin } = extractCredentialsAndOrigin(context.source);
-    const customHeaders: Record<string, string> = context.options?.headers ?? {};
+    const customHeaders = HtmlPlaywrightMiddleware.pageHeaders(context);
 
     // Always create a browser context (with or without credentials)
     const browserContext = await browser.newContext({
-      userAgent: getHeader(customHeaders, "user-agent") || DEFAULT_BROWSER_USER_AGENT,
+      // The user agent is no credential, so it applies on any site.
+      userAgent:
+        getHeader(context.options?.headers, "user-agent") || DEFAULT_BROWSER_USER_AGENT,
       viewport: { width: 1920, height: 1080 },
       ignoreHTTPSErrors: this.accessPolicy.shouldAllowInvalidTls(
         "https://browser-context.local",
       ),
-      ...(credentials ? { httpCredentials: credentials } : {}),
+      // Bound to the page's origin, so a third-party resource that asks for
+      // Basic authentication does not get them.
+      ...(credentials && origin ? { httpCredentials: { ...credentials, origin } } : {}),
     });
     handles.browserContext = browserContext;
+    // A route cannot set Cookie, so the caller's cookies go into the context's
+    // cookie jar for the page's host, where same-site POSTs get them too.
+    const cookies = getHeader(customHeaders, "cookie");
+    if (cookies) {
+      await browserContext.addCookies(browserCookies(cookies, context.source));
+    }
     const page = await browserContext.newPage();
     handles.page = page;
 
@@ -1358,13 +1395,23 @@ export function mergePlaywrightHeaders(
     headers[key] = value;
   }
   if (credentials && origin && reqOrigin === origin && !headers.authorization) {
-    const basic = Buffer.from(`${credentials.username}:${credentials.password}`).toString(
-      "base64",
-    );
     headers = {
       ...headers,
-      Authorization: `Basic ${basic}`,
+      Authorization: basicAuthorization(credentials),
     };
   }
   return headers;
+}
+
+/**
+ * Builds the `Authorization` header value for HTTP Basic authentication.
+ *
+ * @param credentials - The user name and password, as given in a URL.
+ * @returns The header value, `Basic` and the encoded credentials.
+ */
+export function basicAuthorization(credentials: {
+  username: string;
+  password: string;
+}): string {
+  return `Basic ${Buffer.from(`${credentials.username}:${credentials.password}`).toString("base64")}`;
 }

@@ -13,6 +13,7 @@ import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { detectChallengePage } from "./challenge";
 import { FingerprintGenerator } from "./FingerprintGenerator";
 import {
+  browserCookies,
   DEFAULT_BROWSER_USER_AGENT,
   getHeader,
   isCustomHeaderTarget,
@@ -142,8 +143,9 @@ export class BrowserFetcher implements ContentFetcher {
     // the browser takes them off any redirect that leaves the site. Chromium
     // sets the Sec-Fetch-* and connection-level headers itself; overriding them
     // would make it fail the page's scripts, styles and other sub-resources, or
-    // the navigation itself.
-    const customHeaders = Object.fromEntries(
+    // the navigation itself. A route cannot set Cookie, so the caller's cookies
+    // go into the context's cookie jar for the source's host instead.
+    const { cookie: callerCookies, ...customHeaders } = Object.fromEntries(
       Object.entries(withoutBrowserManagedHeaders(options?.headers ?? {})).map(
         ([name, value]) => [name.toLowerCase(), value],
       ),
@@ -163,6 +165,9 @@ export class BrowserFetcher implements ContentFetcher {
       });
       // An abort before the context existed had nothing to close.
       options?.signal?.throwIfAborted();
+      if (callerCookies) {
+        await browserContext.addCookies(browserCookies(callerCookies, source));
+      }
       page = await browserContext.newPage();
       await page.setViewportSize({ width: 1920, height: 1080 });
 

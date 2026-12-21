@@ -234,15 +234,20 @@ describe("HtmlPlaywrightMiddleware", () => {
       const cases: Array<{
         label: string;
         source: string;
+        url?: string;
         headers: Record<string, string>;
-        httpCredentials?: { username: string; password: string };
+        httpCredentials?: { username: string; password: string; origin: string };
         userAgent: unknown;
       }> = [
         {
-          label: "credentials embedded in the URL",
+          label: "credentials embedded in the URL, for its origin only",
           source: "https://user:password@example.com/",
           headers: {},
-          httpCredentials: { username: "user", password: "password" },
+          httpCredentials: {
+            username: "user",
+            password: "password",
+            origin: "https://example.com",
+          },
           userAgent: expect.stringContaining("Mozilla/5.0"),
         },
         {
@@ -259,13 +264,24 @@ describe("HtmlPlaywrightMiddleware", () => {
           httpCredentials: undefined,
           userAgent: "custom-agent",
         },
+        {
+          label: "a caller user agent on a page a redirect led to another site",
+          source: "https://other.example.com/",
+          url: "https://example.com/",
+          headers: { "User-Agent": "custom-agent" },
+          httpCredentials: undefined,
+          userAgent: "custom-agent",
+        },
       ];
       const page = fakePage();
       const { browser } = fakeBrowser(page);
       launch(browser);
 
-      for (const { label, source, headers, httpCredentials, userAgent } of cases) {
-        await middleware.process(htmlContext(source, { headers }), next);
+      for (const { label, source, url, headers, httpCredentials, userAgent } of cases) {
+        await middleware.process(
+          htmlContext(source, { headers, ...(url ? { url } : {}) }),
+          next,
+        );
 
         const contextOptions = browser.newContext.mock.lastCall?.[0];
         expect.soft(contextOptions?.httpCredentials, label).toEqual(httpCredentials);

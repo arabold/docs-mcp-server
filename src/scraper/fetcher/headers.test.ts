@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCustomHeaderTarget } from "./headers";
+import { isCustomHeaderTarget, parseCookieHeader } from "./headers";
 
 describe("isCustomHeaderTarget", () => {
   it("allows the scraped origin and its HTTPS upgrade, and nothing else", () => {
@@ -32,5 +32,15 @@ describe("isCustomHeaderTarget", () => {
     for (const [label, scope, url, allowed] of cases) {
       expect.soft(isCustomHeaderTarget(scope, url), label).toBe(allowed);
     }
+  });
+});
+
+describe("parseCookieHeader", () => {
+  it("splits a Cookie header into its cookies", () => {
+    expect(parseCookieHeader(" session=abc; token=a=b ;flag; =orphan;")).toEqual([
+      { name: "session", value: "abc" },
+      { name: "token", value: "a=b" },
+      { name: "flag", value: "" },
+    ]);
   });
 });

@@ -199,3 +199,23 @@ export function stripMarkdownExtension(url: string): string {
   parsed.pathname = stripped;
   return parsed.toString();
 }
+
+/**
+ * Returns a URL without the user name and password it may carry, for logs and messages.
+ *
+ * @param url - The URL to show.
+ * @returns The URL without credentials, or `url` itself when it has none or does not parse.
+ */
+export function withoutUrlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) {
+      return url;
+    }
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}

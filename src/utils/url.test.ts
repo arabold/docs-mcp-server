@@ -6,6 +6,7 @@ import {
   normalizeUrl,
   stripMarkdownExtension,
   type UrlNormalizerOptions,
+  withoutUrlCredentials,
 } from "./url";
 
 describe("normalizeUrl", () => {
@@ -236,5 +237,17 @@ describe("isLoadableProtocol", () => {
     expect(isLoadableProtocol("file:")).toBe(true);
     expect(isLoadableProtocol("javascript:")).toBe(false);
     expect(isLoadableProtocol("data:")).toBe(false);
+  });
+});
+
+describe("withoutUrlCredentials", () => {
+  it("removes the user name and password and leaves other URLs as they are", () => {
+    expect(withoutUrlCredentials("https://user:secret@example.com/docs?q=1")).toBe(
+      "https://example.com/docs?q=1",
+    );
+    expect(withoutUrlCredentials("https://example.com/docs")).toBe(
+      "https://example.com/docs",
+    );
+    expect(withoutUrlCredentials("not a url")).toBe("not a url");
   });
 });

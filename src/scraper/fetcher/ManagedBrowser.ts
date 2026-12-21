@@ -14,6 +14,14 @@ interface HeaderScope {
   headers: Array<[name: string, value: string]>;
 }
 
+/** The scoped headers a redirect chain lost, which its later hops go without too. */
+interface StrippedChain {
+  /** Each lost header as its lower-case name, a NUL character and its value. */
+  headers: Set<string>;
+  /** The scopes the lost headers came from. The chain is forgotten when all have ended. */
+  scopes: Set<HeaderScope>;
+}
+
 /**
  * Process IDs of the browsers `ManagedBrowser.launch()` started. Playwright's
  * `Browser` does not expose its process, so the ID is read over CDP at launch,
@@ -39,6 +47,8 @@ export class ManagedBrowser {
   private readonly closeTimeoutMs: number;
   private readonly accessPolicy: ScraperAccessPolicy;
   private readonly headerScopes = new Set<HeaderScope>();
+  /** Chains that lost scoped headers, by the request id of their latest hop. */
+  private readonly strippedChains = new Map<string, StrippedChain>();
 
   /**
    * @param scraperConfig - Scraper settings (close timeout, network policy).
@@ -55,9 +65,11 @@ export class ManagedBrowser {
    * Playwright repeats the headers a route continued a request with on every
    * redirect of that request, so a request to the scraped site that redirects
    * elsewhere would carry them on. Until the returned function is called, a
-   * redirect outside `scopeUrl`'s site (see `isCustomHeaderTarget`) goes without
-   * any header that has one of these names and values. Matching the value too
-   * keeps one scrape from taking another's headers off its own site.
+   * redirect goes without any header that has one of these names and values,
+   * unless it stays on the site (see `isCustomHeaderTarget`) of a scope that has
+   * that header. So one scrape cannot take another's headers off its own site.
+   * A header a redirect chain has lost stays off its later hops, also when the
+   * chain comes back to the site.
    *
    * @param scopeUrl - The URL the headers were given for.
    * @param headers - The caller-supplied headers.
@@ -77,6 +89,13 @@ export class ManagedBrowser {
     this.headerScopes.add(scope);
     return () => {
       this.headerScopes.delete(scope);
+      // The scope's requests are over, so are the chains that only its headers left.
+      for (const [requestId, chain] of this.strippedChains) {
+        chain.scopes.delete(scope);
+        if (chain.scopes.size === 0) {
+          this.strippedChains.delete(requestId);
+        }
+      }
     };
   }
 
@@ -183,9 +202,7 @@ export class ManagedBrowser {
         const isRedirect = event.redirectedRequestId !== undefined;
         const blocked = isRedirect && !(await this.isRequestAllowed(event.request.url));
         if (!blocked) {
-          const headers = isRedirect
-            ? this.withoutOutOfScopeHeaders(event.request.url, event.request.headers)
-            : undefined;
+          const headers = isRedirect ? this.withoutOutOfScopeHeaders(event) : undefined;
           await session.send("Fetch.continueRequest", {
             requestId: event.requestId,
             ...(headers ? { headers } : {}),
@@ -205,34 +222,60 @@ export class ManagedBrowser {
   }
 
   /**
-   * Returns a redirect's headers without the scoped ones its URL may not carry.
+   * Returns a redirect hop's headers without the scoped ones it may not carry.
    *
-   * @param url - The URL the redirect goes to.
-   * @param headers - The headers Chromium is about to send with it.
+   * @param hop - The paused redirect: its request id, the id of the request
+   *   that redirected to it, and the request Chromium is about to send.
    * @returns The headers to send instead, or undefined to send them unchanged.
    */
-  private withoutOutOfScopeHeaders(
-    url: string,
-    headers: Record<string, string>,
-  ): Array<{ name: string; value: string }> | undefined {
-    const outOfScope = [...this.headerScopes].filter(
-      (scope) => !isCustomHeaderTarget(scope.scopeUrl, url),
-    );
-    if (outOfScope.length === 0) {
+  private withoutOutOfScopeHeaders(hop: {
+    requestId: string;
+    redirectedRequestId?: string;
+    request: { url: string; headers: Record<string, string> };
+  }): Array<{ name: string; value: string }> | undefined {
+    if (this.headerScopes.size === 0) {
       return undefined;
     }
-    const kept = Object.entries(headers).filter(([name, value]) => {
-      const lowerName = name.toLowerCase();
-      return !outOfScope.some((scope) =>
+    const { url, headers } = hop.request;
+    const previous =
+      hop.redirectedRequestId === undefined
+        ? undefined
+        : this.strippedChains.get(hop.redirectedRequestId);
+    if (hop.redirectedRequestId !== undefined) {
+      this.strippedChains.delete(hop.redirectedRequestId);
+    }
+    const lost = new Set(previous?.headers);
+    const scopes = new Set(previous?.scopes);
+    const entries = Object.entries(headers);
+    const kept = entries.filter(([name, value]) => {
+      const key = `${name.toLowerCase()}\0${value}`;
+      if (lost.has(key)) {
+        return false;
+      }
+      const owners = [...this.headerScopes].filter((scope) =>
         scope.headers.some(
-          ([scoped, scopedValue]) => scoped === lowerName && scopedValue === value,
+          ([scoped, scopedValue]) =>
+            scoped === name.toLowerCase() && scopedValue === value,
         ),
       );
+      if (
+        owners.length === 0 ||
+        owners.some((scope) => isCustomHeaderTarget(scope.scopeUrl, url))
+      ) {
+        return true;
+      }
+      lost.add(key);
+      for (const owner of owners) {
+        scopes.add(owner);
+      }
+      return false;
     });
-    if (kept.length === Object.keys(headers).length) {
-      return undefined;
+    if (lost.size > 0) {
+      this.strippedChains.set(hop.requestId, { headers: lost, scopes });
     }
-    return kept.map(([name, value]) => ({ name, value }));
+    return kept.length < entries.length
+      ? kept.map(([name, value]) => ({ name, value }))
+      : undefined;
   }
 
   private async isRequestAllowed(url: string): Promise<boolean> {
