@@ -572,7 +572,7 @@ describe("HtmlPlaywrightMiddleware", () => {
       expect(route.fulfill).not.toHaveBeenCalled();
     });
 
-    it("forwards caller headers to every request and credentials only to the page's origin", async () => {
+    it("forwards caller headers and credentials only to the page's origin", async () => {
       const handleRoute = await captureRouteHandler(
         page,
         htmlContext("https://user:pass@example.com/page", {
@@ -591,7 +591,7 @@ describe("HtmlPlaywrightMiddleware", () => {
         "X-Custom-Header": "custom",
         Authorization: `Basic ${Buffer.from("user:pass").toString("base64")}`,
       });
-      expect(crossOriginHeaders).toMatchObject({ "X-Custom-Header": "custom" });
+      expect(crossOriginHeaders).not.toHaveProperty("X-Custom-Header");
       expect(crossOriginHeaders).not.toHaveProperty("Authorization");
     });
 

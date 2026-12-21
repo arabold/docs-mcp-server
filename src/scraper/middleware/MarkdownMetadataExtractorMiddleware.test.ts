@@ -90,4 +90,23 @@ describe("MarkdownMetadataExtractorMiddleware", () => {
       expect.soft(next, label).toHaveBeenCalledOnce();
     }
   });
+
+  it("does not run JavaScript front matter and takes the title from the first H1", async () => {
+    const globals = globalThis as Record<string, unknown>;
+    const context = createMockContext(
+      '---js\n{ title: (globalThis.__middlewareFrontmatterRan = true, "Injected") }\n---\n# Heading Title',
+    );
+
+    try {
+      await new MarkdownMetadataExtractorMiddleware().process(
+        context,
+        vi.fn().mockResolvedValue(undefined),
+      );
+
+      expect(globals.__middlewareFrontmatterRan).toBeUndefined();
+      expect(context.title).toBe("Heading Title");
+    } finally {
+      delete globals.__middlewareFrontmatterRan;
+    }
+  });
 });

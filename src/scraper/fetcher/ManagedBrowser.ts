@@ -5,6 +5,14 @@ import { ScraperAccessPolicy } from "../../utils/accessPolicy";
 import type { AppConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
 import { withTimeout } from "../../utils/timeout";
+import { isCustomHeaderTarget } from "./headers";
+
+/** Caller-supplied headers given for one site (see `ManagedBrowser.scopeHeaders`). */
+interface HeaderScope {
+  scopeUrl: string;
+  /** Header names in lower case, with their values. */
+  headers: Array<[name: string, value: string]>;
+}
 
 /**
  * Process IDs of the browsers `ManagedBrowser.launch()` started. Playwright's
@@ -22,13 +30,15 @@ const browserPids = new WeakMap<Browser, number>();
  * repeat and does not stop later use: the next `get()` launches a new one.
  *
  * Every browser it hands out checks the redirects Chromium follows against the
- * scraper's access policy (see `blockDisallowedRedirects`).
+ * scraper's access policy, and keeps scoped headers off redirects that leave
+ * their site (see `blockDisallowedRedirects`).
  */
 export class ManagedBrowser {
   private browser: Browser | null = null;
   private launching: Promise<Browser> | null = null;
   private readonly closeTimeoutMs: number;
   private readonly accessPolicy: ScraperAccessPolicy;
+  private readonly headerScopes = new Set<HeaderScope>();
 
   /**
    * @param scraperConfig - Scraper settings (close timeout, network policy).
@@ -36,6 +46,38 @@ export class ManagedBrowser {
   constructor(scraperConfig: AppConfig["scraper"]) {
     this.closeTimeoutMs = scraperConfig.pageTimeoutMs;
     this.accessPolicy = new ScraperAccessPolicy(scraperConfig.security);
+  }
+
+  /**
+   * Keeps caller-supplied headers to the site they were given for, on the
+   * redirects Chromium follows.
+   *
+   * Playwright repeats the headers a route continued a request with on every
+   * redirect of that request, so a request to the scraped site that redirects
+   * elsewhere would carry them on. Until the returned function is called, a
+   * redirect outside `scopeUrl`'s site (see `isCustomHeaderTarget`) goes without
+   * any header that has one of these names and values. Matching the value too
+   * keeps one scrape from taking another's headers off its own site.
+   *
+   * @param scopeUrl - The URL the headers were given for.
+   * @param headers - The caller-supplied headers.
+   * @returns A function that ends the scope.
+   */
+  scopeHeaders(scopeUrl: string, headers: Record<string, string>): () => void {
+    const scope: HeaderScope = {
+      scopeUrl,
+      headers: Object.entries(headers).map(([name, value]) => [
+        name.toLowerCase(),
+        value,
+      ]),
+    };
+    if (scope.headers.length === 0) {
+      return () => undefined;
+    }
+    this.headerScopes.add(scope);
+    return () => {
+      this.headerScopes.delete(scope);
+    };
   }
 
   /**
@@ -127,7 +169,10 @@ export class ManagedBrowser {
    * otherwise send a page, a script or a form post on to a private address.
    * A Fetch session on the browser target pauses every hop, including those of
    * cross-site iframes that run in their own process, so the hops are checked
-   * there. First requests are left to the routes of the browser's users.
+   * there. A hop that leaves the site of a header scope also loses that scope's
+   * headers (see `scopeHeaders`); this session sees the hop after Playwright
+   * has repeated them. First requests are left to the routes of the browser's
+   * users.
    *
    * @param browser - The browser to guard, before any page opens in it.
    */
@@ -135,11 +180,16 @@ export class ManagedBrowser {
     const session = await browser.newBrowserCDPSession();
     session.on("Fetch.requestPaused", (event) => {
       const resolve = async () => {
-        const blocked =
-          event.redirectedRequestId !== undefined &&
-          !(await this.isRequestAllowed(event.request.url));
+        const isRedirect = event.redirectedRequestId !== undefined;
+        const blocked = isRedirect && !(await this.isRequestAllowed(event.request.url));
         if (!blocked) {
-          await session.send("Fetch.continueRequest", { requestId: event.requestId });
+          const headers = isRedirect
+            ? this.withoutOutOfScopeHeaders(event.request.url, event.request.headers)
+            : undefined;
+          await session.send("Fetch.continueRequest", {
+            requestId: event.requestId,
+            ...(headers ? { headers } : {}),
+          });
           return;
         }
         logger.debug(`Blocked redirect to ${event.request.url}`);
@@ -152,6 +202,37 @@ export class ManagedBrowser {
       resolve().catch(() => undefined);
     });
     await session.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+  }
+
+  /**
+   * Returns a redirect's headers without the scoped ones its URL may not carry.
+   *
+   * @param url - The URL the redirect goes to.
+   * @param headers - The headers Chromium is about to send with it.
+   * @returns The headers to send instead, or undefined to send them unchanged.
+   */
+  private withoutOutOfScopeHeaders(
+    url: string,
+    headers: Record<string, string>,
+  ): Array<{ name: string; value: string }> | undefined {
+    const outOfScope = [...this.headerScopes].filter(
+      (scope) => !isCustomHeaderTarget(scope.scopeUrl, url),
+    );
+    if (outOfScope.length === 0) {
+      return undefined;
+    }
+    const kept = Object.entries(headers).filter(([name, value]) => {
+      const lowerName = name.toLowerCase();
+      return !outOfScope.some((scope) =>
+        scope.headers.some(
+          ([scoped, scopedValue]) => scoped === lowerName && scopedValue === value,
+        ),
+      );
+    });
+    if (kept.length === Object.keys(headers).length) {
+      return undefined;
+    }
+    return kept.map(([name, value]) => ({ name, value }));
   }
 
   private async isRequestAllowed(url: string): Promise<boolean> {

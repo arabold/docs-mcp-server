@@ -44,6 +44,8 @@ A fetcher returns `RawContent`: the bytes, the MIME type and charset, and the `E
 - `AutoDetectFetcher` routes by URL scheme and falls back from `HttpFetcher` to `BrowserFetcher` when a request meets a challenge, a TLS certificate failure, or a 403 or 429 response. `WebScraperStrategy` uses it.
 - `FileFetcher` reads local files and takes the MIME type from the file extension.
 
+Headers passed with a scrape, such as `Authorization`, go only to the site being scraped: its origin, or the HTTPS version of the same host and port (`isCustomHeaderTarget` in [src/scraper/fetcher/headers.ts](../../src/scraper/fetcher/headers.ts)). Third-party resources a page loads get none of them. Once a redirect leaves the site, the rest of the chain goes without them and without any credential header. Chromium follows a page's redirects itself, so `ManagedBrowser` takes the headers off those hops.
+
 Some challenges answer with status 200, such as Fastly's client challenge on pypi.org. `HttpFetcher` and `BrowserFetcher` both check the HTML they return against the known challenge pages ([src/scraper/fetcher/challenge.ts](../../src/scraper/fetcher/challenge.ts)) and throw a `ChallengeError` on a match, so a page the browser fallback cannot get past either fails with an error that names the challenge and stores nothing. The HTML pipeline needs no check of its own: it renders the HTML a fetcher returned and does not request the page again.
 
 ### Throttling
@@ -83,7 +85,7 @@ graph LR
 
 ### Markdown
 
-`MarkdownPipeline` takes the title from the front matter `title` field, or else from the first `#` heading. It collects inline and reference-style link targets for the crawler and splits the text with the same splitters as HTML. A Markdown response, from a `.md` URL or a caller's own `Accept` header, skips the HTML chain entirely.
+`MarkdownPipeline` takes the title from the front matter `title` field, or else from the first `#` heading. Front matter is read as YAML or JSON data through `parseFrontmatter`; JavaScript front matter (`---js`) is refused rather than run, and the page is indexed without it. It collects inline and reference-style link targets for the crawler and splits the text with the same splitters as HTML. A Markdown response, from a `.md` URL or a caller's own `Accept` header, skips the HTML chain entirely.
 
 ### Documents
 

@@ -15,7 +15,9 @@ import { FingerprintGenerator } from "./FingerprintGenerator";
 import {
   DEFAULT_BROWSER_USER_AGENT,
   getHeader,
+  isCustomHeaderTarget,
   withoutBrowserManagedHeaders,
+  withoutCustomHeaders,
 } from "./headers";
 import { ManagedBrowser } from "./ManagedBrowser";
 import {
@@ -135,6 +137,19 @@ export class BrowserFetcher implements ContentFetcher {
     };
     options?.signal?.addEventListener("abort", closeOnAbort, { once: true });
 
+    // The caller's headers go only to the source's site (see
+    // isCustomHeaderTarget): the route below adds them to those requests, and
+    // the browser takes them off any redirect that leaves the site. Chromium
+    // sets the Sec-Fetch-* and connection-level headers itself; overriding them
+    // would make it fail the page's scripts, styles and other sub-resources, or
+    // the navigation itself.
+    const customHeaders = Object.fromEntries(
+      Object.entries(withoutBrowserManagedHeaders(options?.headers ?? {})).map(
+        ([name, value]) => [name.toLowerCase(), value],
+      ),
+    );
+    const endHeaderScope = this.managedBrowser.scopeHeaders(source, customHeaders);
+
     try {
       const fingerprintHeaders = this.fingerprintGenerator.generateHeaders();
       browserContext = await browser.newContext({
@@ -157,6 +172,14 @@ export class BrowserFetcher implements ContentFetcher {
           return await route.abort("blockedbyclient");
         }
 
+        if (
+          Object.keys(customHeaders).length > 0 &&
+          isCustomHeaderTarget(source, requestUrl)
+        ) {
+          return await route.continue({
+            headers: { ...route.request().headers(), ...customHeaders },
+          });
+        }
         return await route.continue();
       });
       // The browser fails redirects to blocked addresses (see ManagedBrowser);
@@ -180,11 +203,10 @@ export class BrowserFetcher implements ContentFetcher {
         ...fingerprintHeaders,
         ...options?.headers,
       };
-      // Chromium sets the Sec-Fetch-* and connection-level headers itself;
-      // overriding them would make it fail the page's scripts, styles and other
-      // sub-resources, or the navigation itself. The request API is
-      // Playwright's own client, so it keeps them.
-      await page.setExtraHTTPHeaders(withoutBrowserManagedHeaders(requestHeaders));
+      // The fingerprint goes with every request the page makes; the caller's
+      // headers do not (see above). The request API is Playwright's own
+      // client, so it keeps the browser-managed headers.
+      await page.setExtraHTTPHeaders(withoutBrowserManagedHeaders(fingerprintHeaders));
 
       // Set timeout
       const timeout = options?.timeout || this.defaultTimeoutMs;
@@ -330,6 +352,7 @@ export class BrowserFetcher implements ContentFetcher {
       await page?.unroute("**/*").catch(() => undefined);
       await page?.close().catch(() => undefined);
       await browserContext?.close().catch(() => undefined);
+      endHeaderScope();
     }
   }
 
@@ -435,9 +458,10 @@ export class BrowserFetcher implements ContentFetcher {
    *
    * @param page - The page whose context the request reuses.
    * @param source - The resource URL to fetch.
-   * @param options - The original fetch options (redirect policy).
+   * @param options - The original fetch options (headers, redirect policy).
    * @param timeout - Request timeout in milliseconds, applied per hop.
-   * @param headers - Headers to send with every hop (see `fetchViaRequest`).
+   * @param headers - Headers to send with every hop on the source's site (see
+   * `fetchViaRequest`). Once a redirect leaves it, the caller's headers stay off.
    * @returns The final response and the URL it was fetched from.
    */
   private async requestWithValidatedRedirects(
@@ -451,10 +475,11 @@ export class BrowserFetcher implements ContentFetcher {
     finalUrl: string;
   }> {
     let currentUrl = source;
+    let hopHeaders = headers;
 
     for (let redirectCount = 0; ; redirectCount++) {
       const response = await page.request.get(currentUrl, {
-        headers,
+        headers: hopHeaders,
         maxRedirects: 0,
         timeout,
       });
@@ -475,6 +500,9 @@ export class BrowserFetcher implements ContentFetcher {
 
       const redirectUrl = new URL(location, currentUrl).href;
       await this.accessPolicy.assertNetworkUrlAllowed(redirectUrl);
+      if (!isCustomHeaderTarget(source, redirectUrl)) {
+        hopHeaders = withoutCustomHeaders(hopHeaders, options?.headers ?? {});
+      }
       currentUrl = redirectUrl;
     }
   }
