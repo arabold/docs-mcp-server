@@ -12,8 +12,15 @@
     [
       "@semantic-release/npm",
       {
-        "npmPublish": true,
+        "npmPublish": false,
         "pkgRoot": "."
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "prepareCmd": "npm run build && npm stage publish --provenance",
+        "successCmd": "echo \"new_release_version=${nextRelease.version}\" >> \"$GITHUB_OUTPUT\""
       }
     ],
     "./scripts/release/chart-app-version.mjs",

@@ -68,7 +68,10 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-      # id-token: write # Needed for OIDC trusted publishing (if not using NPM_TOKEN)
+      # npm trusted publishing: npm signs in with the job's OIDC token, so the
+      # workflow has no npm token. The package's trusted publisher only allows
+      # `npm stage publish`; a maintainer approves each staged version with 2FA.
+      id-token: write
     outputs:
       # Output whether a new release was published
       new_release_published: ${{ steps.release-result.outputs.new_release_published }}
@@ -84,7 +87,9 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: "22.x" # Match engines requirement in package.json
+          # semantic-release 26 needs Node 26.13 or later. Node 26 also ships
+          # npm 11.21, which has `npm stage` and signs in to npm through OIDC.
+          node-version: "26.x"
           registry-url: "https://registry.npmjs.org" # Specify npm registry
           cache: "npm"
 
@@ -115,41 +120,41 @@ jobs:
             echo "release_version=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Determine next version (dry-run)
-        id: semantic-dry
-        if: steps.release-mode.outputs.manual_release != 'true'
-        uses: cycjimmy/semantic-release-action@b12c8f6015dc215fe37bc154d4ad456dd3833c90 # v6.0.0
-        with:
-          dry_run: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Run build
+      # The manual release builds here. semantic-release builds in its prepare
+      # step, after it has written the new version into package.json.
+      - name: Run build (manual release)
+        if: steps.release-mode.outputs.manual_release == 'true'
         run: npm run build
         env:
           POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
-          # Use manual input version when provided, otherwise semantic-release dry-run version.
-          APP_VERSION: ${{ steps.release-mode.outputs.release_version || steps.semantic-dry.outputs.new_release_version || '' }}
+          APP_VERSION: ${{ steps.release-mode.outputs.release_version }}
 
+      # `@semantic-release/exec` (see .releaserc.json) builds the package and
+      # stages it with `npm stage publish` in the prepare step, so a failed
+      # sign-in stops the release before the release commit and tag are
+      # pushed. It writes new_release_version to this step's outputs when a
+      # release went out.
       - name: Run semantic-release
-        id: semantic # Give step an ID to reference its outputs
+        id: semantic
         if: steps.release-mode.outputs.manual_release != 'true'
-        uses: cycjimmy/semantic-release-action@b12c8f6015dc215fe37bc154d4ad456dd3833c90 # v6.0.0
+        run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
           # Read by scripts/release/ai-release-notes.mjs
           RELEASE_NOTES_FILE: ${{ runner.temp }}/release-notes.md
 
-      - name: Publish manual npm release
+      - name: Stage manual npm release
         if: steps.release-mode.outputs.manual_release == 'true'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version='${{ steps.release-mode.outputs.release_version }}'
           npm version "$version" --no-git-tag-version
-          npm publish --access public
+          # npm 11 needs an explicit dist-tag for pre-releases.
+          case "$version" in
+            *-*) tag=next ;;
+            *) tag=latest ;;
+          esac
+          npm stage publish --provenance --tag "$tag"
 
       - name: Commit manual version bump
         if: steps.release-mode.outputs.manual_release == 'true'
@@ -184,9 +189,30 @@ jobs:
             echo "new_release_published=true" >> "$GITHUB_OUTPUT"
             echo "new_release_version=${{ steps.release-mode.outputs.release_version }}" >> "$GITHUB_OUTPUT"
           else
-            echo "new_release_published=${{ steps.semantic.outputs.new_release_published }}" >> "$GITHUB_OUTPUT"
-            echo "new_release_version=${{ steps.semantic.outputs.new_release_version }}" >> "$GITHUB_OUTPUT"
+            version='${{ steps.semantic.outputs.new_release_version }}'
+            if [ -n "$version" ]; then
+              echo "new_release_published=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "new_release_published=false" >> "$GITHUB_OUTPUT"
+            fi
+            echo "new_release_version=$version" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Ask for npm approval
+        if: steps.release-result.outputs.new_release_published == 'true'
+        run: |
+          version='${{ steps.release-result.outputs.new_release_version }}'
+          {
+            echo "### npm: approve v$version"
+            echo
+            echo "The npm package is staged and not installable until a maintainer approves it with 2FA, on npmjs.com or with:"
+            echo
+            echo '```sh'
+            echo 'npm stage list @arabold/docs-mcp-server'
+            echo 'npm stage approve <stage-id>'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=npm release waits for approval::v$version is staged on npm. Approve it on npmjs.com or with npm stage approve."
 
   docker_publish:
     name: Build and Push Docker Image to GHCR
