@@ -1,3 +1,17 @@
+## [3.7.1](https://github.com/arabold/docs-mcp-server/compare/v3.7.0...v3.7.1) (2026-12-21)
+
+### Bug Fixes
+
+* **scraper:** address review of the header scope follow-up ([bb94f96](https://github.com/arabold/docs-mcp-server/commit/bb94f96cfa4bea49525b2dccff7fa490b30c3e36))
+* **scraper:** keep a chunkless page whose pipeline errored ([feebe71](https://github.com/arabold/docs-mcp-server/commit/feebe71a093f42a8eab485da2a0d40ccef8f30b3))
+* **scraper:** keep custom headers on the site a scrape starts on ([d9556b5](https://github.com/arabold/docs-mcp-server/commit/d9556b54c12cc5623357d0023ec2af66fa5f8f89))
+* **scraper:** keep url credentials out of the redirect warning ([f101cbe](https://github.com/arabold/docs-mcp-server/commit/f101cbed0b0f207a3e97aa12b3e225b03a262ca0))
+* **scraper:** leave javascript front matter out of the index ([55d59d9](https://github.com/arabold/docs-mcp-server/commit/55d59d9959804b8e082a61d3ae3c0e7594a52410))
+* **scraper:** read front matter as yaml or json only ([4044415](https://github.com/arabold/docs-mcp-server/commit/4044415a67af5c68c4f5b662fc1272bb3eb9ec50))
+* **scraper:** send custom headers only to the scraped site ([a681b6c](https://github.com/arabold/docs-mcp-server/commit/a681b6caded27ef67fb43c4d1e74155d06008bec))
+* **scraper:** track the headers each redirect chain lost ([fc4c014](https://github.com/arabold/docs-mcp-server/commit/fc4c0149e825c85da75f482427a417d5d2aa490c))
+* **scraper:** treat a page with text but no chunks as empty ([27d1f16](https://github.com/arabold/docs-mcp-server/commit/27d1f1698b7ce34d7ad1110d1a79ac9187377993))
+
 # [3.7.0](https://github.com/arabold/docs-mcp-server/compare/v3.6.1...v3.7.0) (2026-12-21)
 
 ### Breaking changes
