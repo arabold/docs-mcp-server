@@ -865,8 +865,30 @@ describe("WebScraperStrategy", () => {
       expect(events.at(-1)).toMatchObject({ totalDiscovered: 2, pagesScraped: 2 });
     });
 
-    // Currently requested: links on a page that extracted no text bypass these gates.
-    it.todo("applies the link gates to links on a page that extracted no text");
+    it("applies the link gates to links on a page that extracted no text", async () => {
+      // None of the rejected links has a route, so requesting any of them would fail.
+      site
+        .page(
+          "/",
+          `<!doctype html><html><body><nav>` +
+            `<a href="/allowed-page"></a>` +
+            `<a href="/blocked-page"></a>` +
+            `<a href="/assets/diagram.png"></a>` +
+            `<a href="/assets/demo.mp4"></a>` +
+            `<a href="/downloads/docs.zip"></a>` +
+            `</nav></body></html>`,
+        )
+        .page("/allowed-page", html("Allowed"));
+
+      const events = await crawl(
+        {},
+        following((_base, target) => !target.pathname.includes("blocked")),
+      );
+
+      expect(events[0]?.outcome).toBe(PageOutcome.Empty);
+      expect(pages()).toEqual(["/", "/allowed-page"]);
+      expect(events.at(-1)).toMatchObject({ totalDiscovered: 2, pagesScraped: 2 });
+    });
   });
 
   describe("archive start URL", () => {

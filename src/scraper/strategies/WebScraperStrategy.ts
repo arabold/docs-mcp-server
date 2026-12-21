@@ -594,36 +594,6 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         logger.warn(`⚠️  Processing error for ${url}: ${err.message}`);
       }
 
-      // Check if content processing resulted in usable content
-      if (!processed.textContent?.trim()) {
-        const pipelineFailed = (processed.errors?.length ?? 0) > 0;
-        logger.warn(
-          `⚠️  No processable content found for ${url} after pipeline execution.`,
-        );
-        return {
-          url: effectiveSource,
-          // Recorded here as well as on the non-empty return: an empty page
-          // still has a retrieval location, and the base strategy's fallback
-          // cannot recover it once the identity has moved — it compares the
-          // identity with itself and finds no divergence. Without this the row
-          // stores NULL and the next refresh asks the identity while sending
-          // the validator the Markdown file issued.
-          contentUrl: effectiveSource === fetchedSource ? undefined : fetchedSource,
-          title: processed.title ?? null,
-          sourceContentType: rawContent.mimeType,
-          contentType: processed.contentType || rawContent.mimeType,
-          etag: rawContent.etag,
-          lastModified: rawContent.lastModified,
-          links: processed.links,
-          queueItems: llmsTxtQueueItems,
-          // A clean run that extracted nothing means the page is empty. An errored
-          // run means we learned nothing about it, which is a different fact and
-          // gets different handling downstream.
-          pipelineFailed,
-          status: FetchStatus.SUCCESS,
-        };
-      }
-
       const filteredLinks =
         processed.links?.flatMap((link) => {
           try {
@@ -654,6 +624,36 @@ export class WebScraperStrategy extends BaseScraperStrategy {
             return [];
           }
         }) ?? [];
+
+      // Check if content processing resulted in usable content
+      if (!processed.textContent?.trim()) {
+        const pipelineFailed = (processed.errors?.length ?? 0) > 0;
+        logger.warn(
+          `⚠️  No processable content found for ${url} after pipeline execution.`,
+        );
+        return {
+          url: effectiveSource,
+          // Recorded here as well as on the non-empty return: an empty page
+          // still has a retrieval location, and the base strategy's fallback
+          // cannot recover it once the identity has moved — it compares the
+          // identity with itself and finds no divergence. Without this the row
+          // stores NULL and the next refresh asks the identity while sending
+          // the validator the Markdown file issued.
+          contentUrl: effectiveSource === fetchedSource ? undefined : fetchedSource,
+          title: processed.title ?? null,
+          sourceContentType: rawContent.mimeType,
+          contentType: processed.contentType || rawContent.mimeType,
+          etag: rawContent.etag,
+          lastModified: rawContent.lastModified,
+          links: filteredLinks,
+          queueItems: llmsTxtQueueItems,
+          // A clean run that extracted nothing means the page is empty. An errored
+          // run means we learned nothing about it, which is a different fact and
+          // gets different handling downstream.
+          pipelineFailed,
+          status: FetchStatus.SUCCESS,
+        };
+      }
 
       return {
         url: effectiveSource,
