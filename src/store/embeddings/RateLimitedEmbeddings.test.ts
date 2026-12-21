@@ -342,6 +342,74 @@ describe("RateLimitedEmbeddings token budget", () => {
 
     expect(fake.calls).toHaveLength(1);
   });
+
+  test("holds an estimate larger than the budget while a document call is in the window", async () => {
+    const fake = new FakeEmbeddings();
+    const limiter = createLimiter(fake, { maxTokensPerMinute: 1000 });
+    const start = Date.now();
+
+    await limiter.embedDocuments(["a".repeat(400)]); // 100 tokens
+    const oversized = limiter.embedDocuments(["a".repeat(8000)]); // 2000 tokens
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(fake.calls).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await oversized;
+    expect(fake.calls[1].at - start).toBe(60_000);
+  });
+
+  test("runs an estimate larger than the budget once the last document call leaves the window, whatever the queries do", async () => {
+    const fake = new FakeEmbeddings();
+    const limiter = createLimiter(fake, { maxTokensPerMinute: 1000 });
+    const start = Date.now();
+
+    await limiter.embedDocuments(["a".repeat(400)]); // 100 tokens at t=0
+    const oversized = limiter.embedDocuments(["a".repeat(8000)]); // 2000 tokens
+    for (let i = 0; i < 4; i++) {
+      await limiter.embedQuery("abcd"); // a search every 30 s keeps the window non-empty
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    await oversized;
+
+    const documents = fake.calls.filter((c) => c.kind === "document");
+    expect(documents[1].at).toBe(start + 60_000);
+  });
+
+  test("runs a document call queued behind the oversized batch once the batch leaves the window", async () => {
+    const fake = new FakeEmbeddings();
+    const limiter = createLimiter(fake, { maxTokensPerMinute: 1000 });
+    const start = Date.now();
+
+    await limiter.embedDocuments(["a".repeat(400)]);
+    const oversized = limiter.embedDocuments(["a".repeat(8000)]);
+    const behind = limiter.embedDocuments(["abcd"]);
+    for (let i = 0; i < 5; i++) {
+      await limiter.embedQuery("abcd");
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    await Promise.all([oversized, behind]);
+
+    const documents = fake.calls.filter((c) => c.kind === "document");
+    expect(documents.map((c) => c.texts[0].length)).toEqual([400, 8000, 4]);
+    expect(documents[2].at).toBe(start + 120_000);
+  });
+
+  test("arms a bounded number of timers for an oversized batch while queries keep arriving", async () => {
+    const fake = new FakeEmbeddings();
+    const limiter = createLimiter(fake, { maxTokensPerMinute: 1000 });
+    await limiter.embedDocuments(["a".repeat(400)]);
+    const timeouts = vi.spyOn(globalThis, "setTimeout");
+
+    const oversized = limiter.embedDocuments(["a".repeat(8000)]);
+    for (let i = 0; i < 4; i++) {
+      await limiter.embedQuery("abcd");
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    await oversized;
+
+    expect(timeouts.mock.calls.length).toBeLessThan(5);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe("RateLimitedEmbeddings rate-limit retry", () => {

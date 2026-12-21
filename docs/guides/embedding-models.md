@@ -131,7 +131,7 @@ The limiter owns the retries of document calls: the provider client does not ret
 
 The limiter does not bound the number of document calls in flight. Calls run at once unless a pause or the token budget holds them, and waiting calls run in the order they arrived.
 
-Set `embeddings.maxTokensPerMinute` when the provider enforces a tokens-per-minute quota and several jobs run at the same time. Document calls that would exceed the budget in a sliding 60-second window wait until older calls leave the window. Queries count against the budget but never wait for it. The token count is an estimate from the text length. When the provider counts fewer tokens than the estimate, the budget leaves quota unused; when it counts more, set the budget below the quota.
+Set `embeddings.maxTokensPerMinute` when the provider enforces a tokens-per-minute quota and several jobs run at the same time. Document calls that would exceed the budget in a sliding 60-second window wait until older calls leave the window. A batch larger than the whole budget runs once no document call is left in the window, so searches cannot keep it waiting. Queries count against the budget but never wait for it. The token count is an estimate from the text length. When the provider counts fewer tokens than the estimate, the budget leaves quota unused; when it counts more, set the budget below the quota.
 
 Each server process applies its own limits. Two processes that share a quota should each get part of it.
 

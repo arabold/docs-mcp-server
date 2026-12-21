@@ -3,12 +3,17 @@
 ## ADDED Requirements
 
 ### Requirement: Optional Token Budget Per Minute
-When `embeddings.maxTokensPerMinute`, a positive integer in estimated tokens per minute that is unset by default, is set, the system SHALL delay a document embedding call that would take the tokens of the last 60 seconds above the budget, until enough have expired. Tokens SHALL be estimated from the text length. Queries SHALL count towards the budget. Each process SHALL apply its own budget.
+When `embeddings.maxTokensPerMinute`, a positive integer in estimated tokens per minute that is unset by default, is set, the system SHALL delay a document embedding call that would take the tokens of the last 60 seconds above the budget until enough have expired. Tokens SHALL be estimated from the text length. Queries SHALL count towards the budget. A batch larger than the budget SHALL run once no document call is left in the window. Each process SHALL apply its own budget.
 
 #### Scenario: Budget reached
 - **WHEN** `maxTokensPerMinute` is 100000 and 90000 estimated tokens were used in the last 60 seconds
 - **AND** a batch of 20000 estimated tokens arrives
 - **THEN** the batch SHALL wait until older tokens have expired
+
+#### Scenario: Batch larger than the budget
+- **WHEN** `maxTokensPerMinute` is 1000 and a batch of 2000 estimated tokens arrives
+- **AND** a document call ran in the last 60 seconds, and queries keep arriving
+- **THEN** the batch SHALL run once that document call has left the window
 
 #### Scenario: Waiting calls keep their order
 - **WHEN** a batch waits for the token budget and a smaller batch arrives behind it

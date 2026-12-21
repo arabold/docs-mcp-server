@@ -45,7 +45,7 @@ The limiter does not bound the texts in flight. A document call goes straight to
 
 `rateLimitRetryBudgetMs` is 5 minutes. The backoff doubles from 1 s up to a cap of 60 s, so the budget covers a throttle that lasts several minutes, and a longer outage fails the job with the provider's error.
 
-The token budget treats an estimate larger than the budget as runnable when the window is empty, so one large batch cannot wait forever.
+The token budget treats an estimate larger than the budget as runnable once no document call is left in the window. Queries do not hold it back, so a server that answers a search at least once a minute cannot keep a large batch waiting forever. Window entries record whether they come from a document call or a query.
 
 ### One probe call after each pause
 
@@ -124,7 +124,7 @@ Error contract:
 Constraints:
 
 - The factory wraps every provider, with the default settings when none are given.
-- Waiting document calls are admitted first in, first out. A call whose token estimate exceeds the budget runs when the window is empty.
+- Waiting document calls are admitted first in, first out. A call whose token estimate exceeds the budget runs once no document call is left in the window.
 - The pause holds document calls only, and is process-wide. The first rate limit of a pause logs one warning with the wait in seconds.
 - The drain timer exists only while document calls wait for a pause or for the token window, and it keeps the process alive: an unreferenced timer would let a CLI scrape exit with work unfinished.
 - The retry budget is per call, measured from its first rate limit error.

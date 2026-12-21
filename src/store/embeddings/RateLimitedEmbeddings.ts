@@ -15,6 +15,7 @@ export interface RateLimitConfig {
   /**
    * Optional token budget per minute. Tokens are estimated from the text length.
    * When unset, no token budget is enforced. Only document calls wait for the budget.
+   * A batch larger than the budget runs once no document call is left in the window.
    */
   maxTokensPerMinute?: number;
 
@@ -37,6 +38,8 @@ interface QueuedCall {
 interface TokenWindowEntry {
   time: number;
   tokens: number;
+  /** Whether the tokens come from a document call or a query. */
+  kind: "document" | "query";
 }
 
 /**
@@ -92,30 +95,43 @@ export class RateLimitedEmbeddings extends Embeddings {
   }
 
   /**
-   * Returns true when the token budget has no room for the call.
-   * An estimate that exceeds the budget runs when the window is empty.
+   * Returns the time at which the token budget may have room for the call, or null when
+   * it has room now. Every entry in the window, queries included, counts towards the
+   * budget. An estimate that exceeds the budget runs once no document call is left in
+   * the window: query entries do not hold it back, so searches cannot starve it.
    */
-  private blockedByTokens(call: QueuedCall): boolean {
+  private tokenWaitUntil(call: QueuedCall): number | null {
     const { maxTokensPerMinute } = this.config;
     if (maxTokensPerMinute === undefined) {
-      return false;
+      return null;
     }
 
     this.purgeTokenWindow(Date.now());
+    const estimate = this.estimateTokens(call.texts);
+    if (estimate > maxTokensPerMinute) {
+      // Entries are in time order, so the last document entry is the last to expire.
+      for (let i = this.tokenWindow.length - 1; i >= 0; i--) {
+        if (this.tokenWindow[i].kind === "document") {
+          return this.tokenWindow[i].time + TOKEN_WINDOW_MS;
+        }
+      }
+      return null;
+    }
+
     let used = 0;
     for (const entry of this.tokenWindow) {
       used += entry.tokens;
     }
-    return (
-      this.tokenWindow.length > 0 &&
-      used + this.estimateTokens(call.texts) > maxTokensPerMinute
-    );
+    if (this.tokenWindow.length === 0 || used + estimate <= maxTokensPerMinute) {
+      return null;
+    }
+    return this.tokenWindow[0].time + TOKEN_WINDOW_MS;
   }
 
   /**
    * Records the tokens of a call in the window. They stay until the window moves past them.
    */
-  private recordTokens(texts: string[]): void {
+  private recordTokens(texts: string[], kind: TokenWindowEntry["kind"]): void {
     if (this.config.maxTokensPerMinute !== undefined) {
       const now = Date.now();
       // Purge here too, so a server that only answers queries keeps the window small
@@ -123,6 +139,7 @@ export class RateLimitedEmbeddings extends Embeddings {
       this.tokenWindow.push({
         time: now,
         tokens: this.estimateTokens(texts),
+        kind,
       });
     }
   }
@@ -131,24 +148,26 @@ export class RateLimitedEmbeddings extends Embeddings {
    * Admits calls from the head of the queue until one is blocked by the token budget.
    * After a rate limit it admits a single call and waits for its outcome.
    *
-   * @returns True when the head of the queue waits for the token budget
+   * @returns The time at which the head of the queue may fit the token budget, or null
+   * when no call waits for it
    */
-  private admitDocuments(): boolean {
+  private admitDocuments(): number | null {
     while (this.documentQueue.length > 0 && this.probeCall === null) {
       const call = this.documentQueue[0];
-      if (this.blockedByTokens(call)) {
-        return true;
+      const waitUntil = this.tokenWaitUntil(call);
+      if (waitUntil !== null) {
+        return waitUntil;
       }
       this.documentQueue.shift();
       if (this.probePending) {
         this.probePending = false;
         this.probeCall = call;
       }
-      this.recordTokens(call.texts);
+      this.recordTokens(call.texts, "document");
       logger.debug(`Admitted document batch: ${call.texts.length} texts`);
       void this.execute(call);
     }
-    return false;
+    return null;
   }
 
   private clearDrainTimer(): void {
@@ -175,7 +194,8 @@ export class RateLimitedEmbeddings extends Embeddings {
   /**
    * Admits queued document calls in FIFO order and arms one timer for the next moment
    * that can unblock the queue: the end of a pause, or the expiry of the oldest token
-   * window entry when the head waits for tokens. No timer runs while the queue is empty
+   * window entry when the head waits for tokens. A head larger than the budget waits for
+   * the last document entry to expire instead. No timer runs while the queue is empty
    * or waits for the probe call.
    */
   private drain(): void {
@@ -193,8 +213,9 @@ export class RateLimitedEmbeddings extends Embeddings {
       return;
     }
 
-    if (this.admitDocuments() && this.tokenWindow.length > 0) {
-      this.armDrainTimer(this.tokenWindow[0].time + TOKEN_WINDOW_MS);
+    const waitUntil = this.admitDocuments();
+    if (waitUntil !== null) {
+      this.armDrainTimer(waitUntil);
     }
   }
 
@@ -272,7 +293,7 @@ export class RateLimitedEmbeddings extends Embeddings {
    * @returns The embedding vector
    */
   async embedQuery(text: string): Promise<number[]> {
-    this.recordTokens([text]);
+    this.recordTokens([text], "query");
     return this.embeddings.embedQuery(text);
   }
 
