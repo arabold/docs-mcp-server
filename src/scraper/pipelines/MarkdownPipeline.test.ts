@@ -100,6 +100,21 @@ This is a paragraph with a [link](https://test.example.com).
     expect(result.errors).toEqual([]);
   });
 
+  // The text is not blank, so only the missing chunks tell the scraper that
+  // such a page has nothing to index.
+  it.each([
+    ["an empty front matter block", "---\n---\n"],
+    ["an HTML comment only", "<!-- nothing here -->\n"],
+  ])("returns text but no chunks for %s", async (_label, content) => {
+    const pipeline = new MarkdownPipeline(appConfig);
+
+    const result = await pipeline.process(markdown(content, "utf-8"), options);
+
+    expect(result.textContent?.trim()).toBeTruthy();
+    expect(result.chunks).toEqual([]);
+    expect(result.errors).toEqual([]);
+  });
+
   describe("GreedySplitter integration - hierarchical chunking behavior", () => {
     it("should split Markdown into chunks that keep its content and heading levels", async () => {
       const cases: Array<{ label: string; content: string; expected: string[] }> = [

@@ -825,12 +825,17 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         return [];
       }
 
-      // A result carrying no text is not a stored page. `WebScraperStrategy`
-      // already gates on this, but the local-file and GitHub processors pass
+      // A result with nothing to index is not a stored page. `WebScraperStrategy`
+      // already gates on text, but the local-file and GitHub processors pass
       // their pipeline result through unconditionally, so an empty file would
       // otherwise report Stored, inflate the indexed count and consume the
       // page budget for a document the store then drops for having no chunks.
-      const producedContent = !!result.content?.textContent?.trim();
+      // Text alone is not enough either: a document holding only an empty
+      // front matter block or an HTML comment has text but splits into no
+      // chunks, and the store would skip it and keep the page's old chunks in
+      // the index.
+      const producedContent =
+        !!result.content?.textContent?.trim() && (result.content.chunks?.length ?? 0) > 0;
       if (result.content && producedContent) {
         await report(PageOutcome.Stored, {
           currentUrl: finalUrl,
@@ -856,7 +861,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         throwIfCrawlAborted();
       } else {
         // Fetched successfully but produced nothing to store: a directory
-        // listing, or a page whose pipeline extracted no text. Either way the
+        // listing, or a page whose pipeline produced no chunks. Either way the
         // item was processed, so it is reported rather than advancing the
         // counter silently.
         // A container that yields links — a directory listing, an archive — is

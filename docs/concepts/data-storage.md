@@ -43,7 +43,7 @@ A chunk row holds the chunk's text, its position in the page (`sort_order`, star
 
 `DocumentStore.addDocuments` writes one page at a time. When vector search is enabled, it computes the embeddings first, outside any transaction, so slow provider calls never hold the write lock. Each chunk is embedded together with a short header naming the page title, URL and section path, which gives the vector context the chunk text lacks. One transaction then writes the page row, validators included, and replaces the page's previous chunks with the new ones, so a stored ETag always describes the stored content.
 
-A page that exists but yields no text is recorded without chunks (`addEmptyPage`), which clears what it held before.
+A page that exists but yields no chunks is recorded without them (`addEmptyPage`), which clears what it held before.
 
 ## Search indexes
 
