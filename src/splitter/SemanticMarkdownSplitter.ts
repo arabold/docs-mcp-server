@@ -160,7 +160,10 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
     try {
       // Check for frontmatter
       const file = parseFrontmatter(markdown);
-      if (
+      if (file.ignoredJavaScript) {
+        // Not indexed: it is code, which the splitter does not run.
+        contentToProcess = file.content;
+      } else if (
         SemanticMarkdownSplitter.hasClosedFrontmatterBlock(markdown) &&
         SemanticMarkdownSplitter.hasFrontmatterData(file.data)
       ) {

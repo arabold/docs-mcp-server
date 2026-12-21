@@ -94,7 +94,7 @@ describe("MarkdownMetadataExtractorMiddleware", () => {
   it("does not run JavaScript front matter and takes the title from the first H1", async () => {
     const globals = globalThis as Record<string, unknown>;
     const context = createMockContext(
-      '---js\n{ title: (globalThis.__middlewareFrontmatterRan = true, "Injected") }\n---\n# Heading Title',
+      "---js\n{ title: (globalThis.__middlewareFrontmatterRan = true, `\n# Injected\n`) }\n---\n# Heading Title",
     );
 
     try {

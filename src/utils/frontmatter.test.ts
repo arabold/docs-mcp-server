@@ -14,14 +14,19 @@ describe("parseFrontmatter", () => {
 
     expect(file.data).toEqual({ title: "Guide", tags: ["a", "b"] });
     expect(file.content).toBe("# Body");
+    expect(file.ignoredJavaScript).toBe(false);
   });
 
-  it("refuses JavaScript front matter without running it", () => {
+  it("sets JavaScript front matter aside without running it", () => {
     for (const fence of ["---js", "---javascript", "---JS", "--- JavaScript"]) {
       const markdown = `${fence}\n{ title: (globalThis.${MARKER} = "${fence}", "Pwned") }\n---\n# Body`;
 
-      expect.soft(() => parseFrontmatter(markdown), fence).toThrow(/not supported/);
+      const file = parseFrontmatter(markdown);
+
       expect.soft(globals[MARKER], fence).toBeUndefined();
+      expect.soft(file.ignoredJavaScript, fence).toBe(true);
+      expect.soft(file.data, fence).toEqual({});
+      expect.soft(file.content, fence).toBe("# Body");
     }
   });
 });

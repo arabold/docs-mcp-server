@@ -499,6 +499,9 @@ tags: [one, two]
 
       expect(globals.__splitterFrontmatterRan).toBeUndefined();
       expect(result.some((c) => c.types.includes("frontmatter"))).toBe(false);
+      expect(result.some((c) => c.content.includes("__splitterFrontmatterRan"))).toBe(
+        false,
+      );
       expect(result.some((c) => c.content.includes("Main Content"))).toBe(true);
     } finally {
       delete globals.__splitterFrontmatterRan;

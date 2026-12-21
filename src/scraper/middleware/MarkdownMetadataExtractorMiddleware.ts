@@ -16,10 +16,15 @@ export class MarkdownMetadataExtractorMiddleware implements ContentProcessorMidd
     try {
       let title = "Untitled";
       let frontmatterTitle: string | undefined;
+      // Where to look for the first H1: past JavaScript front matter, which is code.
+      let body = context.content;
 
       // 1. Try to extract title from YAML frontmatter
       try {
         const file = parseFrontmatter(context.content);
+        if (file.ignoredJavaScript) {
+          body = file.content;
+        }
         if (file.data && file.data.title !== undefined && file.data.title !== null) {
           // Convert to string to handle numeric titles (e.g. title: 2024)
           frontmatterTitle = String(file.data.title).trim();
@@ -35,7 +40,7 @@ export class MarkdownMetadataExtractorMiddleware implements ContentProcessorMidd
         title = frontmatterTitle;
       } else {
         // 2. Fallback: Extract first H1 heading
-        const match = context.content.match(/^#\s+(.*)$/m);
+        const match = body.match(/^#\s+(.*)$/m);
         if (match?.[1]) {
           title = match[1].trim();
         }
