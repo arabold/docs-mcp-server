@@ -141,6 +141,60 @@ describe("ManagedBrowser", () => {
       );
     });
 
+    it("keeps a header a chain lost off its way back, whatever other scopes share", async () => {
+      const { managed, session, pause } = await launchGuarded();
+      managed.scopeHeaders("https://93.184.215.14/", { authorization: "Bearer a" });
+      // Another scrape, on the site the chain passes through, shares a header with it.
+      managed.scopeHeaders("https://93.184.215.15/", { "accept-language": "en" });
+      const headers = { authorization: "Bearer a", "accept-language": "en" };
+
+      pause({
+        requestId: "hop-2",
+        redirectedRequestId: "hop-1",
+        request: { url: "https://93.184.215.15/away", headers },
+        resourceType: "Document",
+      } as never);
+      pause({
+        requestId: "hop-3",
+        redirectedRequestId: "hop-2",
+        request: { url: "https://93.184.215.14/back", headers },
+        resourceType: "Document",
+      } as never);
+
+      await vi.waitFor(() =>
+        expect(session.send).toHaveBeenCalledWith("Fetch.continueRequest", {
+          requestId: "hop-3",
+          headers: [],
+        }),
+      );
+    });
+
+    it("remembers a chain's lost headers however many other chains lose theirs", async () => {
+      const { managed, session, pause } = await launchGuarded();
+      managed.scopeHeaders("https://93.184.215.14/", { authorization: "Bearer a" });
+      const headers = { authorization: "Bearer a" };
+      const hop = (requestId: string, redirectedRequestId: string, url: string) =>
+        pause({
+          requestId,
+          redirectedRequestId,
+          request: { url, headers },
+          resourceType: "Document",
+        } as never);
+
+      hop("hop-2", "hop-1", "https://93.184.215.15/away");
+      for (let chain = 0; chain < 1500; chain++) {
+        hop(`other-${chain}-2`, `other-${chain}-1`, "https://93.184.215.15/away");
+      }
+      hop("hop-3", "hop-2", "https://93.184.215.14/back");
+
+      await vi.waitFor(() =>
+        expect(session.send).toHaveBeenCalledWith("Fetch.continueRequest", {
+          requestId: "hop-3",
+          headers: [],
+        }),
+      );
+    });
+
     it("leaves first requests to the routes of the browser's users", async () => {
       // Their routes check first requests, with their own options.
       const { session, pause } = await launchGuarded();

@@ -1205,7 +1205,9 @@ export class HtmlPlaywrightMiddleware implements ContentProcessorMiddleware {
 
     // Always create a browser context (with or without credentials)
     const browserContext = await browser.newContext({
-      userAgent: getHeader(customHeaders, "user-agent") || DEFAULT_BROWSER_USER_AGENT,
+      // The user agent is no credential, so it applies on any site.
+      userAgent:
+        getHeader(context.options?.headers, "user-agent") || DEFAULT_BROWSER_USER_AGENT,
       viewport: { width: 1920, height: 1080 },
       ignoreHTTPSErrors: this.accessPolicy.shouldAllowInvalidTls(
         "https://browser-context.local",

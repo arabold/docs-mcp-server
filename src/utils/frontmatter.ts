@@ -42,12 +42,20 @@ export function parseFrontmatter(content: string): FrontmatterFile {
   if (!/^(?:js|javascript)$/i.test(file.language)) {
     return Object.assign(file, { ignoredJavaScript: false });
   }
-  // gray-matter reads a block that never closes to the end of the document, which
-  // would leave no page. Such a document has no front matter.
-  const closed = content.indexOf("\n---", content.indexOf("---") + 3) !== -1;
+  // The block ends at a line of `---` alone. gray-matter also ends it at a line that
+  // only starts with `---`, and reads a block that never closes to the end of the
+  // document, which would leave no page. Such a document has no front matter.
+  const openingLineEnd = content.indexOf("\n");
+  const closing =
+    openingLineEnd === -1
+      ? null
+      : /\n---[^\S\n]*(?:\r?\n|$)/.exec(content.slice(openingLineEnd));
+  if (!closing) {
+    return Object.assign(file, { data: {}, content, ignoredJavaScript: false });
+  }
   return Object.assign(file, {
     data: {},
-    content: closed ? file.content : content,
-    ignoredJavaScript: closed,
+    content: content.slice(openingLineEnd + closing.index + closing[0].length),
+    ignoredJavaScript: true,
   });
 }

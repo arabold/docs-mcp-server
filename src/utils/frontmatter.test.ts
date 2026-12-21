@@ -37,6 +37,15 @@ describe("parseFrontmatter", () => {
     expect(file.content).toBe("# Body");
   });
 
+  it("ends a JavaScript block only at a line of three dashes alone", () => {
+    const markdown = "---js\n{}\n---not-a-fence\n# Body";
+
+    expect(parseFrontmatter(markdown).content).toBe(markdown);
+    expect(parseFrontmatter("---js\n{}\n---not-a-fence\n--- \r\n# Body").content).toBe(
+      "# Body",
+    );
+  });
+
   it("keeps a document whose JavaScript block never closes", () => {
     const markdown = `---js\n{ title: (globalThis.${MARKER} = true, "T") }\n# Body`;
 

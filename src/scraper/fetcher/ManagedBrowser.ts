@@ -7,17 +7,19 @@ import { logger } from "../../utils/logger";
 import { withTimeout } from "../../utils/timeout";
 import { isCustomHeaderTarget } from "./headers";
 
-/**
- * How many redirect hops that lost scoped headers are remembered. Chromium follows at
- * most 20 redirects in a chain, so this only bounds chains that ended long ago.
- */
-const MAX_OFF_SITE_HOPS = 1000;
-
 /** Caller-supplied headers given for one site (see `ManagedBrowser.scopeHeaders`). */
 interface HeaderScope {
   scopeUrl: string;
   /** Header names in lower case, with their values. */
   headers: Array<[name: string, value: string]>;
+}
+
+/** The scoped headers a redirect chain lost, which its later hops go without too. */
+interface StrippedChain {
+  /** Each lost header as its lower-case name, a NUL character and its value. */
+  headers: Set<string>;
+  /** The scopes the lost headers came from. The chain is forgotten when all have ended. */
+  scopes: Set<HeaderScope>;
 }
 
 /**
@@ -45,8 +47,8 @@ export class ManagedBrowser {
   private readonly closeTimeoutMs: number;
   private readonly accessPolicy: ScraperAccessPolicy;
   private readonly headerScopes = new Set<HeaderScope>();
-  /** Redirect hops that lost scoped headers; the hops after them go without too. */
-  private readonly offSiteHops = new Set<string>();
+  /** Chains that lost scoped headers, by the request id of their latest hop. */
+  private readonly strippedChains = new Map<string, StrippedChain>();
 
   /**
    * @param scraperConfig - Scraper settings (close timeout, network policy).
@@ -66,8 +68,8 @@ export class ManagedBrowser {
    * redirect goes without any header that has one of these names and values,
    * unless it stays on the site (see `isCustomHeaderTarget`) of a scope that has
    * that header. So one scrape cannot take another's headers off its own site.
-   * Once a redirect chain has lost them, its later hops go without them too,
-   * also when the chain comes back to the site.
+   * A header a redirect chain has lost stays off its later hops, also when the
+   * chain comes back to the site.
    *
    * @param scopeUrl - The URL the headers were given for.
    * @param headers - The caller-supplied headers.
@@ -87,8 +89,12 @@ export class ManagedBrowser {
     this.headerScopes.add(scope);
     return () => {
       this.headerScopes.delete(scope);
-      if (this.headerScopes.size === 0) {
-        this.offSiteHops.clear();
+      // The scope's requests are over, so are the chains that only its headers left.
+      for (const [requestId, chain] of this.strippedChains) {
+        chain.scopes.delete(scope);
+        if (chain.scopes.size === 0) {
+          this.strippedChains.delete(requestId);
+        }
       }
     };
   }
@@ -231,48 +237,45 @@ export class ManagedBrowser {
       return undefined;
     }
     const { url, headers } = hop.request;
-    const chainLeftSite =
-      hop.redirectedRequestId !== undefined &&
-      this.offSiteHops.delete(hop.redirectedRequestId);
-    const scoped = Object.entries(headers).map(([name, value]) => {
+    const previous =
+      hop.redirectedRequestId === undefined
+        ? undefined
+        : this.strippedChains.get(hop.redirectedRequestId);
+    if (hop.redirectedRequestId !== undefined) {
+      this.strippedChains.delete(hop.redirectedRequestId);
+    }
+    const lost = new Set(previous?.headers);
+    const scopes = new Set(previous?.scopes);
+    const entries = Object.entries(headers);
+    const kept = entries.filter(([name, value]) => {
+      const key = `${name.toLowerCase()}\0${value}`;
+      if (lost.has(key)) {
+        return false;
+      }
       const owners = [...this.headerScopes].filter((scope) =>
         scope.headers.some(
           ([scoped, scopedValue]) =>
             scoped === name.toLowerCase() && scopedValue === value,
         ),
       );
-      const covered = owners.some((scope) => isCustomHeaderTarget(scope.scopeUrl, url));
-      return { name, value, owned: owners.length > 0, covered };
-    });
-    const kept = scoped.filter(
-      ({ owned, covered }) => !owned || (!chainLeftSite && covered),
-    );
-    // The chain has left when none of the scopes behind its headers covers this
-    // hop. A header that only shares its value with another scope's, such as
-    // one Chromium generates, is dropped here but does not end the chain's.
-    const owned = scoped.filter(({ owned }) => owned);
-    if (chainLeftSite || (owned.length > 0 && !owned.some(({ covered }) => covered))) {
-      this.rememberOffSiteHop(hop.requestId);
-    }
-    return kept.length < scoped.length
-      ? kept.map(({ name, value }) => ({ name, value }))
-      : undefined;
-  }
-
-  /**
-   * Remembers a redirect hop that lost scoped headers, so the hop after it does too.
-   *
-   * Chromium reports no end to a redirect chain here, so the last hop of each chain
-   * stays until the scopes end. The oldest hops go first once there are many.
-   */
-  private rememberOffSiteHop(requestId: string): void {
-    if (this.offSiteHops.size >= MAX_OFF_SITE_HOPS) {
-      const oldest = this.offSiteHops.values().next().value;
-      if (oldest !== undefined) {
-        this.offSiteHops.delete(oldest);
+      if (
+        owners.length === 0 ||
+        owners.some((scope) => isCustomHeaderTarget(scope.scopeUrl, url))
+      ) {
+        return true;
       }
+      lost.add(key);
+      for (const owner of owners) {
+        scopes.add(owner);
+      }
+      return false;
+    });
+    if (lost.size > 0) {
+      this.strippedChains.set(hop.requestId, { headers: lost, scopes });
     }
-    this.offSiteHops.add(requestId);
+    return kept.length < entries.length
+      ? kept.map(([name, value]) => ({ name, value }))
+      : undefined;
   }
 
   private async isRequestAllowed(url: string): Promise<boolean> {
