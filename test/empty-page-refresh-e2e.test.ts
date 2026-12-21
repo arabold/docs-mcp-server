@@ -62,6 +62,28 @@ describe("Empty page and extraction failure refresh handling E2E", () => {
     expect(await h.contentOf(ARTICLE)).toBe("");
   });
 
+  it.each([
+    ["an empty front matter block", "---\n---\n"],
+    ["an HTML comment only", "<!-- nothing here -->\n"],
+  ])("records a page left with %s as empty", async (_label, markdown) => {
+    site.page("/article", `# Article\n\n${PHRASE}.\n`, {
+      type: "text/markdown",
+      etag: '"article-v1"',
+    });
+    expect((await h.scrape()).status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.contentOf(ARTICLE)).toContain(PHRASE);
+
+    // The new document has text but nothing to index: it splits into no
+    // chunks. The old chunks must go, or search keeps answering with them.
+    site.page("/article", markdown, { type: "text/markdown", etag: '"article-v2"' });
+    expect((await h.refresh()).status).toBe(PipelineJobStatus.COMPLETED);
+
+    expect(h.outcomeOf(ARTICLE)).toBe(PageOutcome.Empty);
+    expect((await h.storedPage(ARTICLE))?.etag).toBe('"article-v2"');
+    expect(await h.contentOf(ARTICLE)).toBe("");
+    expect(await h.search("kumquat")).toEqual([]);
+  });
+
   it("keeps the page through an extraction failure and retries it next refresh", async () => {
     site.page("/article", leafPage("Article", `${PHRASE}.`), { etag: '"article-v1"' });
     expect((await h.scrape()).status).toBe(PipelineJobStatus.COMPLETED);

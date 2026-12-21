@@ -33,8 +33,8 @@ flowchart TD
     A -->|No| X[Excluded: delete the page and its chunks without fetching it]
     A -->|Yes| F[Fetch with the stored ETag]
     F -->|304 or same modification time| U[Unchanged: keep the page and follow no links]
-    F -->|200 with text| S[Stored: replace chunks and metadata, then follow links]
-    F -->|200 without text| E[Empty: delete chunks and keep the page row]
+    F -->|200 with chunks| S[Stored: replace chunks and metadata, then follow links]
+    F -->|200 without chunks| E[Empty: delete chunks and keep the page row]
     F -->|Content type no pipeline reads| K[Skipped: keep the page]
     F -->|404| R{Content came from another URL?}
     R -->|Yes| I[Fetch the page's own URL without an ETag]
@@ -43,7 +43,7 @@ flowchart TD
 
 - Unchanged: nothing is written. The body is not downloaded, so the page's links are not followed.
 - Stored: the store embeds the new chunks, then in one transaction deletes the page's old chunks, updates the page row with the new ETag, and inserts the new chunks (`DocumentStore.addDocuments`). When a redirect moved the page, the same transaction removes the row under the old URL.
-- Empty: the page exists and holds nothing, so its chunks are deleted and its new ETag is stored. When the pipeline failed rather than finding no text, the stored page stays as it was, old ETag included, so the next refresh fetches it again.
+- Empty: the page exists and holds nothing to index, so its chunks are deleted and its new ETag is stored. That includes a page whose text splits into no chunks, such as a Markdown file holding only an empty front matter block or an HTML comment. When the pipeline failed rather than finding no text, the stored page stays as it was, old ETag included, so the next refresh fetches it again.
 - Absent: the page row and its chunks are deleted (`DocumentStore.deletePage`). A `404` for a stored page is a deletion, not a failure, so it does not count toward `scraper.abortOnFailureRate`. A failed deletion fails the job. When the stored content came from another URL than the page's own, such as a Markdown file recorded under its HTML page, the refresh asks the page's own URL before it deletes anything.
 - Excluded: the crawl's current options no longer admit the page, so it is deleted like an absent page, without being fetched. Like a `404`, it does not count toward `scraper.abortOnFailureRate`. See [Admission](#admission).
 - Skipped, or failed under `ignoreErrors`: nothing changes, and the stored page stays.

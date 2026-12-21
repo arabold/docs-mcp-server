@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Chunk } from "../../splitter/types";
 import { type AppConfig, loadConfig } from "../../utils/config";
 import { CancellationError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
@@ -126,11 +127,18 @@ async function crawl(
   return run;
 }
 
+/** The one chunk a page with content splits into. */
+const CHUNK: Chunk = {
+  types: ["text"],
+  content: "content",
+  section: { level: 0, path: [] },
+};
+
 /** A page that produced content and links to `links`. */
 const page = (links: string[] = [], extra: Partial<ProcessItemResult> = {}): Reply => ({
   links,
   status: FetchStatus.SUCCESS,
-  content: { textContent: "content", chunks: [], links: [], errors: [] },
+  content: { textContent: "content", chunks: [CHUNK], links: [], errors: [] },
   ...extra,
 });
 /** A page that was fetched but produced no text. */
@@ -594,6 +602,31 @@ describe("BaseScraperStrategy", () => {
         depth: 2,
       });
     });
+    it("reports a page whose pipeline errored with text but no chunks as failed", async () => {
+      // Recording it as empty would delete the stored content and store a
+      // validator that stops the next refresh from retrying.
+      const url = `${ROOT}page`;
+      const run = await crawl(
+        {
+          [ROOT]: page(),
+          [url]: page([], {
+            content: {
+              textContent: "content",
+              chunks: [],
+              links: [],
+              errors: [new Error("rendering failed")],
+            },
+            etag: '"v2"',
+          }),
+        },
+        { initialQueue: [stored(url, 101, { etag: '"v1"' })] },
+      );
+
+      expect(eventFor(run.events, url)).toMatchObject({
+        outcome: PageOutcome.Empty,
+        emptyPage: { pipelineFailed: true, etag: null },
+      });
+    });
   });
 
   describe("page identity", () => {
@@ -761,7 +794,7 @@ describe("BaseScraperStrategy", () => {
             lastModified: null,
             links: [],
             errors: [],
-            chunks: [],
+            chunks: [CHUNK],
             // The first representation of this identity in the crawl, so the
             // store takes it unconditionally.
             isAdditionalRepresentation: false,

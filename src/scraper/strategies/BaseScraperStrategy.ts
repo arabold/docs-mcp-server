@@ -825,12 +825,17 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         return [];
       }
 
-      // A result carrying no text is not a stored page. `WebScraperStrategy`
-      // already gates on this, but the local-file and GitHub processors pass
+      // A result with nothing to index is not a stored page. `WebScraperStrategy`
+      // already gates on text, but the local-file and GitHub processors pass
       // their pipeline result through unconditionally, so an empty file would
       // otherwise report Stored, inflate the indexed count and consume the
       // page budget for a document the store then drops for having no chunks.
-      const producedContent = !!result.content?.textContent?.trim();
+      // Text alone is not enough either: a document holding only an empty
+      // front matter block or an HTML comment has text but splits into no
+      // chunks, and the store would skip it and keep the page's old chunks in
+      // the index.
+      const producedContent =
+        !!result.content?.textContent?.trim() && (result.content.chunks?.length ?? 0) > 0;
       if (result.content && producedContent) {
         await report(PageOutcome.Stored, {
           currentUrl: finalUrl,
@@ -856,13 +861,19 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
         throwIfCrawlAborted();
       } else {
         // Fetched successfully but produced nothing to store: a directory
-        // listing, or a page whose pipeline extracted no text. Either way the
+        // listing, or a page whose pipeline produced no chunks. Either way the
         // item was processed, so it is reported rather than advancing the
         // counter silently.
         // A container that yields links — a directory listing, an archive — is
         // processed and produces nothing, but it is not a page and must not be
         // recorded as one.
         const wasPage = result.isContainer !== true;
+        // A result that reached here with content (text but no chunks, or a
+        // processor that passes every result through) failed if its pipeline
+        // recorded errors: the same rule `WebScraperStrategy` applies to a
+        // result without text.
+        const pipelineFailed =
+          result.pipelineFailed === true || (result.content?.errors?.length ?? 0) > 0;
         await report(PageOutcome.Empty, {
           currentUrl: finalUrl,
           // A stored row for a container was written by a version that kept
@@ -885,11 +896,9 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
                 // Withheld when the pipeline errored: storing the validator against
                 // a failure we do not understand would make the next refresh answer
                 // 304 and never retry, turning a transient fault permanent.
-                etag: result.pipelineFailed ? null : (result.etag ?? null),
-                lastModified: result.pipelineFailed
-                  ? null
-                  : (result.lastModified ?? null),
-                pipelineFailed: result.pipelineFailed === true,
+                etag: pipelineFailed ? null : (result.etag ?? null),
+                lastModified: pipelineFailed ? null : (result.lastModified ?? null),
+                pipelineFailed,
               },
         });
         throwIfCrawlAborted();
