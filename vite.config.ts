@@ -74,8 +74,9 @@ export default defineConfig({
         // entryFileNames: '[name].js', // Adjust naming if needed
       },
     },
-    // Target Node.js environment based on the version running the build
-    target: `node${process.versions.node.split('.')[0]}`,
+    // The oldest Node.js in package.json's `engines`, whatever Node runs the
+    // build (the release job builds on Node 26).
+    target: 'node22',
     ssr: true, // Explicitly mark this as an SSR/Node build
   },
   test: {
