@@ -59,6 +59,11 @@ export interface PipelineHarnessOptions {
    * endpoint is answered by `test/mock-server.ts`.
    */
   embeddingModel?: string;
+  /**
+   * Adjusts the configuration before the services are created, for settings
+   * they read once at startup (such as the `embeddings` settings).
+   */
+  configure?: (config: AppConfig) => void;
 }
 
 /** The pipeline under test. See {@link usePipelineHarness}. */
@@ -148,6 +153,7 @@ export function usePipelineHarness(options: PipelineHarnessOptions): PipelineHar
     config.scraper.maxConcurrency = 1;
     config.scraper.fetcher.maxRetries = 0;
     config.scraper.security.network.allowPrivateNetworks = true;
+    options.configure?.(config);
 
     const eventBus = new EventBusService();
     const docService = new DocumentManagementService(eventBus, config);

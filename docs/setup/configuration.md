@@ -401,6 +401,17 @@ Settings for generating vector embeddings. [Embedding Models](../guides/embeddin
 | `vectorDimension` | `1536` | Dimension of the stored vectors. A positive integer. Without an explicit value, the server uses the model's own dimension. Changing it asks for confirmation on the next start. See [Vector Dimension](../guides/embedding-models.md#vector-dimension). |
 | `maxTokensPerMinute` | - | Token budget per minute for document embedding calls. A positive integer. Tokens are estimated from the text length, about four characters per token, so the budget is approximate. A batch larger than the budget runs once no document call is left in the window. Queries count against the budget but never wait for it. Unset means no budget. See [Rate Limits](../guides/embedding-models.md#rate-limits). |
 | `rateLimitRetryBudgetMs` | `300000` | Time in milliseconds that a document call keeps retrying after its first rate limit error. Then the call fails with that error. A positive integer. Queries are not retried. |
+| `documentRequestParams` | `{}` | Fields added to the body of every request that embeds documents, as a JSON object. Only the OpenAI provider and OpenAI-compatible servers apply it. Must not set `model`, `input`, `encoding_format` or `dimensions`. Changing it asks for confirmation on the next start. See [Request Parameters](../guides/embedding-models.md#request-parameters). |
+| `queryRequestParams` | `{}` | Fields added to the body of every request that embeds a search query, as a JSON object. Same rules as `documentRequestParams`. Changing it takes effect on the next start. |
+
+In the config file, `documentRequestParams` and `queryRequestParams` are objects. In the environment they are JSON strings:
+
+```bash
+export DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS='{"input_type":"search_document"}'
+export DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS='{"input_type":"search_query"}'
+```
+
+A value that is not a JSON object, or that names a reserved field, stops the server with an error that names the setting.
 
 ### Search (`search`)
 

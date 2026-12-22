@@ -53,6 +53,39 @@ The persisted dimension SHALL be the same dimension used for `documents_vec` tab
 - **THEN** the system SHALL NOT store any embedding metadata
 - **AND** the `metadata` table SHALL remain empty (for embedding keys)
 
+### Requirement: Request Settings in the Stored Model
+For the `openai` provider, request settings that change stored vectors (`embeddings.documentRequestParams`) SHALL be part of the recorded embedding identity, and settings that only affect queries (`embeddings.queryRequestParams`) SHALL NOT. With default settings, the recorded identity SHALL be the plain model specification.
+
+#### Scenario: Default settings store the plain specification
+- **WHEN** embeddings initialize with `openai:cohere-embed-v4` and no request settings
+- **THEN** the system SHALL persist `embedding_model = "openai:cohere-embed-v4"`
+
+#### Scenario: Request params are stored with the model
+- **WHEN** embeddings initialize with `openai:cohere-embed-v4`
+- **AND** `embeddings.documentRequestParams` is `{"input_type":"search_document"}`
+- **THEN** the system SHALL persist `embedding_model = "openai:cohere-embed-v4 [documentRequestParams={"input_type":"search_document"}]"`
+
+#### Scenario: Query params are not stored
+- **WHEN** embeddings initialize with `openai:cohere-embed-v4`
+- **AND** `embeddings.queryRequestParams` is `{"input_type":"search_query"}`
+- **THEN** the system SHALL persist `embedding_model = "openai:cohere-embed-v4"`
+
+#### Scenario: Changing document params is a model change
+- **WHEN** a database was initialized with one set of document request params
+- **AND** a later startup adds, removes or changes `embeddings.documentRequestParams`
+- **THEN** the system SHALL throw `EmbeddingModelChangedError`
+
+#### Scenario: Changing query params is not a model change
+- **WHEN** a database was initialized with any set of query request params
+- **AND** a later startup changes only `embeddings.queryRequestParams`
+- **THEN** the system SHALL proceed normally without throwing `EmbeddingModelChangedError`
+
+#### Scenario: Providers that ignore the settings store the plain specification
+- **WHEN** embeddings initialize with a provider other than `openai`
+- **AND** request params are configured
+- **THEN** the system SHALL persist the plain model specification
+- **AND** the system SHALL log a warning that the provider ignores those settings
+
 ### Requirement: First-Run Silent Initialization
 On first startup, or when upgrading from a database that does not yet contain embedding metadata keys, the system SHALL silently store the current embedding configuration without prompting the user. This establishes the baseline for future change detection.
 
