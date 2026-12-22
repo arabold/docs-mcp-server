@@ -185,6 +185,14 @@ describe("GitHubScraperStrategy", () => {
     ]);
   });
 
+  it("discovers a repository from its clone URL", async () => {
+    serveRepo(["README.md"]);
+
+    const result = await discover({ url: `${REPO_URL}.git` });
+
+    expect(result.links).toEqual([`${REPO_URL}/wiki`, blobUrl("README.md")]);
+  });
+
   it("rejects an invalid repository URL", async () => {
     await expect(discover({ url: "https://github.com/invalid" })).rejects.toThrow(
       "Invalid GitHub repository URL",
