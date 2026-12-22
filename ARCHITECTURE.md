@@ -234,6 +234,8 @@ The store is one SQLite database. The `libraries`, `versions`, `pages` and `docu
 
 `DocumentManagementService` manages libraries and versions and resolves version labels. `DocumentStore` runs hybrid search: it fuses full-text and vector results with Reciprocal Rank Fusion, using configurable weights and an overfetch factor, and its full-text query matches the whole phrase as well as the single terms. Without an embedding model, search uses the full-text index alone. `DocumentRetrieverService` expands each hit with the surrounding chunks, using an assembly strategy chosen by content type. See [Search Result Reassembly](docs/concepts/search-result-reassembly.md).
 
+`SearchTool` searches one library, a list or prefix glob of libraries, or all of them, by running the single-library search once per library. A result's `score` is a rank within its own library and cannot order results of different libraries, so the tool ranks the combined candidates by their absolute vector and BM25 scores and fuses the two global ranks with the store's RRF formula and weights. Without vector search the BM25 value orders them. See [Data Storage](docs/concepts/data-storage.md#search).
+
 ## Interface Implementations
 
 ### Web Interface

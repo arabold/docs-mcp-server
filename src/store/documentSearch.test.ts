@@ -295,6 +295,31 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
     }
   });
 
+  it("reports each search method's absolute score, and none for a method that missed the chunk", async () => {
+    await store.addDocuments(
+      "abslib",
+      "1.0.0",
+      1,
+      createScrapeResult("Match", "https://example.com/match", "needle in a haystack"),
+    );
+    await store.addDocuments(
+      "abslib",
+      "1.0.0",
+      1,
+      createScrapeResult("Other", "https://example.com/other", "unrelated words only"),
+    );
+
+    const results = await store.findByContent("abslib", "1.0.0", "needle", 10);
+    const byUrl = new Map(results.map((r) => [r.url, r]));
+
+    const match = byUrl.get("https://example.com/match");
+    expect(match?.vec_score).toBeGreaterThan(0);
+    expect(match?.fts_score).toBeGreaterThan(0);
+    const other = byUrl.get("https://example.com/other");
+    expect(other?.vec_score).toBeGreaterThan(0);
+    expect(other?.fts_score).toBeUndefined();
+  });
+
   it("scores a chunk found by one search method with that method's RRF term alone", async () => {
     await store.shutdown();
     store = new DocumentStore(":memory:", {
@@ -463,6 +488,14 @@ describe("documentSearch - FTS-only Search and Stop Words", () => {
       expectVersionFilteredFullTextPlan(plan);
       expect(result[0].fts_rank).toBe(1);
       expect(result[0].vec_rank).toBeUndefined();
+    });
+
+    it("reports the BM25 value as both the score and the full-text score", async () => {
+      const [hit] = await store.findByContent("testlib", "1.0.0", "React hooks", 5);
+
+      expect(hit.fts_score).toBeGreaterThan(0);
+      expect(hit.fts_score).toBe(hit.score);
+      expect(hit.vec_score).toBeUndefined();
     });
 
     it("returns nothing for an empty query", async () => {

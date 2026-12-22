@@ -9,7 +9,8 @@ const INTRO =
   "When a question depends on a library's API or behavior, search here before answering from memory.";
 
 const SEARCH =
-  "- `search_docs` searches one library. Pass `version` when the project uses a specific version; " +
+  '- `search_docs` searches one library, several (`library: "react,vue"` or `"@tanstack/*"`) or all of them (omit `library`). ' +
+  "Pass `version` when the project uses a specific version; " +
   "without it, the newest indexed version is searched when there is one.";
 
 const DISCOVER =

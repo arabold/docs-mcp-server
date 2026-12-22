@@ -475,6 +475,55 @@ describe("VectorIndex - Batch Processing and Retry", () => {
     });
   });
 
+  describe("Query embedding", () => {
+    function embedQuery(query: string): Promise<number[]> {
+      // @ts-expect-error Accessing private property for testing
+      return store.vectorIndex.embedQuery(query);
+    }
+
+    let queryEmbeddings: MockedFunction<Embeddings["embedQuery"]>;
+
+    beforeEach(() => {
+      queryEmbeddings = vi.mocked(embeddingsOf(store).embedQuery);
+      queryEmbeddings.mockClear();
+    });
+
+    it("embeds the same query once, also when asked at the same time", async () => {
+      const [first, second] = await Promise.all([
+        embedQuery("reverse proxy"),
+        embedQuery("reverse proxy"),
+      ]);
+      const third = await embedQuery("reverse proxy");
+
+      expect(queryEmbeddings).toHaveBeenCalledTimes(1);
+      expect(second).toEqual(first);
+      expect(third).toEqual(first);
+    });
+
+    it("hands each caller its own vector", async () => {
+      const first = await embedQuery("reverse proxy");
+      first.fill(0);
+
+      expect(await embedQuery("reverse proxy")).not.toEqual(first);
+    });
+
+    it("embeds a different query again", async () => {
+      const proxy = await embedQuery("reverse proxy");
+      const cache = await embedQuery("cache control");
+
+      expect(queryEmbeddings).toHaveBeenCalledTimes(2);
+      expect(cache).not.toEqual(proxy);
+    });
+
+    it("asks again after a failed request", async () => {
+      queryEmbeddings.mockRejectedValueOnce(new Error("429 Too Many Requests"));
+
+      await expect(embedQuery("reverse proxy")).rejects.toThrow("429 Too Many Requests");
+      await expect(embedQuery("reverse proxy")).resolves.toHaveLength(1536);
+      expect(queryEmbeddings).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("Embedding Client Creation", () => {
     it("passes the embeddings config to the factory", () => {
       const options = vi.mocked(createEmbeddingModel).mock.calls.at(-1)?.[1];

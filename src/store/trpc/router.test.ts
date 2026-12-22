@@ -176,4 +176,26 @@ describe("dataRouter", () => {
       await expect.soft(call(), label).rejects.toMatchObject({ code: "BAD_REQUEST" });
     }
   });
+
+  it("answers a missing library or version with NOT_FOUND", async () => {
+    const cases: [label: string, call: () => Promise<unknown>][] = [
+      [
+        "findBestVersion for an unknown library",
+        () => caller.findBestVersion({ library: "no-such-lib" }),
+      ],
+      [
+        "findBestVersion for a version the library lacks",
+        () =>
+          caller.findBestVersion({ library: "router-test-lib", targetVersion: "9.x" }),
+      ],
+      [
+        "validateLibraryExists for an unknown library",
+        () => caller.validateLibraryExists({ library: "no-such-lib" }),
+      ],
+    ];
+
+    for (const [label, call] of cases) {
+      await expect.soft(call(), label).rejects.toMatchObject({ code: "NOT_FOUND" });
+    }
+  });
 });

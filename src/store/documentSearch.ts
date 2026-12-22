@@ -219,12 +219,26 @@ export function parseMetadataArray<M extends object, T extends { metadata: M }>(
   return rows.map((row) => parseMetadata(row));
 }
 
-function calculateRRF(
+/** Reciprocal Rank Fusion constant, shared by the per-library and cross-library merges. */
+const RRF_K = 60;
+
+/**
+ * Fuses a chunk's rank in each search leg into one Reciprocal Rank Fusion score.
+ * A leg without a rank adds nothing.
+ *
+ * @param weightVec - Weight of the vector leg.
+ * @param weightFts - Weight of the full-text leg.
+ * @param vecRank - 1-based rank in the vector leg, if it matched there.
+ * @param ftsRank - 1-based rank in the full-text leg, if it matched there.
+ * @param k - Fusion constant.
+ * @returns The fused score; higher is better.
+ */
+export function calculateRRF(
   weightVec: number,
   weightFts: number,
   vecRank?: number,
   ftsRank?: number,
-  k = 60,
+  k = RRF_K,
 ): number {
   let rrf = 0;
   if (vecRank !== undefined) {
@@ -398,10 +412,14 @@ export async function searchVersionContent(
         source_content_type: row.source_content_type || null,
         content_type: row.content_type || null,
       };
+      // The per-leg scores are absolute, unlike the rank-based `score`, so they
+      // stay comparable across libraries.
       return Object.assign(result, {
         score: row.rrf_score,
         vec_rank: row.vec_rank,
         fts_rank: row.fts_rank,
+        vec_score: row.vec_score ?? undefined,
+        fts_score: row.fts_score ?? undefined,
       });
     });
   }
@@ -446,6 +464,7 @@ export async function searchVersionContent(
     return Object.assign(result, {
       score: -row.fts_score,
       fts_rank: index + 1,
+      fts_score: -row.fts_score,
     });
   });
 }

@@ -208,7 +208,7 @@ A client can start the Docker image as a stdio server. The image serves HTTP unl
 
 | Tool | Purpose | Parameters (defaults) |
 |---|---|---|
-| `search_docs` | Search an indexed library | `library`, `query`, `version`, `limit` (5) |
+| `search_docs` | Search one library, several or all | `library`, `query`, `version`, `limit` (5), `perLibrary` |
 | `read_page` | Read a whole indexed page, in parts for long pages | `library`, `pathOrUrl`, `version`, `startChunk` (0), `maxChars` (30000) |
 | `list_pages` | List the indexed pages of a version | `library`, `version`, `contains`, `limit` (50, at most 200), `offset` (0) |
 | `list_libraries` | List indexed libraries | none |
@@ -222,6 +222,8 @@ A client can start the Docker image as a stdio server. The image serves HTTP unl
 | `remove_docs` | Remove a library version | `library`, `version` |
 
 `search_docs`, `read_page`, `list_pages` and `find_version` resolve `version`: it accepts an exact version or a range such as `18.x`, an exact version also matches the closest older one, and an omitted version means the newest. `scrape_docs`, `refresh_version` and `remove_docs` take `version` as a literal label instead: `18.x` names a version called `18.x`, and an omitted version means the unversioned documentation.
+
+`search_docs` takes one library name, a comma-separated list (`react,vue`), a prefix glob over library names (`@tanstack/*`, `react*`), or no `library` to search every library. Each result names its `library` when the search spans several, and the results of all libraries come back in one list ranked by how well they match. `perLibrary: 2` returns the top 2 of each library instead, grouped by library, and ignores `limit`. A `version` applies to every library: a library with neither a matching version nor unversioned documentation, or with nothing indexed yet, is left out. A name that matches no library makes the call fail.
 
 `scrape_docs` and `refresh_version` start a background job and return its ID. Follow it with `get_job_info` or `list_jobs`. `scrape_docs` rejects a version that already exists unless `replace` is true.
 
