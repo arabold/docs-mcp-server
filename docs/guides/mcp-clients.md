@@ -208,7 +208,7 @@ A client can start the Docker image as a stdio server. The image serves HTTP unl
 
 | Tool | Purpose | Parameters (defaults) |
 |---|---|---|
-| `search_docs` | Search an indexed library | `library`, `query`, `version`, `limit` (5) |
+| `search_docs` | Search one library, several or all | `library`, `query`, `version`, `limit` (5), `perLibrary` |
 | `read_page` | Read a whole indexed page, in parts for long pages, or only some of its lines | `library`, `pathOrUrl`, `version`, `startChunk` (0), `maxChars` (30000), `lineStart`, `lineEnd`, `contains`, `contextLines` (2) |
 | `list_pages` | List the indexed pages of a version | `library`, `version`, `contains`, `limit` (50, at most 200), `offset` (0) |
 | `list_libraries` | List indexed libraries | none |
@@ -222,6 +222,8 @@ A client can start the Docker image as a stdio server. The image serves HTTP unl
 | `remove_docs` | Remove a library version | `library`, `version` |
 
 `search_docs`, `read_page`, `list_pages` and `find_version` resolve `version`: it accepts an exact version or a range such as `18.x`, an exact version also matches the closest older one, and an omitted version means the newest. `scrape_docs`, `refresh_version` and `remove_docs` take `version` as a literal label instead: `18.x` names a version called `18.x`, and an omitted version means the unversioned documentation.
+
+`search_docs` takes one library name, a comma-separated list (`react,vue`), a prefix glob over library names (`@tanstack/*`, `react*`), or no `library` to search every library. Each result names its `library` when the search spans several, and the results of all libraries come back in one list ranked by how well they match. `perLibrary: 2` returns the top 2 of each library instead, grouped by library, and ignores `limit`. A `version` applies to every library: a library with neither a matching version nor unversioned documentation, or with nothing indexed yet, is left out. A name that matches no library makes the call fail.
 
 `read_page` reads a page by line when `lineStart`, `lineEnd` or `contains` is set. `lineStart` and `lineEnd` (1-based, inclusive) return that range with each line numbered. `contains`, a plain text matched without regard to case, returns the lines that contain it with `contextLines` (0 to 20, default 2) lines around them, one block per match window under a `> Lines <start>-<end>` header, and says how many lines matched. Stored Markdown keeps backslash escapes (`MY_API_KEY` is stored as `MY\_API\_KEY`), so a line also matches when it contains the text once those escapes are removed; the response shows the line as stored. With `contains`, `lineStart` and `lineEnd` restrict the search to that range. Line numbers are those of the original file for source code; for other content, such as Markdown, plain text and JSON, they count lines of the page as stored. `maxChars` bounds the response in whole lines, a first line that is longer than `maxChars` is cut there and the response says so (a minified script is often one line, and the rest of a cut line cannot be read), and a cut response names the `lineStart` to continue from, with the `contains` text, `contextLines` and `lineEnd` to repeat. `startChunk` must be 0 in this mode.
 
