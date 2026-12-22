@@ -1,5 +1,5 @@
 /**
- * Search command - Searches documents in a library.
+ * Search command - Searches documents in one library, several, or all.
  */
 
 import type { Argv } from "yargs";
@@ -19,7 +19,8 @@ export function createSearchCommand(cli: Argv) {
         .version(false)
         .positional("library", {
           type: "string",
-          description: "Library name",
+          description:
+            "Library name, comma-separated names, or a prefix glob such as '@tanstack/*' ('*' for all)",
           demandOption: true,
         })
         .positional("query", {
@@ -44,6 +45,12 @@ export function createSearchCommand(cli: Argv) {
           default: false,
           alias: ["e", "exactMatch"],
         })
+        .option("per-library", {
+          type: "number",
+          description:
+            "Return the top N results of each library instead of --limit results in all",
+          alias: "perLibrary",
+        })
         .option("embedding-model", {
           type: "string",
           description:
@@ -58,7 +65,11 @@ export function createSearchCommand(cli: Argv) {
         })
         .usage(
           "$0 search <library> <query> [options]\n\n" +
-            "Search documents in a library. Version matching examples:\n" +
+            "Search documents in a library. Quote a glob so the shell leaves it alone:\n" +
+            "  - search 'react,vue' 'routing' -> searches both libraries and ranks the results together\n" +
+            "  - search '@tanstack/*' 'cache' -> searches every library whose name starts with @tanstack/\n" +
+            "  - search '*' 'cache' --per-library 2 -> the top 2 results of every library\n\n" +
+            "Version matching examples:\n" +
             "  - search react --version 18.0.0 'hooks' -> matches docs for React 18.0.0 or earlier versions\n" +
             "  - search react --version 18.0.0 'hooks' --exact-match -> only matches React 18.0.0\n" +
             "  - search typescript --version 5.x 'types' -> matches any TypeScript 5.x.x version\n" +
@@ -72,6 +83,7 @@ export function createSearchCommand(cli: Argv) {
         version: argv.version,
         queryLength: (argv.query as string).length, // Never the query itself
         limit: argv.limit,
+        perLibrary: argv.perLibrary,
         exactMatch: argv.exactMatch,
         useServerUrl: !!argv.serverUrl,
       });
@@ -96,7 +108,7 @@ export function createSearchCommand(cli: Argv) {
       const { docService } = backend;
 
       try {
-        const searchTool = new SearchTool(docService);
+        const searchTool = new SearchTool(docService, appConfig);
 
         // Call the tool directly - tracking is now handled inside the tool
         const result = await searchTool.execute({
@@ -104,6 +116,7 @@ export function createSearchCommand(cli: Argv) {
           version: argv.version as string | undefined,
           query,
           limit,
+          perLibrary: argv.perLibrary as number | undefined,
           exactMatch: argv.exactMatch as boolean,
         });
 

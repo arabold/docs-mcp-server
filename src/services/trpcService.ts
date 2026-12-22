@@ -13,6 +13,7 @@ import type { WebSocketServer } from "ws";
 import type { EventBusService } from "../events";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
+import type { AppConfig } from "../utils/config";
 import { appRouter, createAppRouterContext } from "./appRouter";
 import type { SystemInfo } from "./systemInfo";
 
@@ -24,6 +25,7 @@ import type { SystemInfo } from "./systemInfo";
  * @param eventBus - The event bus backing the events subscription router.
  * @param systemInfo - Distilled, serializable snapshot of the server's startup configuration.
  * @param isWorkerConnected - Cheap connectivity check, provided only when the worker is remote.
+ * @param searchConfig - The `search` settings that rank results from several libraries.
  */
 export async function registerTrpcService(
   server: FastifyInstance,
@@ -32,6 +34,7 @@ export async function registerTrpcService(
   eventBus: EventBusService,
   systemInfo: SystemInfo,
   isWorkerConnected?: () => boolean,
+  searchConfig?: Pick<AppConfig, "search">,
 ): Promise<void> {
   await server.register(fastifyTRPCPlugin, {
     prefix: "/api",
@@ -44,6 +47,7 @@ export async function registerTrpcService(
           eventBus,
           systemInfo,
           isWorkerConnected,
+          searchConfig,
         }),
     },
   });
@@ -57,6 +61,7 @@ export async function registerTrpcService(
  * @param eventBus - The event bus backing the events subscription router.
  * @param systemInfo - Distilled, serializable snapshot of the server's startup configuration.
  * @param isWorkerConnected - Cheap connectivity check, provided only when the worker is remote.
+ * @param searchConfig - The `search` settings that rank results from several libraries.
  * @returns The tRPC WebSocket handler returned by `applyWSSHandler`.
  */
 export function applyTrpcWebSocketHandler(
@@ -66,6 +71,7 @@ export function applyTrpcWebSocketHandler(
   eventBus: EventBusService,
   systemInfo: SystemInfo,
   isWorkerConnected?: () => boolean,
+  searchConfig?: Pick<AppConfig, "search">,
 ) {
   return applyWSSHandler({
     wss,
@@ -77,6 +83,7 @@ export function applyTrpcWebSocketHandler(
         eventBus,
         systemInfo,
         isWorkerConnected,
+        searchConfig,
       }),
   });
 }

@@ -118,8 +118,15 @@ export class DocumentRetrieverService {
     const contentUrl =
       initialChunks.length > 0 ? (initialChunks[0].content_url ?? undefined) : undefined;
 
-    // Find the maximum score from the initial results
-    const maxScore = Math.max(...initialChunks.map((chunk) => chunk.score));
+    // The result takes the scores of its best chunk, so the absolute scores
+    // describe the same match as `score`. The first chunk wins a tie.
+    let bestChunk = initialChunks[0];
+    for (const chunk of initialChunks) {
+      if (chunk.score > bestChunk.score) {
+        bestChunk = chunk;
+      }
+    }
+    const maxScore = bestChunk.score;
 
     // Create appropriate assembly strategy based on content type
     const strategy = createContentAssemblyStrategy(mimeType, this.config);
@@ -139,6 +146,8 @@ export class DocumentRetrieverService {
       contentUrl,
       content,
       score: maxScore,
+      vecScore: bestChunk.vec_score,
+      ftsScore: bestChunk.fts_score,
       mimeType,
       sourceMimeType,
     };
