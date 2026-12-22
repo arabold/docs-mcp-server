@@ -1,6 +1,16 @@
 import { Embeddings } from "@langchain/core/embeddings";
 import { OpenAIEmbeddings } from "@langchain/openai";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+} from "vitest";
+import { disableMetrics, enableMetrics, type MetricsEndpoint } from "../../metrics";
 import { logger } from "../../utils/logger";
 import { type RateLimitConfig, RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 import { rethrowRateLimitErrors } from "./rateLimitErrors";
@@ -1059,5 +1069,99 @@ describe("RateLimitedEmbeddings timers", () => {
     await result;
 
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("RateLimitedEmbeddings metrics", () => {
+  let endpoint: MetricsEndpoint;
+
+  // Loads the metrics library before the fake clock replaces the timers it needs
+  beforeAll(async () => {
+    endpoint = await enableMetrics({
+      role: "test",
+      sources: { listLibraries: async () => [] },
+    });
+  });
+
+  afterAll(() => {
+    disableMetrics();
+  });
+
+  /** The embedding request counters of one model, as `kind/outcome=count` strings. */
+  async function requestsOf(model: string): Promise<string[]> {
+    const scrape = await endpoint.scrape();
+    return scrape
+      .split("\n")
+      .filter((line) =>
+        line.startsWith(`docs_mcp_embedding_requests_total{model="${model}"`),
+      )
+      .map((line) => {
+        const kind = /kind="(\w+)"/.exec(line)?.[1];
+        const outcome = /outcome="(\w+)"/.exec(line)?.[1];
+        return `${kind}/${outcome}=${line.split(" ").at(-1)}`;
+      })
+      .sort();
+  }
+
+  test("counts a rate-limited document call and its retry as two requests", async () => {
+    const fake = new FakeEmbeddings();
+    fake.behave = (_call, n) => {
+      if (n === 1) {
+        throw rateLimited();
+      }
+    };
+    const limiter = new RateLimitedEmbeddings(
+      fake,
+      { rateLimitRetryBudgetMs: 600_000 },
+      "retry-model",
+    );
+
+    const result = limiter.embedDocuments(["12345678"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+
+    expect(await requestsOf("retry-model")).toEqual([
+      "document/ok=1",
+      "document/rate_limited=1",
+    ]);
+    // Both attempts sent the batch: 2 tokens each
+    expect(await endpoint.scrape()).toContain(
+      'docs_mcp_embedding_tokens_total{model="retry-model",kind="document",role="test"} 4',
+    );
+  });
+
+  test("counts a query with kind query, and a failed call as an error", async () => {
+    const fake = new FakeEmbeddings();
+    const limiter = new RateLimitedEmbeddings(
+      fake,
+      { rateLimitRetryBudgetMs: 600_000 },
+      "query-model",
+    );
+
+    await limiter.embedQuery("how do hooks work");
+    fake.behave = () => {
+      throw new Error("provider down");
+    };
+    await expect(limiter.embedQuery("again")).rejects.toThrow("provider down");
+
+    expect(await requestsOf("query-model")).toEqual(["query/error=1", "query/ok=1"]);
+  });
+
+  test("records nothing for a call that waits in the queue", async () => {
+    const fake = new FakeEmbeddings();
+    const hold = fake.hold();
+    const limiter = new RateLimitedEmbeddings(
+      fake,
+      { rateLimitRetryBudgetMs: 600_000 },
+      "pending-model",
+    );
+
+    const result = limiter.embedDocuments(["a"]);
+    await flush();
+
+    expect(await requestsOf("pending-model")).toEqual([]);
+    hold.release();
+    await result;
+    expect(await requestsOf("pending-model")).toEqual(["document/ok=1"]);
   });
 });

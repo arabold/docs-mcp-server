@@ -225,6 +225,10 @@ export const DEFAULT_CONFIG = {
     issuerUrl: "",
     audience: "",
   },
+  metrics: {
+    enabled: false,
+    role: "",
+  },
   scraper: {
     maxPages: 1000,
     maxDepth: 3,
@@ -361,6 +365,12 @@ export const AppConfigSchema = z.object({
       audience: z.string().default(DEFAULT_CONFIG.auth.audience),
     })
     .default(DEFAULT_CONFIG.auth),
+  metrics: z
+    .object({
+      enabled: envBoolean.default(DEFAULT_CONFIG.metrics.enabled),
+      role: z.string().default(DEFAULT_CONFIG.metrics.role),
+    })
+    .default(DEFAULT_CONFIG.metrics),
   scraper: z
     .object({
       maxPages: z.coerce.number().int().default(DEFAULT_CONFIG.scraper.maxPages),

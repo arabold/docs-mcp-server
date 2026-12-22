@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFreePort } from "../../test/test-helpers";
 import { EventBusService } from "../events";
+import { metrics } from "../metrics";
 import type { IPipeline } from "../pipeline/trpc/interfaces";
 import type { JobsBackend } from "../services/backend";
 import type { DocumentManagementService } from "../store/DocumentManagementService";
@@ -16,6 +17,14 @@ import { AppServer } from "./AppServer";
 import type { AppServerConfig } from "./AppServerConfig";
 
 const createVerifier = vi.hoisted(() => vi.fn());
+const metricsClientLoaded = vi.hoisted(() => vi.fn());
+
+// Counts how often the real library is loaded, so a test can show that a
+// server with metrics off never loads it.
+vi.mock("@prometheus-io/client", async (importOriginal) => {
+  metricsClientLoaded();
+  return importOriginal<typeof import("@prometheus-io/client")>();
+});
 
 vi.mock("../auth/JwtAccessTokenVerifier", () => ({
   JwtAccessTokenVerifier: { create: createVerifier },
@@ -379,5 +388,162 @@ describe("AppServer", () => {
     await server.stop();
 
     await expect(fetch(url)).rejects.toThrow();
+  });
+});
+
+describe("AppServer metrics endpoint", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    metricsClientLoaded.mockClear();
+  });
+
+  afterEach(async () => {
+    for (const server of running.splice(0)) await server.stop();
+  });
+
+  /** A local backend that can answer what the metrics gauges read. */
+  function metricsBackend(): JobsBackend {
+    const base = backend();
+    return {
+      ...base,
+      docService: {
+        getActiveEmbeddingConfig: () => null,
+        listLibraries: async () => [],
+      } as unknown as DocumentManagementService,
+      pipeline: { getJobs: async () => [] } as unknown as IPipeline,
+    };
+  }
+
+  /** Starts a server with metrics enabled, adjusted by `configure`. */
+  async function startWithMetrics(
+    serverConfig: AppServerConfig,
+    configure: (config: AppConfig) => void = () => {},
+  ) {
+    const server = new AppServer(
+      metricsBackend(),
+      serverConfig,
+      appConfig((config) => {
+        config.metrics.enabled = true;
+        configure(config);
+      }),
+    );
+    const app = await server.start();
+    running.push(server);
+    return { server, app };
+  }
+
+  it("serves the Prometheus text format at /metrics when enabled, also under a base path", async () => {
+    const { app } = await startWithMetrics(
+      services({ enableApiServer: true, enableWebInterface: true }),
+      (config) => {
+        config.server.publicUrl = "http://localhost:6280/docs";
+      },
+    );
+
+    for (const url of ["/metrics", "/docs/metrics"]) {
+      const response = await app.inject({ method: "GET", url });
+      expect.soft(response.statusCode, url).toBe(200);
+      expect.soft(response.headers["content-type"], url).toMatch(/^text\/plain/);
+      expect.soft(response.body, url).toContain("process_cpu_seconds_total");
+    }
+  });
+
+  it("applies the host check to /metrics", async () => {
+    const { app } = await startWithMetrics(services({ enableApiServer: true }));
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/metrics",
+      headers: { host: "attacker.example:6280" },
+    });
+
+    expect(response.statusCode).toBe(403);
+  });
+
+  it("does not route /metrics, or load any metrics library, when metrics are off", async () => {
+    vi.resetModules();
+    // An earlier test in this file enables metrics, which leaves the client
+    // library registered as loaded. The implementation module is what a
+    // disabled server must never import, so watch that one as well.
+    const implementationLoaded = vi.fn();
+    vi.doMock("../metrics/PrometheusMetrics", async (importOriginal) => {
+      implementationLoaded();
+      return importOriginal();
+    });
+    const { AppServer: FreshAppServer } = await import("./AppServer");
+    const { loadConfig: freshLoadConfig } = await import("../utils/config");
+    const start = async (serverConfig: AppServerConfig) => {
+      const config = freshLoadConfig();
+      config.server.host = "127.0.0.1";
+      const server = new FreshAppServer(backend(), serverConfig, config);
+      const app = await server.start();
+      return { server, app };
+    };
+    const withWeb = await start(services({ enableWebInterface: true }));
+    const withoutWeb = await start(services({ enableApiServer: true }));
+
+    try {
+      // The web interface answers an unknown path with its shell, so the
+      // answer must be the shell that any client-side route gets.
+      const unknownPath = await withWeb.app.inject({ method: "GET", url: "/libraries" });
+      const metricsPath = await withWeb.app.inject({ method: "GET", url: "/metrics" });
+      expect(metricsPath.statusCode).toBe(200);
+      expect(metricsPath.headers["content-type"]).toMatch(/^text\/html/);
+      expect(metricsPath.body).toBe(unknownPath.body);
+
+      const unrouted = await withoutWeb.app.inject({ method: "GET", url: "/metrics" });
+      const unknown = await withoutWeb.app.inject({
+        method: "GET",
+        url: "/nothing-here",
+      });
+      expect(unrouted.statusCode).toBe(404);
+      expect(unrouted.headers["content-type"]).toBe(unknown.headers["content-type"]);
+
+      expect(implementationLoaded).not.toHaveBeenCalled();
+      expect(metricsClientLoaded).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("../metrics/PrometheusMetrics");
+      await withWeb.server.stop();
+      await withoutWeb.server.stop();
+    }
+  });
+
+  it("labels the series with the configured role, else the server command, else server", async () => {
+    const cases: Array<{
+      label: string;
+      cliCommand: string | undefined;
+      role: string;
+      expected: string;
+    }> = [
+      { label: "configured", cliCommand: "worker", role: "indexer", expected: "indexer" },
+      { label: "server command", cliCommand: "worker", role: "", expected: "worker" },
+      { label: "blank role", cliCommand: "mcp", role: "  ", expected: "mcp" },
+      { label: "neither", cliCommand: undefined, role: "", expected: "server" },
+    ];
+
+    for (const { label, cliCommand, role, expected } of cases) {
+      const { server, app } = await startWithMetrics(
+        services({
+          enableApiServer: true,
+          startupContext: cliCommand ? { cliCommand } : undefined,
+        }),
+        (config) => {
+          config.metrics.role = role;
+        },
+      );
+      const response = await app.inject({ method: "GET", url: "/metrics" });
+      expect.soft(response.body, label).toContain(`role="${expected}"`);
+      await server.stop();
+      running.splice(running.indexOf(server), 1);
+    }
+  });
+
+  it("stops recording when the server stops", async () => {
+    const { server } = await startWithMetrics(services({ enableApiServer: true }));
+    expect(metrics.enabled).toBe(true);
+    await server.stop();
+    running.splice(running.indexOf(server), 1);
+
+    expect(metrics.enabled).toBe(false);
   });
 });

@@ -100,6 +100,10 @@ The worker does not. It keeps the job queue in memory and the documents in SQLit
 
 On the worker's host, search also scales with read-only servers that open the store directly. A `mcp` or default command started with `--read-only` and the worker's `--store-path` opens the SQLite database read-only and never writes to it: it skips migrations and the embedding metadata write, and SQLite rejects any other write. The default command's web interface hides the actions that would write, and its API refuses them with `FORBIDDEN`. Such a server refuses to start until a writer has created and migrated the store, so after an upgrade, start the worker first. It also refuses to start when the store was built with another embedding model or would need its vector table rebuilt. SQLite's WAL mode lets them read while the worker writes.
 
+## Metrics
+
+With `metrics.enabled`, every process that serves HTTP exposes its own `GET /metrics`, so a coordinator and its worker are two scrape targets, and `mcp` over stdio has none. Every series carries a `role` label, which defaults to the command (`mcp`, `web`, `worker` or `default`). When two processes run the same command on one host, such as two `mcp` servers that share a store, set `metrics.role` on each (`DOCS_MCP_METRICS_ROLE`), so a dashboard tells them apart. The worker reports jobs, pages and embedding calls; coordinators report searches and tool calls. See [Metrics](metrics.md).
+
 ## Health Checks
 
 `GET /api/ping` answers `200` on every process that serves the API: the default command, `web` and `worker`. The `mcp` command serves no API; check that its port accepts connections. The web UI of a `web` coordinator shows whether its connection to the worker is up.

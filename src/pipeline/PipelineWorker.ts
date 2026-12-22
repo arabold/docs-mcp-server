@@ -1,3 +1,4 @@
+import { metrics } from "../metrics";
 import type { ScraperService } from "../scraper";
 import {
   PageOutcome,
@@ -88,6 +89,9 @@ export class PipelineWorker {
           // Update job object directly (manager holds the reference)
           // Report progress via manager's callback (single source of truth)
           await callbacks.onJobProgress?.(job, progress);
+          // The outcome the scraper reported. A page whose store write fails
+          // below is still counted under it; the failure is logged and reported.
+          metrics.pageProcessed(progress.outcome);
 
           // Branch on the reported outcome rather than inferring one from a null
           // result: `Unchanged` and `Empty` both arrive without content but mean

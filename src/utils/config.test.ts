@@ -750,6 +750,22 @@ describe("loadConfig", () => {
       expect(isVectorDimensionExplicit(config)).toBe(false);
     });
 
+    it("migrates a generated file from before the metrics section existed", () => {
+      const legacy = structuredClone(defaults) as unknown as Record<string, unknown>;
+      delete legacy.metrics;
+      fs.mkdirSync(managed.dir, { recursive: true });
+      fs.writeFileSync(managedConfigPath(), yaml.stringify(legacy));
+
+      const config = loadConfig({}, {});
+      const parsed = yaml.parse(fs.readFileSync(managedConfigPath(), "utf8")) as {
+        metrics?: unknown;
+      };
+
+      expect(isVectorDimensionExplicit(config)).toBe(false);
+      expect(config.metrics).toEqual({ enabled: false, role: "" });
+      expect(parsed.metrics).toEqual({ enabled: false, role: "" });
+    });
+
     it("treats a user-authored default vectorDimension as explicit", () => {
       fs.mkdirSync(managed.dir, { recursive: true });
       fs.writeFileSync(
@@ -762,6 +778,23 @@ describe("loadConfig", () => {
       expect(config.embeddings.vectorDimension).toBe(defaults.embeddings.vectorDimension);
       expect(isVectorDimensionExplicit(config)).toBe(true);
     });
+  });
+});
+
+describe("metrics settings", () => {
+  it("is off by default and has no role", () => {
+    const { metrics } = loadConfig({}, {});
+
+    expect(metrics).toEqual({ enabled: false, role: "" });
+  });
+
+  it("reads the settings from their environment variables", () => {
+    vi.stubEnv("DOCS_MCP_METRICS_ENABLED", "true");
+    vi.stubEnv("DOCS_MCP_METRICS_ROLE", "indexer");
+
+    const { metrics } = loadConfig({}, {});
+
+    expect(metrics).toEqual({ enabled: true, role: "indexer" });
   });
 });
 
