@@ -23,6 +23,7 @@ work.
 | `npm run test:live` | The live suites: the HTML pipeline against real documentation sites, and GitHub scraping against this repository |
 | `npm run test:docker` | The production Docker image suite (needs a Docker daemon) |
 | `npm run evaluate:accuracy` | The search accuracy benchmark ([tests/search-accuracy/README.md](../tests/search-accuracy/README.md)); not part of `npm test` |
+| `npm run evaluate:accuracy:compare -- <a/run.json> <b/run.json>` | The difference between two runs of one benchmark suite |
 
 `npm run test:e2e` runs `npm run build` first and then the same set as
 `npm test`: its `test` filter matches every test file path, not only this
