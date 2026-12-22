@@ -209,7 +209,7 @@ A client can start the Docker image as a stdio server. The image serves HTTP unl
 | Tool | Purpose | Parameters (defaults) |
 |---|---|---|
 | `search_docs` | Search an indexed library | `library`, `query`, `version`, `limit` (5) |
-| `read_page` | Read a whole indexed page, in parts for long pages | `library`, `pathOrUrl`, `version`, `startChunk` (0), `maxChars` (30000) |
+| `read_page` | Read a whole indexed page, in parts for long pages, or only some of its lines | `library`, `pathOrUrl`, `version`, `startChunk` (0), `maxChars` (30000), `lineStart`, `lineEnd`, `pattern`, `contextLines` (2) |
 | `list_pages` | List the indexed pages of a version | `library`, `version`, `contains`, `limit` (50, at most 200), `offset` (0) |
 | `list_libraries` | List indexed libraries | none |
 | `find_version` | Resolve the best matching version | `library`, `targetVersion` |
@@ -222,6 +222,8 @@ A client can start the Docker image as a stdio server. The image serves HTTP unl
 | `remove_docs` | Remove a library version | `library`, `version` |
 
 `search_docs`, `read_page`, `list_pages` and `find_version` resolve `version`: it accepts an exact version or a range such as `18.x`, an exact version also matches the closest older one, and an omitted version means the newest. `scrape_docs`, `refresh_version` and `remove_docs` take `version` as a literal label instead: `18.x` names a version called `18.x`, and an omitted version means the unversioned documentation.
+
+`read_page` reads a page by line when `lineStart`, `lineEnd` or `pattern` is set. `lineStart` and `lineEnd` (1-based, inclusive) return that range with each line numbered. `pattern`, a case-insensitive JavaScript regular expression of at most 200 characters, returns the matching lines with `contextLines` (0 to 20, default 2) lines around them, one block per match window under a `> Lines <start>-<end>` header, and says how many lines matched; the search stops after 500 matching lines and then says so. With `pattern`, `lineStart` and `lineEnd` restrict the search to that range. Line numbers are those of the original file for source code; for other content, such as Markdown, plain text and JSON, they count lines of the page as stored. `maxChars` bounds the response in whole lines, and a cut response names the `lineStart` to continue from, with the `pattern`, `contextLines` and `lineEnd` to repeat. `startChunk` must be 0 in this mode.
 
 `scrape_docs` and `refresh_version` start a background job and return its ID. Follow it with `get_job_info` or `list_jobs`. `scrape_docs` rejects a version that already exists unless `replace` is true.
 
