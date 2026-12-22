@@ -121,6 +121,22 @@ Every vector in the database has the same length, the vector dimension. By defau
 
 To fix the dimension instead, set `embeddings.vectorDimension` in the config file or `DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION` in the environment. The value must be a positive integer. Shorter vectors are padded with zeros to that length. A model whose vectors are longer fails to start, except Gemini, whose vectors are shortened.
 
+## Rate Limits
+
+When a provider answers an indexing call with a rate limit error (HTTP 429 or a throttling error), the server pauses all document embedding requests of the process and retries the call. The wait grows exponentially with jitter, up to 60 seconds. A `Retry-After` header sets a lower bound on the wait, so a wait can be longer, up to 10 minutes. After a pause, the server sends a single request and admits the others when it completes, so a provider that still throttles sees one request instead of all queued ones. A call retries until its next wait would end later than `embeddings.rateLimitRetryBudgetMs` after its first rate limit error, then fails with that error.
+
+Searches do not wait. A query embedding goes straight to the provider, also while indexing is paused. When the provider rate-limits a query, the query fails at once with the provider's error, and search falls back to full-text search. The check that detects the dimension of an unknown model at startup works the same way, so a throttled provider shows its rate limit error instead of a connection timeout.
+
+The limiter owns the retries of document calls: the provider client does not retry rate limit errors itself. Billing and quota errors, such as `insufficient_quota`, fail at once. Gemini reports its per-minute limits with a quota and billing message, so those fail at once as well and are not retried. Other errors, size errors included, pass through unchanged, and so does any error with an HTTP status other than 429.
+
+The limiter does not bound the number of document calls in flight. Calls run at once unless a pause or the token budget holds them, and waiting calls run in the order they arrived.
+
+Set `embeddings.maxTokensPerMinute` when the provider enforces a tokens-per-minute quota and several jobs run at the same time. Document calls that would exceed the budget in a sliding 60-second window wait until older calls leave the window. A batch larger than the whole budget runs once no document call is left in the window, so searches cannot keep it waiting. Queries count against the budget but never wait for it. The token count is an estimate from the text length. When the provider counts fewer tokens than the estimate, the budget leaves quota unused; when it counts more, set the budget below the quota.
+
+Each server process applies its own limits. Two processes that share a quota should each get part of it.
+
+With the default settings, a run that the provider never throttles makes the same calls as before, without added delay.
+
 ## Changing the Model
 
 Vectors from different models, or of different dimensions, cannot be compared. The database records the model and dimension in use, and the server checks them at every start.

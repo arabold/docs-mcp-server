@@ -8,7 +8,7 @@ import {
   OpenAIEmbeddings,
   type OpenAIEmbeddingsParams,
 } from "@langchain/openai";
-import type { AppConfig } from "../../utils/config";
+import { type AppConfig, DEFAULT_CONFIG } from "../../utils/config";
 import { MissingCredentialsError } from "../errors";
 import {
   type EmbeddingProvider,
@@ -16,6 +16,8 @@ import {
   splitModelSpec,
 } from "./EmbeddingConfig";
 import { FixedDimensionEmbeddings } from "./FixedDimensionEmbeddings";
+import { RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
+import { rethrowRateLimitErrors } from "./rateLimitErrors";
 
 /**
  * Error thrown when an invalid or unsupported embedding provider is specified.
@@ -104,7 +106,8 @@ export function areCredentialsAvailable(provider: EmbeddingProvider): boolean {
  *
  * @param providerAndModel - The provider and model name in the format "provider:model_name"
  *                          or just "model_name" for OpenAI models.
- * @returns A configured instance of the appropriate Embeddings implementation.
+ * @returns The provider client wrapped in the rate limiter. `runtime.config` sets the limits;
+ *          without it the defaults apply.
  * @throws {UnsupportedProviderError} Runtime backstop for a supported provider
  *          that has no construction branch. An unrecognized prefix is not an
  *          error — it is treated as an OpenAI-compatible model name.
@@ -130,7 +133,10 @@ export function createEmbeddingModel(
   const { provider, model } = splitModelSpec(providerAndModel);
 
   // Default configuration for each provider
-  const baseConfig = { stripNewLines: true };
+  // The rate limiter owns rate-limit retries: the client rethrows a 429 at once.
+  const baseConfig = { stripNewLines: true, onFailedAttempt: rethrowRateLimitErrors };
+
+  let embeddings: Embeddings;
 
   switch (provider) {
     case "openai": {
@@ -139,7 +145,7 @@ export function createEmbeddingModel(
       }
       const apiKey = process.env.OPENAI_API_KEY;
       const baseURL = process.env.OPENAI_API_BASE;
-      const config: Partial<OpenAIEmbeddingsParams> & {
+      const openaiConfig: Partial<OpenAIEmbeddingsParams> & {
         apiKey?: string;
         configuration?: ClientOptions;
       } = {
@@ -160,17 +166,19 @@ export function createEmbeddingModel(
           timeout: requestTimeoutMs,
         },
       };
-      return new OpenAIEmbeddings(config);
+      embeddings = new OpenAIEmbeddings(openaiConfig);
+      break;
     }
 
     case "vertex": {
       if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
         throw new MissingCredentialsError("vertex", ["GOOGLE_APPLICATION_CREDENTIALS"]);
       }
-      return new VertexAIEmbeddings({
+      embeddings = new VertexAIEmbeddings({
         ...baseConfig,
         model: model, // e.g., "text-embedding-004"
       });
+      break;
     }
 
     case "gemini": {
@@ -184,12 +192,13 @@ export function createEmbeddingModel(
         apiKey: process.env.GOOGLE_API_KEY,
         model: model, // e.g., "gemini-embedding-exp-03-07"
       });
-      return new FixedDimensionEmbeddings(
+      embeddings = new FixedDimensionEmbeddings(
         baseEmbeddings,
         vectorDimension,
         providerAndModel,
         true,
       );
+      break;
     }
 
     case "aws": {
@@ -226,12 +235,13 @@ export function createEmbeddingModel(
             }
           : undefined;
 
-      return new BedrockEmbeddings({
+      embeddings = new BedrockEmbeddings({
         ...baseConfig,
         model: model, // e.g., "amazon.titan-embed-text-v1"
         region,
         ...(credentials ? { credentials } : {}),
       });
+      break;
     }
 
     case "microsoft": {
@@ -255,7 +265,7 @@ export function createEmbeddingModel(
         throw new MissingCredentialsError("microsoft", missingCredentials);
       }
 
-      return new AzureOpenAIEmbeddings({
+      embeddings = new AzureOpenAIEmbeddings({
         ...baseConfig,
         azureOpenAIApiKey: process.env.AZURE_OPENAI_API_KEY,
         azureOpenAIApiInstanceName: process.env.AZURE_OPENAI_API_INSTANCE_NAME,
@@ -263,6 +273,7 @@ export function createEmbeddingModel(
         azureOpenAIApiVersion: process.env.AZURE_OPENAI_API_VERSION,
         deploymentName: model,
       });
+      break;
     }
 
     // Every supported provider has a branch above, so this is unreachable through
@@ -273,4 +284,11 @@ export function createEmbeddingModel(
       throw new UnsupportedProviderError(unhandled);
     }
   }
+
+  // Every provider goes through the rate limiter, with the defaults when no config is given.
+  const limits = config ?? DEFAULT_CONFIG.embeddings;
+  return new RateLimitedEmbeddings(embeddings, {
+    maxTokensPerMinute: limits.maxTokensPerMinute,
+    rateLimitRetryBudgetMs: limits.rateLimitRetryBudgetMs,
+  });
 }

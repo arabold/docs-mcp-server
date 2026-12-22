@@ -218,6 +218,8 @@ export const DEFAULT_CONFIG = {
     requestTimeoutMs: 30_000,
     initTimeoutMs: 30_000,
     vectorDimension: 1536,
+    maxTokensPerMinute: undefined as number | undefined,
+    rateLimitRetryBudgetMs: 5 * 60 * 1000,
   },
   db: {
     migrationMaxRetries: 5,
@@ -435,6 +437,12 @@ export const AppConfigSchema = z.object({
         .int()
         .min(1, "embedding dimension must be at least 1")
         .default(DEFAULT_CONFIG.embeddings.vectorDimension),
+      maxTokensPerMinute: z.coerce.number().int().positive().optional(),
+      rateLimitRetryBudgetMs: z.coerce
+        .number()
+        .int()
+        .positive()
+        .default(DEFAULT_CONFIG.embeddings.rateLimitRetryBudgetMs),
     })
     .default(DEFAULT_CONFIG.embeddings),
   db: z
@@ -828,9 +836,17 @@ function looksLikeLegacyGeneratedEmbeddingDefaults(fileConfig: ConfigObject): bo
     return false;
   }
 
-  return Object.keys(DEFAULT_CONFIG.embeddings).every((key) =>
-    Object.hasOwn(embeddings, key),
-  );
+  // A generated file from before the rate-limit settings existed has exactly
+  // these keys, so later additions to the defaults must not extend this list.
+  const legacyKeys = [
+    "batchSize",
+    "batchChars",
+    "requestTimeoutMs",
+    "initTimeoutMs",
+    "vectorDimension",
+  ];
+
+  return legacyKeys.every((key) => Object.hasOwn(embeddings, key));
 }
 
 interface SaveConfigOptions {

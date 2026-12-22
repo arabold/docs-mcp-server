@@ -625,6 +625,21 @@ describe("loadConfig", () => {
       expect(content).toContain("docs-mcp-server-managed-vector-dimension-omitted");
     });
 
+    it("migrates a generated file that has only the keys from before the rate-limit settings", () => {
+      const legacy = structuredClone(defaults) as unknown as {
+        embeddings: Record<string, unknown>;
+      };
+      for (const key of ["maxTokensPerMinute", "rateLimitRetryBudgetMs"]) {
+        delete legacy.embeddings[key];
+      }
+      fs.mkdirSync(managed.dir, { recursive: true });
+      fs.writeFileSync(managedConfigPath(), yaml.stringify(legacy));
+
+      const config = loadConfig({}, {});
+
+      expect(isVectorDimensionExplicit(config)).toBe(false);
+    });
+
     it("treats a user-authored default vectorDimension as explicit", () => {
       fs.mkdirSync(managed.dir, { recursive: true });
       fs.writeFileSync(
@@ -637,6 +652,27 @@ describe("loadConfig", () => {
       expect(config.embeddings.vectorDimension).toBe(defaults.embeddings.vectorDimension);
       expect(isVectorDimensionExplicit(config)).toBe(true);
     });
+  });
+});
+
+describe("embeddings rate-limit settings", () => {
+  it("reads the settings from their environment variables", () => {
+    vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_TOKENS_PER_MINUTE", "45000");
+    vi.stubEnv("DOCS_MCP_EMBEDDINGS_RATE_LIMIT_RETRY_BUDGET_MS", "1000");
+
+    const { embeddings } = loadConfig({}, {});
+
+    expect(embeddings).toMatchObject({
+      maxTokensPerMinute: 45_000,
+      rateLimitRetryBudgetMs: 1000,
+    });
+  });
+
+  it("defaults to no token budget and a retry budget of 5 minutes", () => {
+    const { embeddings } = loadConfig({}, {});
+
+    expect(embeddings.maxTokensPerMinute).toBeUndefined();
+    expect(embeddings.rateLimitRetryBudgetMs).toBe(300_000);
   });
 });
 

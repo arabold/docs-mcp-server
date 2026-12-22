@@ -10,6 +10,7 @@ import {
   ModelConfigurationError,
 } from "./embeddings/EmbeddingFactory";
 import { FixedDimensionEmbeddings } from "./embeddings/FixedDimensionEmbeddings";
+import { RateLimitedEmbeddings } from "./embeddings/RateLimitedEmbeddings";
 import {
   DimensionError,
   EmbeddingError,
@@ -385,10 +386,12 @@ export class VectorIndex {
       // For models wrapped in FixedDimensionEmbeddings with truncation enabled
       // (e.g., Gemini with MRL support), the effective output dimension is capped
       // at the target dimension. Use the effective dimension for validation.
-      if (
-        this.embeddings instanceof FixedDimensionEmbeddings &&
-        this.embeddings.allowTruncate
-      ) {
+      // The factory wraps every client in the rate limiter, so look at the client inside it.
+      const client =
+        this.embeddings instanceof RateLimitedEmbeddings
+          ? this.embeddings.wrappedClient
+          : this.embeddings;
+      if (client instanceof FixedDimensionEmbeddings && client.allowTruncate) {
         this.modelDimension = Math.min(modelDimension, this.dbDimension);
       } else {
         this.modelDimension = modelDimension;
@@ -566,6 +569,7 @@ export class VectorIndex {
     return createEmbeddingModel(config.modelSpec, {
       requestTimeoutMs: this.config.embeddings.requestTimeoutMs,
       vectorDimension,
+      config: this.config.embeddings,
     });
   }
 
