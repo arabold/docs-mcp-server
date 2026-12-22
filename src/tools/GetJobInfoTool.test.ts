@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { PipelineManager } from "../pipeline/PipelineManager";
 import { type PipelineJob, PipelineJobStatus } from "../pipeline/types";
+import { PageOutcome } from "../scraper/types";
 import { ToolError } from "./errors";
 import { GetJobInfoTool } from "./GetJobInfoTool"; // Updated import
 
@@ -60,6 +61,34 @@ describe("GetJobInfoTool", () => {
     expect(result.job?.startedAt).toBe(mockJob.startedAt?.toISOString());
     expect(result.job?.finishedAt).toBeNull(); // Based on mockJob
     expect(result.job?.error).toBeNull(); // Based on mockJob
+  });
+
+  it("reports a live totalDiscovered of 0 rather than the stored total", async () => {
+    (mockManagerInstance.getJob as Mock).mockResolvedValue({
+      ...mockJob,
+      progress: {
+        pagesScraped: 5,
+        totalPages: 100,
+        totalDiscovered: 0,
+        pagesIndexed: 4,
+        currentUrl: "url1/page5",
+        depth: 1,
+        maxDepth: 3,
+        outcome: PageOutcome.Stored,
+        result: null,
+      },
+      progressPages: 5,
+      progressMaxPages: 50,
+    });
+
+    const result = await getJobInfoTool.execute({ jobId: MOCK_JOB_ID_FOUND });
+
+    expect(result.job?.progress).toEqual({
+      pages: 5,
+      pagesIndexed: 4,
+      totalPages: 50,
+      totalDiscovered: 0,
+    });
   });
 
   it("should throw ToolError if the job is not found", async () => {
