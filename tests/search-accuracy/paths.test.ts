@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EmbeddingRequestSettings } from "./embedding-cache";
 import { cachePaths, storePath, suiteName, suitePaths } from "./paths";
 
 /** Runs a check with the given variables set and every other benchmark variable unset. */
@@ -93,9 +94,14 @@ describe("cachePaths", () => {
 
 describe("storePath", () => {
   const cache = path.resolve("cache");
-  const store = (model: string | null, dimension = 1536, suite = "") =>
+  const store = (
+    model: string | null,
+    dimension = 1536,
+    suite = "",
+    embeddings?: EmbeddingRequestSettings,
+  ) =>
     withEnv({ DOCS_ACCURACY_CACHE_DIR: cache, DOCS_ACCURACY_SUITE: suite }, () =>
-      storePath(model, dimension),
+      storePath(model, dimension, embeddings),
     );
 
   it("gives each embedding model a store of its own", () => {
@@ -112,6 +118,28 @@ describe("storePath", () => {
 
   it("names a model the same way however it is spelled", () => {
     expect(store("text-embedding-3-small")).toBe(store("openai:text-embedding-3-small"));
+  });
+
+  it("gives each set of document request params a store of its own", () => {
+    expect(
+      store("openai:m", 1536, "", {
+        documentRequestParams: { input_type: "search_document" },
+      }),
+    ).not.toBe(store("openai:m"));
+  });
+
+  it("shares a store between runs that differ only in query request params", () => {
+    expect(
+      store("openai:m", 1536, "", {
+        queryRequestParams: { input_type: "search_query" },
+      }),
+    ).toBe(store("openai:m"));
+  });
+
+  it("names request params the same way whatever their key order", () => {
+    expect(store("openai:m", 1536, "", { documentRequestParams: { a: 1, b: 2 } })).toBe(
+      store("openai:m", 1536, "", { documentRequestParams: { b: 2, a: 1 } }),
+    );
   });
 
   it("gives a run that embeds nothing a store without vectors", () => {
