@@ -60,6 +60,8 @@ A result also carries the page URL, the URL its content was retrieved from when 
 
 The `read_page` tool (`ReadPageTool`, backed by `DocumentManagementService.getPageContent`) joins a run of consecutive chunks of one page with the same strategy, so a page reads the same way as a search result. It adds no context. It returns whole chunks up to a character budget and the position to continue from.
 
+With `lineStart`, `lineEnd` or `pattern`, `read_page` reads by line instead: `getPageContent` assembles every chunk of the page once, splits the text on `\n` and selects the lines in a pure helper ([src/store/pageLines.ts](../../src/store/pageLines.ts)). Source code chunks join with no separator and split back to the original text, so their line numbers are the file's own. Other content, such as Markdown, plain text and JSON, is not guaranteed to reassemble to the original text, so its line numbers count lines of the page as stored; Markdown chunks, for example, join with a blank line. Only the selected text leaves the store, which keeps a remote read through `--server-url` as small as a local one.
+
 ## Adding a strategy
 
 Search and `read_page` never join chunks themselves; they hand a page's chunks to its strategy. Supporting a new kind of content therefore means adding a strategy, not changing the search path. A strategy implements `ContentAssemblyStrategy` ([src/store/assembly/types.ts](../../src/store/assembly/types.ts)): `canHandle` claims content types, `selectChunks` picks the chunks that belong in the passage around the matches, and `assembleContent` joins chunks that are already in document order.

@@ -130,6 +130,43 @@ describe("dataRouter", () => {
     expect(pages.hasMore).toBe(false);
   });
 
+  it("rejects line options out of range with BAD_REQUEST", async () => {
+    const read = (options: Record<string, unknown>) =>
+      caller.getPageContent({
+        library: "router-test-lib",
+        version: "1.0.0",
+        pathOrUrl: "/page1",
+        options,
+      });
+    const cases: [label: string, options: Record<string, unknown>][] = [
+      ["lineStart 0", { lineStart: 0 }],
+      ["lineEnd below lineStart", { lineStart: 5, lineEnd: 4 }],
+      ["a 201-character pattern", { pattern: "a".repeat(201) }],
+      ["contextLines 21", { pattern: "a", contextLines: 21 }],
+      ["an invalid regular expression", { pattern: "(" }],
+      ["contextLines without a pattern", { contextLines: 1 }],
+      ["startChunk with a line option", { startChunk: 1, lineStart: 1 }],
+    ];
+
+    for (const [label, options] of cases) {
+      await expect
+        .soft(read(options), label)
+        .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+  });
+
+  it("passes valid line options to the service", async () => {
+    const result = await caller.getPageContent({
+      library: "router-test-lib",
+      version: "1.0.0",
+      pathOrUrl: "/page1",
+      options: { pattern: "SWITCHES", contextLines: 0, maxChars: 500 },
+    });
+
+    expect(result.content).toBe("> Lines 3-3\n3: Beta content about switches");
+    expect(result.lines).toMatchObject({ totalLines: 3, matchCount: 1, nextLine: null });
+  });
+
   it("defaults the chunk explorer limit to 50 when omitted", async () => {
     await docService.addScrapeResult("router-test-lib", "1.0.0", 1, {
       url: "https://example.com/page3",
