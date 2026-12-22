@@ -190,6 +190,32 @@ describe("ListJobsTool", () => {
     });
   });
 
-  // ListJobsTool.ts reads it with `||`, so a live count of 0 falls back to the total.
-  it.todo("reports a live totalDiscovered of 0 rather than the stored total");
+  it("reports a live totalDiscovered of 0 rather than the stored total", async () => {
+    (mockManagerInstance.getJobs as Mock).mockResolvedValue([
+      {
+        ...mockJobs[1],
+        progress: {
+          pagesScraped: 5,
+          totalPages: 100,
+          totalDiscovered: 0,
+          pagesIndexed: 4,
+          currentUrl: "url2/page5",
+          depth: 1,
+          maxDepth: 3,
+          outcome: PageOutcome.Stored,
+          result: null,
+        },
+        progressMaxPages: 50,
+      },
+    ]);
+
+    const result = await listJobsTool.execute({});
+
+    expect(result.jobs[0]?.progress).toEqual({
+      pages: 5,
+      pagesIndexed: 4,
+      totalPages: 50,
+      totalDiscovered: 0,
+    });
+  });
 });

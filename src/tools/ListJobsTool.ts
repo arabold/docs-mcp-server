@@ -60,7 +60,7 @@ export class ListJobsTool {
                 pagesIndexed:
                   job.progress?.pagesIndexed ?? job.progressPagesIndexed ?? null,
                 totalPages: job.progressMaxPages,
-                totalDiscovered: job.progress?.totalDiscovered || job.progressMaxPages,
+                totalDiscovered: job.progress?.totalDiscovered ?? job.progressMaxPages,
               }
             : undefined,
         updatedAt: job.updatedAt?.toISOString(),
