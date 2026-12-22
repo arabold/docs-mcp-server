@@ -1,6 +1,6 @@
 # Grounded Docs MCP Server
 
-Grounded Docs gives your AI coding assistant a documentation index that matches the library versions you use. It fetches documentation from websites, GitHub repositories, npm, PyPI and local folders, and serves search over the Model Context Protocol (MCP), a command line and a web UI. Your assistant answers from that documentation instead of from what it remembers.
+Grounded Docs gives your AI coding assistant a documentation index that matches the library versions you use. It fetches documentation from websites, GitHub, Gitea and Forgejo repositories, npm, PyPI and local folders, and serves search over the Model Context Protocol (MCP), a command line and a web UI. Your assistant answers from that documentation instead of from what it remembers.
 
 It is an open-source alternative to Context7, Nia and Ref.Tools.
 
@@ -8,7 +8,7 @@ It is an open-source alternative to Context7, Nia and Ref.Tools.
 
 ## Features
 
-- Indexes websites, GitHub repositories, npm and PyPI packages, local folders and archives (ZIP, TAR).
+- Indexes websites, GitHub, Gitea and Forgejo repositories, npm and PyPI packages, local folders and archives (ZIP, TAR).
 - Reads HTML, Markdown, PDF, Office and OpenDocument files, EPUB, Jupyter notebooks, source code and more. See [Supported Formats](docs/concepts/supported-formats.md).
 - Stores each library version separately, so a search targets the version your project uses.
 - Combines full-text search with optional vector search through OpenAI, Ollama, Gemini, Vertex AI, AWS Bedrock, Azure OpenAI or any OpenAI-compatible server.

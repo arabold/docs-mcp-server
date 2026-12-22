@@ -268,6 +268,8 @@ describe("loadConfig", () => {
       ["scraper.security.fileAccess.allowedRoots", ["$DOCUMENTS"]],
       ["scraper.security.fileAccess.followSymlinks", false],
       ["scraper.security.fileAccess.includeHidden", false],
+      // No host is scraped as a Gitea or Forgejo host until one is listed.
+      ["scraper.gitea.hosts", []],
     ];
 
     for (const [setting, expected] of cases) {
@@ -360,6 +362,50 @@ describe("loadConfig", () => {
       "$DOCUMENTS",
       "/srv/docs",
     ]);
+  });
+
+  describe("scraper.gitea.hosts", () => {
+    it("reads comma-separated hosts from the environment, lower-cased", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", "a.example,B.example:3000");
+
+      expect(loadWithoutFile().scraper.gitea.hosts).toEqual([
+        "a.example",
+        "b.example:3000",
+      ]);
+    });
+
+    it("reads a JSON array from the environment and a list from the config file", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", '["a.example","b.example"]');
+      expect(loadWithoutFile().scraper.gitea.hosts).toEqual(["a.example", "b.example"]);
+
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", undefined);
+      const configPath = writeConfigFile(
+        "gitea.yaml",
+        "scraper:\n  gitea:\n    hosts:\n      - git.example.org\n      - Forge.example.org:8443\n",
+      );
+      expect(loadConfig({}, { configPath }).scraper.gitea.hosts).toEqual([
+        "git.example.org",
+        "forge.example.org:8443",
+      ]);
+    });
+
+    it("rejects a value with a scheme, path or user info, naming the setting", () => {
+      const invalid = [
+        "https://git.example.org",
+        "git.example.org/owner",
+        "user@git.example.org",
+        "*.example.org",
+        "git.example.org:port",
+        "git example.org",
+      ];
+
+      for (const value of invalid) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", value);
+        expect
+          .soft(() => loadWithoutFile(), value)
+          .toThrow(/scraper\.gitea\.hosts entry/);
+      }
+    });
   });
 
   it("reads every setting from a DOCS_MCP_ environment variable named after its path", () => {

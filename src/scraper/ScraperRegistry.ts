@@ -2,6 +2,10 @@ import type { AppConfig } from "../utils/config";
 import { ScraperError } from "../utils/errors";
 import { logger } from "../utils/logger";
 import { validateUrl } from "../utils/url";
+import {
+  GiteaScraperStrategy,
+  isGiteaRepositoryUrl,
+} from "./strategies/GiteaScraperStrategy";
 import { GitHubScraperStrategy } from "./strategies/GitHubScraperStrategy";
 import { LocalFileStrategy } from "./strategies/LocalFileStrategy";
 import { NpmScraperStrategy } from "./strategies/NpmScraperStrategy";
@@ -51,6 +55,13 @@ export class ScraperRegistry {
     if (isGitHubUrl(url)) {
       logger.debug(`Using strategy "GitHubScraperStrategy" for URL: ${url}`);
       return new GitHubScraperStrategy(this.config);
+    }
+
+    // Only hosts the operator listed: a Gitea host cannot be told from a
+    // website by its URL, and its token must not reach any other host.
+    if (isGiteaRepositoryUrl(url, this.config.scraper.gitea.hosts)) {
+      logger.debug(`Using strategy "GiteaScraperStrategy" for URL: ${url}`);
+      return new GiteaScraperStrategy(this.config);
     }
 
     if (isWebUrl(url)) {
