@@ -1,0 +1,62 @@
+# Corpus of the public-code suite of the search accuracy benchmark.
+#
+# Source code of two Java and two Go libraries, each pinned to a commit, with the
+# README of the project (and, for gin, its documentation page). A golden page is the
+# file's path in its repository, such as `gson/src/main/java/com/google/gson/Gson.java`.
+#
+# Licenses (SPDX), read from each repository at the pinned commit:
+#   - google/gson     Apache-2.0
+#   - jhy/jsoup       MIT
+#   - spf13/cobra     Apache-2.0
+#   - gin-gonic/gin   MIT
+# The golden set quotes short passages of these projects (code and comments) to label
+# the passages that answer a query. The quotes stay under the licenses of their
+# projects; the checkouts are downloaded into the cache and never committed.
+#
+# Excluded everywhere: tests, test data, examples, build output, changelogs and
+# project administration files. Hidden files and directories (names starting with a dot) are not indexed.
+#
+# Select this suite with DOCS_ACCURACY_SUITE=public-code. See ../../README.md.
+
+sources:
+  - library: gson
+    repository: https://github.com/google/gson.git
+    revision: b222bd63834fe33649c621ecf25b8b1d1f9b0640
+    root: .
+    include:
+      - README.md
+      - gson/src/main/java/**/*.java
+    license: Apache-2.0
+
+  - library: jsoup
+    repository: https://github.com/jhy/jsoup.git
+    revision: d90d57521d931db7bf7ee464a4c0a1a9293db088
+    root: .
+    include:
+      - README.md
+      - src/main/java/**/*.java
+    license: MIT
+
+  - library: cobra
+    repository: https://github.com/spf13/cobra.git
+    revision: adbc8813901bba65827259daa8e22ff94ec1f30e
+    root: .
+    include:
+      - README.md
+      - "**/*.go"
+      - "!**/*_test.go"
+      - "!**/testdata/**"
+    license: Apache-2.0
+
+  - library: gin
+    repository: https://github.com/gin-gonic/gin.git
+    revision: eb4d4b52e5a0cf794e915ac2a62f0b0e3c631fa8
+    root: .
+    include:
+      - README.md
+      - docs/doc.md
+      - "**/*.go"
+      - "!**/*_test.go"
+      - "!**/testdata/**"
+      - "!examples/**"
+    license: MIT

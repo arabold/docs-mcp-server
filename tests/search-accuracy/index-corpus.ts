@@ -53,6 +53,9 @@ export function benchmarkConfig(
   result.app.storePath = storeDir;
   result.scraper.security.fileAccess.mode = "allowedRoots";
   result.scraper.security.fileAccess.allowedRoots = [corpusDir];
+  // A checkout root can hold `.git` and the checkout marker; neither may be indexed.
+  result.scraper.security.fileAccess.includeHidden = false;
+  result.scraper.security.fileAccess.followSymlinks = false;
   // One page at a time, so chunks get the same row ids on every run. Search
   // breaks score ties by row order, so concurrent indexing would let timing
   // (a slow embedding request, say) change the ranking.

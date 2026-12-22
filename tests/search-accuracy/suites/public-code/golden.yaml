@@ -1,0 +1,1237 @@
+# Golden set of the public-code suite of the search accuracy benchmark. See ../../README.md.
+#
+# 110 queries over the four public repositories pinned in corpus.yaml: 30 each for gson and
+# jsoup (Java) and 25 each for cobra and gin (Go). Every style makes up about a quarter of the set. At
+# least two thirds of the queries of every library are answered by a source file (.java,
+# .go), the rest by the README (and, for gin, docs/doc.md). A page is the file's path in its
+# repository.
+#
+# Each query names the passage(s) that answer it. Grade 3 answers the query directly, 2
+# answers part of it, and 1 is useful context. Passages are matched word by word, ignoring
+# case, punctuation and Markdown syntax, so a code passage is its identifiers and keywords
+# in order. Every passage sits whole in one searchable chunk of its page, as the Java and Go
+# parsers chunk the sources, and on no other page. Question and agent-request queries
+# describe the need without reusing most of the passage's words; identifier queries name a
+# symbol of the code.
+#
+# The passages quote short pieces of the code, comments and READMEs of these projects:
+#   gson (https://github.com/google/gson), Apache License 2.0
+#     (https://github.com/google/gson/blob/b222bd63834fe33649c621ecf25b8b1d1f9b0640/LICENSE)
+#     Copyright (C) 2008 Google Inc.
+#   jsoup (https://github.com/jhy/jsoup), MIT License
+#     (https://github.com/jhy/jsoup/blob/d90d57521d931db7bf7ee464a4c0a1a9293db088/LICENSE)
+#     Copyright (c) 2009-2026 Jonathan Hedley
+#   cobra (https://github.com/spf13/cobra), Apache License 2.0
+#     (https://github.com/spf13/cobra/blob/adbc8813901bba65827259daa8e22ff94ec1f30e/LICENSE.txt)
+#     Copyright 2013-2023 The Cobra Authors
+#   gin (https://github.com/gin-gonic/gin), MIT License
+#     (https://github.com/gin-gonic/gin/blob/eb4d4b52e5a0cf794e915ac2a62f0b0e3c631fa8/LICENSE)
+#     Copyright (c) 2014-present Manuel Martínez-Almeida
+
+status: draft
+notes: "Written by a language model from the indexed chunks of the corpus and checked by script: every passage is in one searchable chunk of its page and on no other page, and question and agent-request queries do not reuse most of their passage's words. Change status to reviewed once a person has read every query and its passages."
+queries:
+  - id: gson-001
+    library: gson
+    query: pretty print json output
+    intent: how-to
+    style: keywords
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "Configures Gson to output JSON that fits in a page for pretty printing. This option only affects JSON serialization."
+
+  - id: gson-002
+    library: gson
+    query: register custom type adapter
+    intent: how-to
+    style: keywords
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "Configures Gson for custom serialization or deserialization. This method combines the registration of a {@link TypeAdapter}, {@link InstanceCreator}, {@link JsonSerializer}, and a {@link JsonDeserializer}."
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 2
+        text: "Registers a factory for type adapters. Registering a factory is useful when the type adapter needs to be configured based on the type of the field being processed."
+
+  - id: gson-003
+    library: gson
+    query: lenient mode accepted syntax
+    intent: conceptual
+    style: keywords
+    passages:
+      - page: gson/src/main/java/com/google/gson/stream/JsonReader.java
+        grade: 3
+        text: "In lenient mode, all input that is accepted in legacy strict mode is accepted in addition to the following departures from RFC 8259:"
+      - page: gson/src/main/java/com/google/gson/stream/JsonReader.java
+        grade: 2
+        text: "End of line comments starting with {@code //} or {@code #} and ending with a newline character."
+
+  - id: gson-004
+    library: gson
+    query: custom date format pattern
+    intent: how-to
+    style: keywords
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "Configures Gson to serialize {@code Date} objects according to the pattern provided. You can call this method or {@link #setDateFormat(int, int)} multiple times, but only the last invocation will be used to decide the serialization format."
+
+  - id: gson-005
+    library: gson
+    query: duplicate json field name conflict
+    intent: troubleshooting
+    style: keywords
+    passages:
+      - page: gson/src/main/java/com/google/gson/internal/bind/ReflectiveTypeAdapterFactory.java
+        grade: 3
+        text: "Class declaringType.getName() declares multiple JSON fields named duplicateName; conflict is caused by fields ReflectionHelper.fieldToString(field1) and ReflectionHelper.fieldToString(field2) + \"\\nSee \" + TroubleshootingGuide.createUrl(\"duplicate-fields\")"
+
+  - id: gson-006
+    library: gson
+    query: kotlin non-null types default arguments
+    intent: conceptual
+    style: keywords
+    passages:
+      - page: README.md
+        grade: 3
+        text: "Using it with other JVM languages such as Kotlin or Scala might work fine in many cases, but language-specific features such as Kotlin's non-`null` types or constructors with default arguments are not supported."
+
+  - id: gson-007
+    library: gson
+    query: GsonBuilder.serializeNulls
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "Configures Gson to serialize null fields. By default, Gson omits all fields that are null during serialization."
+      - page: gson/src/main/java/com/google/gson/stream/JsonWriter.java
+        grade: 2
+        text: "Sets whether object members are serialized when their value is null. This has no impact on array elements. The default is true."
+
+  - id: gson-008
+    library: gson
+    query: TypeToken.getParameterized
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: gson/src/main/java/com/google/gson/reflect/TypeToken.java
+        grade: 3
+        text: "Gets a type literal for the parameterized type represented by applying {@code typeArguments} to {@code rawType}. This is mainly intended for situations where the type arguments are not available at compile time."
+
+  - id: gson-009
+    library: gson
+    query: JsonReader.skipValue
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: gson/src/main/java/com/google/gson/stream/JsonReader.java
+        grade: 3
+        text: "Skips the next value recursively. This method is intended for use when the JSON token stream contains unrecognized or unhandled values."
+
+  - id: gson-010
+    library: gson
+    query: Gson.getDelegateAdapter
+    intent: how-to
+    style: identifier
+    passages:
+      - page: gson/src/main/java/com/google/gson/Gson.java
+        grade: 3
+        text: "This feature is typically used when you want to register a type adapter that does a little bit of work but then delegates further processing to the Gson default type adapter."
+
+  - id: gson-011
+    library: gson
+    query: TypeAdapter.nullSafe
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: gson/src/main/java/com/google/gson/TypeAdapter.java
+        grade: 3
+        text: "This wrapper method is used to make a type adapter null tolerant. In general, a type adapter is required to handle nulls in write and read methods."
+
+  - id: gson-012
+    library: gson
+    query: GsonBuilder.excludeFieldsWithoutExposeAnnotation
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "Configures Gson to exclude all fields from consideration for serialization and deserialization that do not have the {@link com.google.gson.annotations.Expose} annotation."
+      - page: gson/src/main/java/com/google/gson/annotations/Expose.java
+        grade: 2
+        text: "This annotation has no effect unless you build {@link com.google.gson.Gson} with a {@link com.google.gson.GsonBuilder} and invoke {@link com.google.gson.GsonBuilder#excludeFieldsWithoutExposeAnnotation()} method."
+
+  - id: gson-013
+    library: gson
+    query: What should I do when Gson cannot instantiate a class while deserializing?
+    intent: troubleshooting
+    style: question
+    passages:
+      - page: gson/src/main/java/com/google/gson/internal/ConstructorConstructor.java
+        grade: 3
+        text: "Unable to create instance of rawType. Registering an InstanceCreator or a TypeAdapter for this type, or adding a no-args constructor may fix this problem."
+
+  - id: gson-014
+    library: gson
+    query: How can I leave a property out only when parsing JSON, but keep it in the output?
+    intent: how-to
+    style: question
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "Configures Gson to apply the passed in exclusion strategy during deserialization. If this method is invoked numerous times with different exclusion strategy objects then the exclusion strategies that were added will be applied as a disjunction rule."
+      - page: gson/src/main/java/com/google/gson/annotations/Expose.java
+        grade: 2
+        text: "If {@code true}, the field marked with this annotation is deserialized from the JSON. If {@code false}, the field marked with this annotation is skipped during deserialization. Defaults to {@code true}."
+
+  - id: gson-015
+    library: gson
+    query: How does an adapter bound to a base class and all its subclasses differ from one bound to one exact type?
+    intent: comparison
+    style: question
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "If a type adapter is registered for a specific type in the type hierarchy, it will be invoked instead of the one registered for the type hierarchy."
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 2
+        text: "And when registering an adapter for a class which has subclasses, you might also want to register the adapter for subclasses, or use {@link #registerTypeHierarchyAdapter(Class, Object)} instead."
+
+  - id: gson-016
+    library: gson
+    query: What happens if the JSON holds a fractional number where my code asks for a whole number?
+    intent: troubleshooting
+    style: question
+    passages:
+      - page: gson/src/main/java/com/google/gson/stream/JsonReader.java
+        grade: 3
+        text: "If the next token is a string, this method will attempt to parse it as an int. If the next token's numeric value cannot be exactly represented by a Java {@code int}, this method throws."
+
+  - id: gson-017
+    library: gson
+    query: Is this library a wise pick for a mobile application, and what is the alternative?
+    intent: comparison
+    style: question
+    passages:
+      - page: README.md
+        grade: 3
+        text: "Gson is not a recommended library for interacting with JSON on Android. The open-ended reflection in the Gson runtime doesn't play nicely with shrinking/optimization/obfuscation passes that Android release apps should perform."
+
+  - id: gson-018
+    library: gson
+    query: Which Java release is required by the 2.12 line?
+    intent: api-lookup
+    style: question
+    passages:
+      - page: README.md
+        grade: 3
+        text: "Gson 2.12.0 and newer: Java 8 Gson 2.9.0 to 2.11.0: Java 7 Gson 2.8.9 and older: Java 6"
+
+  - id: gson-019
+    library: gson
+    query: Our API returns a field as "user_name", and some older clients still send "login" or "uname", but the Java field is called userName. I annotated it with @SerializedName and want to understand how Gson settles on the JSON key for that field when the annotation is present, and where the additional accepted names come from.
+    intent: conceptual
+    style: agent-request
+    passages:
+      - page: gson/src/main/java/com/google/gson/internal/bind/ReflectiveTypeAdapterFactory.java
+        grade: 3
+        text: "SerializedName annotation = f.getAnnotation(SerializedName.class); if (annotation == null) { fieldName = fieldNamingPolicy.translateName(f); alternates = fieldNamingPolicy.alternateNames(f); } else { fieldName = annotation.value(); alternates = Arrays.asList(annotation.alternate()); }"
+
+  - id: gson-020
+    library: gson
+    query: While wiring Gson into our service I tried registering my own adapter for plain java.lang.Object so every untyped value goes through our audit logging, but the builder fails right at startup. Why does Gson refuse that registration, and which exception is thrown?
+    intent: troubleshooting
+    style: agent-request
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "if (hasNonOverridableAdapter(type)) { throw new IllegalArgumentException( \"Cannot override built-in adapter for \" + type); }"
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 2
+        text: "Whether the type has a built-in adapter which cannot be overridden. private static boolean hasNonOverridableAdapter(Type type) { return type == Object.class;"
+
+  - id: gson-021
+    library: gson
+    query: Our JavaScript frontend rounds the 64-bit ids that the Java backend returns, because numbers above 2^53 lose precision in the browser. Which Gson builder setting changes how long values are written to the JSON, and what do I pass to it?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 3
+        text: "Configures Gson to apply a specific serialization policy for {@code Long} and {@code long} objects. @param serializationPolicy the particular policy to use for serializing longs."
+      - page: gson/src/main/java/com/google/gson/LongSerializationPolicy.java
+        grade: 2
+        text: "Defines the expected format for a {@code long} or {@code Long} type when it is serialized."
+
+  - id: gson-022
+    library: gson
+    query: I'm handing JsonParser a JsonReader that another part of the code already configured, and I'm not sure whether it is strict or lenient. Does the parser respect the reader's setting, and is the reader left the way I gave it once parsing is done?
+    intent: conceptual
+    style: agent-request
+    passages:
+      - page: gson/src/main/java/com/google/gson/JsonParser.java
+        grade: 3
+        text: "If the {@linkplain JsonReader#getStrictness() strictness of the reader} is {@link Strictness#STRICT}, that strictness will be used for parsing. Otherwise the strictness will be temporarily changed to {@link Strictness#LENIENT} and will be restored once this method returns."
+
+  - id: gson-023
+    library: gson
+    query: A partner system sends dates in a format that none of our configured Gson patterns match, and the ISO fallback fails as well. What does the date adapter do in that case, and what kind of exception ends up in our logs?
+    intent: troubleshooting
+    style: agent-request
+    passages:
+      - page: gson/src/main/java/com/google/gson/internal/bind/DefaultDateTypeAdapter.java
+        grade: 3
+        text: "catch (ParseException ignored) { // OK: try the next format } finally { dateFormat.setTimeZone(originalTimeZone); } } } try { return ISO8601Utils.parseFully(s); } catch (ParseException e) { throw new JsonSyntaxException( \"Failed parsing '\" + s + \"' as Date; at path \" + in.getPreviousPath(), e); }"
+
+  - id: gson-024
+    library: gson
+    query: I'm assembling a JSON response by hand with Gson's object type instead of a POJO. Which method adds a named entry to it, and what gets stored when I pass a Java null as the value?
+    intent: api-lookup
+    style: agent-request
+    passages:
+      - page: gson/src/main/java/com/google/gson/JsonObject.java
+        grade: 3
+        text: "Adds a member, which is a name-value pair, to self. The name must be a String, but the value can be an arbitrary {@link JsonElement}, thereby allowing you to build a full tree of JsonElements rooted at this node."
+      - page: gson/src/main/java/com/google/gson/JsonObject.java
+        grade: 2
+        text: "members.put(property, value == null ? JsonNull.INSTANCE : value);"
+
+  - id: gson-025
+    library: gson
+    query: We deserialize into a third-party class that has no default constructor, and Gson cannot build it. Is there a way for Gson to create such instances anyway, and what should I warn the team about before we rely on it?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: README.md
+        grade: 3
+        text: "Gson can use the `Unsafe` class to create instances of classes without a no-args constructor."
+      - page: README.md
+        grade: 3
+        text: "However, care should be taken when relying on this. `Unsafe` is not available in all environments and its usage has some pitfalls, see `GsonBuilder.disableJdkUnsafe()`."
+
+  - id: gson-026
+    library: gson
+    query: Can several threads share one streaming JSON parser safely?
+    intent: conceptual
+    style: question
+    passages:
+      - page: gson/src/main/java/com/google/gson/JsonStreamParser.java
+        grade: 3
+        text: "This class is conditionally thread-safe (see Item 70, Effective Java second edition). To properly use this class across multiple threads, you will need to add some external synchronization."
+
+  - id: gson-027
+    library: gson
+    query: On our entity classes only the fields I tag explicitly should be written to and read from JSON; everything else must be ignored. What annotation do I use, and what do I have to do when creating the Gson instance for it to take effect?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: gson/src/main/java/com/google/gson/annotations/Expose.java
+        grade: 3
+        text: "This annotation has no effect unless you build {@link com.google.gson.Gson} with a {@link com.google.gson.GsonBuilder} and invoke {@link com.google.gson.GsonBuilder#excludeFieldsWithoutExposeAnnotation()} method."
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 2
+        text: "Configures Gson to exclude all fields from consideration for serialization and deserialization that do not have the {@link com.google.gson.annotations.Expose} annotation."
+
+  - id: gson-028
+    library: gson
+    query: JsonNull INSTANCE singleton
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: gson/src/main/java/com/google/gson/JsonNull.java
+        grade: 3
+        text: "Singleton for {@code JsonNull}. @since 1.8 */ public static final JsonNull INSTANCE = new JsonNull();"
+
+  - id: gson-029
+    library: gson
+    query: serialize long as quoted string
+    intent: how-to
+    style: keywords
+    passages:
+      - page: gson/src/main/java/com/google/gson/LongSerializationPolicy.java
+        grade: 3
+        text: "Serializes a long value as a quoted string. For example, assume an object has a long field named \"f\" then the serialized output would be: {@code {\"f\":\"123\"}}"
+      - page: gson/src/main/java/com/google/gson/GsonBuilder.java
+        grade: 2
+        text: "Configures Gson to apply a specific serialization policy for {@code Long} and {@code long} objects. @param serializationPolicy the particular policy to use for serializing longs."
+
+  - id: gson-030
+    library: gson
+    query: limits numbers parsed from json extremely large performance
+    intent: conceptual
+    style: keywords
+    passages:
+      - page: gson/src/main/java/com/google/gson/internal/NumberLimits.java
+        grade: 3
+        text: "This class enforces limits on numbers parsed from JSON to avoid potential performance problems when extremely large numbers are used."
+
+  - id: jsoup-001
+    library: jsoup
+    query: Which web standard does the library follow, and will broken markup end up as the tree a browser would build?
+    intent: conceptual
+    style: question
+    passages:
+      - page: README.md
+        grade: 3
+        text: "jsoup implements the WHATWG HTML5 specification, and parses HTML to the same DOM as modern browsers."
+
+  - id: jsoup-002
+    library: jsoup
+    query: Our scraper library is going into an Android app, and the build complains about Java 8 APIs that jsoup uses. Which build setting does the project say to switch on so they work on older devices?
+    intent: troubleshooting
+    style: agent-request
+    passages:
+      - page: README.md
+        grade: 3
+        text: "When used in Android projects, core library desugaring with the NIO specification should be enabled to support Java 8+ features."
+
+  - id: jsoup-003
+    library: jsoup
+    query: jsoup maven dependency coordinates
+    intent: how-to
+    style: keywords
+    passages:
+      - page: README.md
+        grade: 3
+        text: "<groupId>org.jsoup</groupId> <artifactId>jsoup</artifactId> <version>1.23.2</version>"
+
+  - id: jsoup-004
+    library: jsoup
+    query: How should I reference this parsing project in an academic paper?
+    intent: how-to
+    style: question
+    passages:
+      - page: README.md
+        grade: 3
+        text: "If you use jsoup in research or technical documentation, you can cite it as:"
+
+  - id: jsoup-005
+    library: jsoup
+    query: How do I sanitize user-submitted markup so that only approved elements remain?
+    intent: how-to
+    style: question
+    passages:
+      - page: src/main/java/org/jsoup/Jsoup.java
+        grade: 3
+        text: "Get safe HTML from untrusted input HTML, by parsing input HTML and filtering it through an allow-list of safe tags and attributes."
+      - page: src/main/java/org/jsoup/safety/Safelist.java
+        grade: 2
+        text: "Safelists define what HTML (elements and attributes) to allow through a {@link Cleaner}. Everything else is removed."
+
+  - id: jsoup-006
+    library: jsoup
+    query: Cleaner.isValidBodyHtml
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: src/main/java/org/jsoup/safety/Cleaner.java
+        grade: 3
+        text: "Determines if the input document's <b>body HTML</b> is valid, against the safelist. It is considered valid if all the tags and attributes in the input HTML are allowed by the safelist."
+      - page: src/main/java/org/jsoup/Jsoup.java
+        grade: 2
+        text: "Test if the input body HTML has only tags and attributes allowed by the Safelist. Useful for form validation."
+
+  - id: jsoup-007
+    library: jsoup
+    query: Which prebuilt allow-list marks outbound anchors as untrusted for crawlers, and which one leaves that to me?
+    intent: comparison
+    style: question
+    passages:
+      - page: src/main/java/org/jsoup/safety/Safelist.java
+        grade: 3
+        text: "Links (<code>a</code> elements) can point to <code>http, https, ftp, mailto</code>, and have an enforced <code>rel=nofollow</code> attribute if they link offsite (as indicated by the specified base URI)."
+      - page: src/main/java/org/jsoup/safety/Safelist.java
+        grade: 3
+        text: "Links do not have an enforced <code>rel=nofollow</code> attribute, but you can add that if desired."
+
+  - id: jsoup-008
+    library: jsoup
+    query: Safelist.preserveRelativeLinks
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: src/main/java/org/jsoup/safety/Safelist.java
+        grade: 3
+        text: "Configure this Safelist to preserve relative links in an element's URL attribute, or convert them to absolute links."
+      - page: src/main/java/org/jsoup/safety/Safelist.java
+        grade: 2
+        text: "By default, this is <b>false</b>: URLs will be made absolute (e.g. start with an allowed protocol, like e.g. {@code http://}."
+
+  - id: jsoup-009
+    library: jsoup
+    query: Why do my hyperlinks and image sources vanish after sanitising when I never give an origin address?
+    intent: troubleshooting
+    style: question
+    passages:
+      - page: src/main/java/org/jsoup/Jsoup.java
+        grade: 3
+        text: "Note that as this method does not take a base href URL to resolve attributes with relative URLs against, those URLs will be removed, unless the input HTML contains a {@code <base href> tag}."
+
+  - id: jsoup-010
+    library: jsoup
+    query: force attribute value on every anchor tag
+    intent: how-to
+    style: keywords
+    passages:
+      - page: src/main/java/org/jsoup/safety/Safelist.java
+        grade: 3
+        text: "Add an enforced attribute to a tag. An enforced attribute will always be added to the element. If the element already has the attribute set, it will be overridden with this value."
+
+  - id: jsoup-011
+    library: jsoup
+    query: Our crawler sometimes hangs on slow servers, and I never configured a timeout on the connection. How long does jsoup wait by default before giving up, and can that limit be switched off?
+    intent: api-lookup
+    style: agent-request
+    passages:
+      - page: src/main/java/org/jsoup/Connection.java
+        grade: 3
+        text: "<p>The default timeout is <b>30 seconds</b> (30,000 millis). A timeout of zero is treated as an infinite timeout.</p>"
+
+  - id: jsoup-012
+    library: jsoup
+    query: max response size bytes truncate body
+    intent: api-lookup
+    style: keywords
+    passages:
+      - page: src/main/java/org/jsoup/Connection.java
+        grade: 3
+        text: "Set the maximum bytes to read from the (uncompressed) connection into the body, before the connection is closed, and the input truncated (i.e. the body content will be trimmed). <b>The default maximum is 2MB</b>."
+
+  - id: jsoup-013
+    library: jsoup
+    query: After a 303 versus a 307 reply, does the follow-up call keep using the original verb?
+    intent: comparison
+    style: question
+    passages:
+      - page: src/main/java/org/jsoup/helper/HttpConnection.java
+        grade: 3
+        text: "case 301: // Moved Permanently case 302: // Found return method == Method.POST ? Method.GET : method; case 303: // See Other return method == Method.HEAD ? Method.HEAD : Method.GET; case 307: // Temporary Redirect case 308: // Permanent Redirect return method;"
+
+  - id: jsoup-014
+    library: jsoup
+    query: A misconfigured server keeps redirecting our fetcher in a loop. At what point does jsoup's HTTP client stop following the redirects, and what does it throw when that happens?
+    intent: troubleshooting
+    style: agent-request
+    passages:
+      - page: src/main/java/org/jsoup/helper/HttpConnection.java
+        grade: 3
+        text: "numRedirects = previousResponse.numRedirects + 1; if (numRedirects >= MAX_REDIRECTS) throw new IOException(String.format(\"Too many redirects occurred trying to load URL %s\", previousResponse.url()));"
+
+  - id: jsoup-015
+    library: jsoup
+    query: The site needs a login and then several page fetches in a row. I want to set the user agent, timeout and cookies once and have every following request reuse them. What is jsoup's way to do that?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: src/main/java/org/jsoup/Jsoup.java
+        grade: 3
+        text: "Creates a new {@link Connection} to use as a session. Connection settings (user-agent, timeouts, URL, etc), and cookies will be maintained for the session."
+
+  - id: jsoup-016
+    library: jsoup
+    query: Why does downloading a picture or JSON endpoint throw instead of giving me a parsed page?
+    intent: troubleshooting
+    style: question
+    passages:
+      - page: src/main/java/org/jsoup/Connection.java
+        grade: 3
+        text: "an unrecognised content-type will cause an IOException to be thrown. (This is to prevent producing garbage by attempting to parse a JPEG binary image, for example.)"
+
+  - id: jsoup-017
+    library: jsoup
+    query: Node.absUrl abs:href
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: src/main/java/org/jsoup/nodes/Node.java
+        grade: 3
+        text: "If the attribute value is already absolute (i.e. it starts with a protocol, like <code>http://</code> or <code>https://</code> etc), and it successfully parses as a URL, the attribute is returned directly."
+
+  - id: jsoup-018
+    library: jsoup
+    query: A CMS hands me small HTML snippets, and I want to wrap each one into a complete document that I can query like a normal page. Which jsoup helper does that, and what does the head of the result look like?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: src/main/java/org/jsoup/parser/Parser.java
+        grade: 3
+        text: "@param bodyHtml fragment of HTML * @param baseUri base URI of document (i.e. original fetch location), for resolving relative URLs. * * @return Document, with empty head, and HTML parsed into body"
+
+  - id: jsoup-019
+    library: jsoup
+    query: html parser versus xml parser normalised document simple tree
+    intent: comparison
+    style: keywords
+    passages:
+      - page: src/main/java/org/jsoup/parser/Parser.java
+        grade: 3
+        text: "Create a new XML parser. This parser assumes no knowledge of the incoming tags and does not treat it as HTML, rather creates a simple tree directly from the input."
+      - page: src/main/java/org/jsoup/parser/Parser.java
+        grade: 3
+        text: "Create a new HTML parser. This parser treats input as HTML5, and enforces the creation of a normalised document, based on a knowledge of the semantics of the incoming tags."
+
+  - id: jsoup-020
+    library: jsoup
+    query: Parser.setTrackErrors getErrors
+    intent: how-to
+    style: identifier
+    passages:
+      - page: src/main/java/org/jsoup/parser/Parser.java
+        grade: 3
+        text: "Enable or disable parse error tracking for the next parse. * @param maxErrors the maximum number of errors to track. Set to 0 to disable."
+      - page: src/main/java/org/jsoup/parser/Parser.java
+        grade: 2
+        text: "Retrieve the parse errors, if any, from the last parse. * @return list of parse errors, up to the size of the maximum errors tracked."
+
+  - id: jsoup-021
+    library: jsoup
+    query: When a downloaded page does not declare its encoding in the HTTP headers, how does jsoup work out the charset to decode it with, and which markup does it look at?
+    intent: conceptual
+    style: agent-request
+    passages:
+      - page: src/main/java/org/jsoup/helper/DataUtil.java
+        grade: 3
+        text: "// look for <meta http-equiv=\"Content-Type\" content=\"text/html;charset=gb2312\"> or HTML5 <meta charset=\"gb2312\"> Elements metaElements = doc.select(metaCharset); String foundCharset = null; // if not found, will keep utf-8 as best attempt"
+
+  - id: jsoup-022
+    library: jsoup
+    query: text wholeText normalized whitespace preserved newlines
+    intent: conceptual
+    style: keywords
+    passages:
+      - page: src/main/java/org/jsoup/nodes/Element.java
+        grade: 3
+        text: "Gets the <b>normalized, combined text</b> of this element and all its children. Whitespace is normalized and trimmed."
+      - page: src/main/java/org/jsoup/nodes/Element.java
+        grade: 3
+        text: "Get the decoded text of this element and its children, preserving source whitespace and newlines from text nodes. Unlike {@link #text()}, no separators are inferred around element boundaries; {@code <br>} elements are returned as newlines."
+
+  - id: jsoup-023
+    library: jsoup
+    query: Element.ownText
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: src/main/java/org/jsoup/nodes/Element.java
+        grade: 3
+        text: "Gets the (normalized) text owned by this element only; does not get the combined text of all children."
+
+  - id: jsoup-024
+    library: jsoup
+    query: contains selector case insensitive normalise whitespace
+    intent: conceptual
+    style: keywords
+    passages:
+      - page: src/main/java/org/jsoup/select/Evaluator.java
+        grade: 3
+        text: "public ContainsText(String searchText) { this.searchText = lowerCase(normaliseWhitespace(searchText)); }"
+      - page: src/main/java/org/jsoup/select/Evaluator.java
+        grade: 2
+        text: "public boolean matches(Element root, Element element) { return lowerCase(element.text()).contains(searchText); }"
+
+  - id: jsoup-025
+    library: jsoup
+    query: Document.OutputSettings.prettyPrint
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: src/main/java/org/jsoup/nodes/Document.java
+        grade: 3
+        text: "Get if pretty printing is enabled. Default is true. If disabled, the HTML output methods will not re-format the output, and the output will generally look like the input."
+
+  - id: jsoup-026
+    library: jsoup
+    query: How can I stop jsoup from using the linear-time regex library even though it is present?
+    intent: how-to
+    style: question
+    passages:
+      - page: src/main/java/org/jsoup/helper/Regex.java
+        grade: 3
+        text: "If the {@code com.google.re2j} library is found on the classpath, by default it will be used. You can override this by setting {@code -Djsoup.useRe2j=false} to explicitly disable, and use the JDK regex engine."
+
+  - id: jsoup-027
+    library: jsoup
+    query: HttpConnection DEFAULT_UA
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: src/main/java/org/jsoup/helper/HttpConnection.java
+        grade: 3
+        text: "Many users would get caught by not setting a user-agent and therefore getting different responses on their desktop vs in jsoup, which would otherwise default to {@code Java}. So by default, use a desktop UA."
+
+  - id: jsoup-028
+    library: jsoup
+    query: node source position line column enable tracking before parsing
+    intent: how-to
+    style: keywords
+    passages:
+      - page: src/main/java/org/jsoup/nodes/Range.java
+        grade: 3
+        text: "Line and column coordinates are derived from the line map retained during parsing. To track these positions, enable {@link org.jsoup.parser.Parser#setTrackPosition(boolean)} before parsing."
+      - page: src/main/java/org/jsoup/nodes/Node.java
+        grade: 2
+        text: "Get the source range (start and end positions) in the original input source from which this node was parsed. Position tracking must be enabled prior to parsing the content."
+
+  - id: jsoup-029
+    library: jsoup
+    query: I need to process a huge HTML export that does not fit in memory. Can jsoup parse it as a stream and let me throw away elements once I am done with them, so that memory use stays low?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: src/main/java/org/jsoup/parser/StreamParser.java
+        grade: 3
+        text: "To conserve memory, you can {@link Node#remove() remove()} Elements (or their children) from the DOM during the parse."
+      - page: src/main/java/org/jsoup/parser/StreamParser.java
+        grade: 2
+        text: "This provides a mechanism to parse an input document that would otherwise be too large to fit into memory, yet still providing a DOM interface to the document and its elements."
+
+  - id: jsoup-030
+    library: jsoup
+    query: What happens when an element has the same attribute twice in the HTML source?
+    intent: conceptual
+    style: question
+    passages:
+      - page: src/main/java/org/jsoup/nodes/Attributes.java
+        grade: 3
+        text: "During parsing, attributes in with the same name in an element are deduplicated, according to the configured parser's attribute case-sensitive setting."
+
+  - id: cobra-001
+    library: cobra
+    query: mutually exclusive flags group
+    intent: how-to
+    style: keywords
+    passages:
+      - page: flag_groups.go
+        grade: 3
+        text: "MarkFlagsMutuallyExclusive marks the given flags with annotations so that Cobra errors if the command is invoked with more than one flag from the given set of flags."
+
+  - id: cobra-002
+    library: cobra
+    query: What message do I get when I supply only some of the options that were declared to go together?
+    intent: troubleshooting
+    style: question
+    passages:
+      - page: flag_groups.go
+        grade: 3
+        text: "Sort values, so they can be tested/scripted against consistently. sort.Strings(unset) return fmt.Errorf(\"if any flags in the group [%v] are set they must all be set; missing %v\", flagList, unset)"
+
+  - id: cobra-003
+    library: cobra
+    query: In our CLI, --json and --yaml must not be combined. Once someone has typed --json, I don't want the shell to offer --yaml on the next tab press. Where does cobra take care of that for completion?
+    intent: conceptual
+    style: agent-request
+    passages:
+      - page: flag_groups.go
+        grade: 3
+        text: "If a flag that is mutually exclusive to others is present, we hide the other flags of that group so the shell completion does not suggest them"
+
+  - id: cobra-004
+    library: cobra
+    query: ExactArgs positional argument count
+    intent: api-lookup
+    style: keywords
+    passages:
+      - page: args.go
+        grade: 3
+        text: "ExactArgs returns an error if there are not exactly n args. func ExactArgs(n int) PositionalArgs { return func(cmd *Command, args []string) error { if len(args) != n { return fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))"
+
+  - id: cobra-005
+    library: cobra
+    query: MinimumNArgs
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: args.go
+        grade: 3
+        text: "MinimumNArgs returns an error if there is not at least N args. func MinimumNArgs(n int) PositionalArgs"
+
+  - id: cobra-006
+    library: cobra
+    query: How can I make a command refuse positional input that is not in a predefined whitelist?
+    intent: how-to
+    style: question
+    passages:
+      - page: args.go
+        grade: 3
+        text: "OnlyValidArgs returns an error if there are any positional args that are not in the `ValidArgs` field of `Command`"
+      - page: command.go
+        grade: 2
+        text: "ValidArgs is list of all valid non-flag arguments that are accepted in shell completions"
+
+  - id: cobra-007
+    library: cobra
+    query: In what sequence do the setup, main and cleanup callbacks of a command fire, including the inherited ones?
+    intent: conceptual
+    style: question
+    passages:
+      - page: command.go
+        grade: 3
+        text: "The *Run functions are executed in the following order: PersistentPreRun() PreRun() Run() PostRun() PersistentPostRun() All functions get the same args, the arguments after the command name."
+
+  - id: cobra-008
+    library: cobra
+    query: When a subcommand fails, our CLI prints the error and then dumps the entire usage text, which is noisy. Where does cobra print those two, and which fields on the root command turn them off for every subcommand?
+    intent: troubleshooting
+    style: agent-request
+    passages:
+      - page: command.go
+        grade: 3
+        text: "If root command has SilenceErrors flagged, all subcommands should respect it if !cmd.SilenceErrors && !c.SilenceErrors { c.PrintErrln(cmd.ErrPrefix(), err.Error()) }"
+      - page: command.go
+        grade: 3
+        text: "If root command has SilenceUsage flagged, all subcommands should respect it if !cmd.SilenceUsage && !c.SilenceUsage { c.Println(cmd.UsageString()) }"
+
+  - id: cobra-009
+    library: cobra
+    query: Does registering an extra name for a subcommand make it executable, or does it only appear as a hint in typo messages?
+    intent: comparison
+    style: question
+    passages:
+      - page: command.go
+        grade: 3
+        text: "SuggestFor is an array of command names for which this command will be suggested - similar to aliases but only suggests."
+      - page: command.go
+        grade: 2
+        text: "Aliases is an array of aliases that can be used instead of the first word in Use."
+
+  - id: cobra-010
+    library: cobra
+    query: If both a parent and a child define their own persistent setup callback, does the parent's one still run?
+    intent: comparison
+    style: question
+    passages:
+      - page: cobra.go
+        grade: 3
+        text: "EnableTraverseRunHooks executes persistent pre-run and post-run hooks from all parents. By default this is disabled, which means only the first run hook to be found is executed."
+
+  - id: cobra-011
+    library: cobra
+    query: EnablePrefixMatching
+    intent: conceptual
+    style: identifier
+    passages:
+      - page: cobra.go
+        grade: 3
+        text: "EnablePrefixMatching allows setting automatic prefix matching. Automatic prefix matching can be a dangerous thing to automatically enable in CLI tools. Set this to true to enable it."
+
+  - id: cobra-012
+    library: cobra
+    query: Command.RegisterFlagCompletionFunc already registered
+    intent: how-to
+    style: identifier
+    passages:
+      - page: completions.go
+        grade: 3
+        text: "if _, exists := flagCompletionFunctions[flag]; exists { return fmt.Errorf(\"RegisterFlagCompletionFunc: flag '%s' already registered\", flagName) } flagCompletionFunctions[flag] = f return nil"
+
+  - id: cobra-013
+    library: cobra
+    query: ShellCompDirectiveNoSpace shell trailing space
+    intent: api-lookup
+    style: keywords
+    passages:
+      - page: completions.go
+        grade: 3
+        text: "ShellCompDirectiveNoSpace indicates that the shell should not add a space after the completion even if there is a single completion provided."
+
+  - id: cobra-014
+    library: cobra
+    query: CompletionWithDesc
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: completions.go
+        grade: 3
+        text: "CompletionWithDesc returns a [Completion] with a description by using the TAB delimited format. func CompletionWithDesc(choice string, description string) Completion { return choice + \"\\t\" + description }"
+
+  - id: cobra-015
+    library: cobra
+    query: active help environment variable disable global
+    intent: api-lookup
+    style: keywords
+    passages:
+      - page: active_help.go
+        grade: 3
+        text: "It will always return \"0\" if the global environment variable COBRA_ACTIVE_HELP is set to \"0\"."
+      - page: active_help.go
+        grade: 2
+        text: "GetActiveHelpConfig returns the value of the ActiveHelp environment variable <PROGRAM>_ACTIVE_HELP where <PROGRAM> is the name of the root command in upper case, with all non-ASCII-alphanumeric characters replaced by `_`."
+
+  - id: cobra-016
+    library: cobra
+    query: How can a program print an extra hint message beneath the candidate list when the user presses tab?
+    intent: how-to
+    style: question
+    passages:
+      - page: active_help.go
+        grade: 3
+        text: "AppendActiveHelp adds the specified string to the specified array to be used as ActiveHelp. Such strings will be processed by the completion script and will be shown as ActiveHelp to the user."
+
+  - id: cobra-017
+    library: cobra
+    query: I'm adding a docs command to our CLI that writes one Markdown page for every command and subcommand into ./docs. Which cobra function does that, and are there any caveats I should know about?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: doc/md_docs.go
+        grade: 3
+        text: "GenMarkdownTree will generate a markdown page for this command and all descendants in the directory given. The header may be nil. This function may not work correctly if your command names have `-` in them."
+
+  - id: cobra-018
+    library: cobra
+    query: GenManTreeFromOpts
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: doc/man_docs.go
+        grade: 3
+        text: "GenManTreeFromOpts generates a man page for the command and all descendants. The pages are written to the opts.Path directory."
+
+  - id: cobra-019
+    library: cobra
+    query: MarkZshCompPositionalArgumentFile has no effect
+    intent: troubleshooting
+    style: identifier
+    passages:
+      - page: zsh_completions.go
+        grade: 3
+        text: "MarkZshCompPositionalArgumentFile only worked for zsh and its behavior was not consistent with Bash completion. It has therefore been disabled. Instead, when no other completion is specified, file completion is done by default for every argument."
+
+  - id: cobra-020
+    library: cobra
+    query: typo suggestions did you mean
+    intent: how-to
+    style: keywords
+    passages:
+      - page: README.md
+        grade: 3
+        text: "Intelligent suggestions (`app srver`... did you mean `app server`?) Automatic help generation for commands and flags"
+      - page: command.go
+        grade: 2
+        text: "SuggestionsMinimumDistance defines minimum levenshtein distance to display suggestions. Must be > 0."
+
+  - id: cobra-021
+    library: cobra
+    query: I'm explaining to a new teammate how a CLI built with cobra is put together. What are the basic building blocks, and which part of a typed command line does each of them stand for?
+    intent: conceptual
+    style: agent-request
+    passages:
+      - page: README.md
+        grade: 3
+        text: "Cobra is built on a structure of commands, arguments & flags. **Commands** represent actions, **Args** are things and **Flags** are modifiers for those actions."
+
+  - id: cobra-022
+    library: cobra
+    query: Our root command should accept --verbose everywhere, but --port only makes sense for the serve command. How does cobra let me scope an option to one command versus having all subcommands inherit it?
+    intent: comparison
+    style: agent-request
+    passages:
+      - page: README.md
+        grade: 3
+        text: "A Cobra command can define flags that persist through to children commands and flags that are only available to that command."
+
+  - id: cobra-023
+    library: cobra
+    query: We are starting a new Go CLI and would like the boilerplate for the main file, the root command and the command stubs generated for us. Does cobra have a companion tool for that, and how do I install it?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: README.md
+        grade: 3
+        text: "`cobra-cli` is a command line program to generate cobra applications and command files. It will bootstrap your application scaffolding to rapidly develop a Cobra-based application."
+      - page: README.md
+        grade: 3
+        text: "It can be installed by running: go install github.com/spf13/cobra-cli@latest"
+
+  - id: cobra-024
+    library: cobra
+    query: yaml long strings workaround
+    intent: troubleshooting
+    style: keywords
+    passages:
+      - page: doc/util.go
+        grade: 3
+        text: "Temporary workaround for yaml lib generating incorrect yaml with long strings that do not contain \\n."
+
+  - id: cobra-025
+    library: cobra
+    query: GenBashCompletionV2 bash completion writer
+    intent: api-lookup
+    style: keywords
+    passages:
+      - page: bash_completionsV2.go
+        grade: 3
+        text: "GenBashCompletionV2 generates Bash completion file version 2 and writes it to the passed writer. func (c *Command) GenBashCompletionV2(w io.Writer, includeDesc bool) error { return c.genBashCompletion(w, includeDesc) }"
+
+  - id: gin-001
+    library: gin
+    query: router group common middleware prefix
+    intent: how-to
+    style: keywords
+    passages:
+      - page: routergroup.go
+        grade: 3
+        text: "return &RouterGroup{ Handlers: group.combineHandlers(handlers), basePath: group.calculateAbsolutePath(relativePath), engine: group.engine, }"
+
+  - id: gin-002
+    library: gin
+    query: abort pending handlers middleware chain
+    intent: conceptual
+    style: keywords
+    passages:
+      - page: context.go
+        grade: 3
+        text: "Abort prevents pending handlers from being called. Note that this will not stop the current handler."
+      - page: context.go
+        grade: 2
+        text: "AbortWithStatus calls `Abort()` and writes the headers with the specified status code. For example, a failed attempt to authenticate a request could use: context.AbortWithStatus(401)."
+
+  - id: gin-003
+    library: gin
+    query: don't trust all proxies client IP
+    intent: conceptual
+    style: keywords
+    passages:
+      - page: docs/doc.md
+        grade: 3
+        text: "Gin trusts all proxies by default if you don't specify a trusted proxy using the function above, this is NOT safe."
+      - page: gin.go
+        grade: 2
+        text: "TrustedProxies feature is enabled by default, and it also trusts all proxies by default."
+
+  - id: gin-004
+    library: gin
+    query: static folder route url parameters panic
+    intent: troubleshooting
+    style: keywords
+    passages:
+      - page: routergroup.go
+        grade: 3
+        text: "It panics if relativePath contains URL parameters (: or *)."
+
+  - id: gin-005
+    library: gin
+    query: sonic json library package constant
+    intent: api-lookup
+    style: keywords
+    passages:
+      - page: codec/json/sonic.go
+        grade: 3
+        text: "Package indicates what library is being used for JSON encoding. const Package = \"github.com/bytedance/sonic\""
+
+  - id: gin-006
+    library: gin
+    query: gin required go version prerequisites
+    intent: api-lookup
+    style: keywords
+    passages:
+      - page: README.md
+        grade: 3
+        text: "Go version: Gin requires Go version 1.26 or above"
+
+  - id: gin-007
+    library: gin
+    query: Context.ShouldBindBodyWith
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: context.go
+        grade: 3
+        text: "ShouldBindBodyWith is similar with ShouldBindWith, but it stores the request body into the context, and reuse when it is called again."
+
+  - id: gin-008
+    library: gin
+    query: Engine.SetTrustedProxies
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: gin.go
+        grade: 3
+        text: "If you want to disable this feature, use Engine.SetTrustedProxies(nil), then Context.ClientIP() will return the remote address directly."
+      - page: docs/doc.md
+        grade: 2
+        text: "At the same time, if you don't use any proxy, you can disable this feature by using `Engine.SetTrustedProxies(nil)`, then `Context.ClientIP()` will return the remote address directly to avoid some unnecessary computation."
+
+  - id: gin-009
+    library: gin
+    query: MustBindWith status code 413
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: context.go
+        grade: 3
+        text: "case errors.As(err, &maxBytesErr): c.AbortWithError(http.StatusRequestEntityTooLarge, err).SetType(ErrorTypeBind) //nolint: errcheck default: c.AbortWithError(http.StatusBadRequest, err).SetType(ErrorTypeBind)"
+
+  - id: gin-010
+    library: gin
+    query: BasicAuthForRealm WWW-Authenticate
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: auth.go
+        grade: 3
+        text: "Credentials doesn't match, we return 401 and abort handlers chain. c.Header(\"WWW-Authenticate\", realm) c.AbortWithStatus(http.StatusUnauthorized) return"
+
+  - id: gin-011
+    library: gin
+    query: gin.Dir listDirectory
+    intent: api-lookup
+    style: identifier
+    passages:
+      - page: fs.go
+        grade: 3
+        text: "if listDirectory == true, then it works the same as http.Dir(), otherwise it returns a filesystem that prevents http.FileServer() to list the directory files."
+
+  - id: gin-012
+    library: gin
+    query: json.API Core interface
+    intent: how-to
+    style: identifier
+    passages:
+      - page: codec/json/api.go
+        grade: 3
+        text: "Core the api for json codec. type Core interface { Marshal(v any) ([]byte, error) Unmarshal(data []byte, v any) error MarshalIndent(v any, prefix, indent string) ([]byte, error) NewEncoder(writer io.Writer) Encoder NewDecoder(reader io.Reader) Decoder }"
+
+  - id: gin-013
+    library: gin
+    query: binding.Default method content type
+    intent: conceptual
+    style: identifier
+    passages:
+      - page: binding/binding.go
+        grade: 3
+        text: "Default returns the appropriate Binding instance based on the HTTP method and the content type. func Default(method, contentType string) Binding { if method == http.MethodGet { return Form }"
+
+  - id: gin-014
+    library: gin
+    query: Why does the router panic at startup when I define two routes with different parameter names in the same position?
+    intent: troubleshooting
+    style: question
+    passages:
+      - page: tree.go
+        grade: 3
+        text: "panic(\"'\" + pathSeg + \"' in new path '\" + fullPath + \"' conflicts with existing wildcard '\" + n.path + \"' in existing prefix '\" + prefix + \"'\")"
+
+  - id: gin-015
+    library: gin
+    query: What status does a request end with after the recovery middleware catches a crashing handler by default?
+    intent: troubleshooting
+    style: question
+    passages:
+      - page: recovery.go
+        grade: 3
+        text: "e, ok := err.(error) if !ok { e = fmt.Errorf(\"%v\", err) } c.Error(e) //nolint: errcheck c.AbortWithStatus(http.StatusInternalServerError)"
+
+  - id: gin-016
+    library: gin
+    query: What is the difference between Bind and ShouldBind when the incoming payload is invalid?
+    intent: comparison
+    style: question
+    passages:
+      - page: context.go
+        grade: 3
+        text: "Like c.Bind() but this method does not set the response status code to 400 or abort if input is not valid."
+      - page: context.go
+        grade: 2
+        text: "It writes a 400 error and sets Content-Type header \"text/plain\" in the response if input is not valid."
+
+  - id: gin-017
+    library: gin
+    query: Is it possible to plug in my own JSON encoder at runtime without rebuilding with special flags?
+    intent: how-to
+    style: question
+    passages:
+      - page: docs/doc.md
+        grade: 3
+        text: "Gin support custom json serialization and deserialization logic without using compile tags. 1. Define a custom struct implements the json.Core interface."
+      - page: codec/json/api.go
+        grade: 2
+        text: "Core the api for json codec. type Core interface { Marshal(v any) ([]byte, error) Unmarshal(data []byte, v any) error MarshalIndent(v any, prefix, indent string) ([]byte, error) NewEncoder(writer io.Writer) Encoder NewDecoder(reader io.Reader) Decoder }"
+
+  - id: gin-018
+    library: gin
+    query: Which status codes does the router answer with when it redirects a client to fix a trailing slash for GET versus other verbs?
+    intent: comparison
+    style: question
+    passages:
+      - page: gin.go
+        grade: 3
+        text: "code := http.StatusMovedPermanently // Permanent redirect, request with GET method if req.Method != http.MethodGet { code = http.StatusTemporaryRedirect }"
+
+  - id: gin-019
+    library: gin
+    query: Which operating mode is selected automatically when the environment variable is empty, for example during go test?
+    intent: conceptual
+    style: question
+    passages:
+      - page: mode.go
+        grade: 3
+        text: "if value == \"\" { if flag.Lookup(\"test.v\") != nil { value = TestMode } else { value = DebugMode } }"
+
+  - id: gin-020
+    library: gin
+    query: I want to start a goroutine from a handler that keeps using the request context after the handler has returned. How do I get a safe copy of the context, and which parts of it are cloned or reset?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: context.go
+        grade: 3
+        text: "Copy returns a copy of the current context that can be safely used outside the request's scope. This has to be used when the context has to be passed to a goroutine."
+      - page: context.go
+        grade: 2
+        text: "cp.writermem.ResponseWriter = nil cp.Writer = &cp.writermem cp.index = abortIndex cp.handlers = nil cp.fullPath = c.fullPath"
+
+  - id: gin-021
+    library: gin
+    query: Users upload avatars through a multipart form and I save each file into an uploads folder that may not exist yet. What does gin do about the folder's permissions when I don't specify any?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: context.go
+        grade: 3
+        text: "An optional perm argument specifies the permission bits used when creating the destination directory. If not provided, the default is 0750."
+
+  - id: gin-022
+    library: gin
+    query: While developing I edit my HTML templates all the time. Does gin re-read the template files on every request in debug mode, or do I have to restart the server after each change?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: gin.go
+        grade: 3
+        text: "if IsDebugging() { debugPrintLoadTemplate(templ) engine.HTMLRender = render.HTMLDebug{Glob: pattern, FuncMap: engine.FuncMap, Delims: engine.delims} return }"
+
+  - id: gin-023
+    library: gin
+    query: A client calls an existing URL with the wrong HTTP verb and gets a 405. How does gin answer that instead of a plain 404, and which response header lists the methods that would have worked?
+    intent: troubleshooting
+    style: agent-request
+    passages:
+      - page: gin.go
+        grade: 3
+        text: "c.handlers = engine.allNoMethod c.writermem.Header().Set(\"Allow\", strings.Join(allowed, \", \")) serveError(c, http.StatusMethodNotAllowed, default405Body)"
+
+  - id: gin-024
+    library: gin
+    query: I want health check requests kept out of the access log. What options does gin's logger give me to skip entries, and when would I use a list of paths versus a function?
+    intent: comparison
+    style: agent-request
+    passages:
+      - page: logger.go
+        grade: 3
+        text: "SkipPaths is a URL path array which logs are not written. Optional."
+      - page: logger.go
+        grade: 3
+        text: "Skip is a Skipper that indicates which logs should not be written. Optional. Skip Skipper"
+
+  - id: gin-025
+    library: gin
+    query: My admin routes are protected with gin's built-in basic auth. Inside the handler I need the name of the person who logged in. Where does the middleware keep it, and how do I read it?
+    intent: how-to
+    style: agent-request
+    passages:
+      - page: auth.go
+        grade: 3
+        text: "The user credentials was found, set user's id to key AuthUserKey in this context, the user's id can be read later using c.MustGet(gin.AuthUserKey). c.Set(AuthUserKey, user)"
