@@ -127,12 +127,13 @@ export class FetchUrlTool {
       const rawContent: RawContent = await this.fetcher.fetch(url, fetchOptions);
 
       // A missing page is not an empty one: say so before the pipelines turn
-      // the empty body into a misleading "empty content" error.
+      // the empty body into a misleading "empty content" error. A missing
+      // local file is not an HTTP 404, so only name a 404 for web URLs.
       if (rawContent.status === FetchStatus.NOT_FOUND) {
-        throw new ToolError(
-          `Resource not found (HTTP 404): ${url}`,
-          this.constructor.name,
-        );
+        const reason = url.startsWith("file:")
+          ? "File not found"
+          : "Resource not found (HTTP 404)";
+        throw new ToolError(`${reason}: ${url}`, this.constructor.name);
       }
 
       logger.info("🔄 Processing content...");

@@ -73,6 +73,20 @@ describe("FetchUrlTool", () => {
     );
   });
 
+  it("reports a missing local file as a file, not an HTTP 404", async () => {
+    const url = "file:///missing/notes.txt";
+    fetcher.fetch.mockResolvedValue({
+      content: Buffer.from(""),
+      mimeType: "text/plain",
+      source: url,
+      status: FetchStatus.NOT_FOUND,
+    });
+
+    await expect(fetchUrlTool.execute({ url })).rejects.toThrow(
+      new ToolError(`File not found: ${url}`, "FetchUrlTool"),
+    );
+  });
+
   it("names the bot challenge that answered in place of the page", async () => {
     const url = "https://pypi.org/project/requests/";
     fetcher.fetch.mockRejectedValue(new ChallengeError(url, 200, "fastly"));
