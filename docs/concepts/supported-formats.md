@@ -152,4 +152,4 @@ Detection uses the extension only. DOCX, XLSX, EPUB and the OpenDocument formats
 
 A GitHub scrape fetches only the files its own filter accepts: known text and document extensions, common file names such as `README`, `LICENSE` and `Dockerfile`, a few name patterns such as `.env` files, and any other file whose extension resolves to a `text/*` type. The selected files then go through the pipelines like any other content.
 
-**Code reference:** `TEXT_EXTENSIONS`, `DOCUMENT_EXTENSIONS` and `COMMON_TEXT_FILES` in [src/scraper/strategies/GitHubScraperStrategy.ts](../../src/scraper/strategies/GitHubScraperStrategy.ts)
+**Code reference:** `TEXT_EXTENSIONS`, `DOCUMENT_EXTENSIONS` and `COMMON_TEXT_FILES` in [src/scraper/strategies/repositoryFiles.ts](../../src/scraper/strategies/repositoryFiles.ts)
