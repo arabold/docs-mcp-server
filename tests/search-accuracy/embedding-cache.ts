@@ -2,9 +2,10 @@
  * On-disk embedding cache for the search accuracy benchmark.
  *
  * Every vector the benchmark obtains is stored under the embedding model's
- * identity, the kind of call (document or query, which some providers embed
- * differently) and a hash of the exact text. A run whose vectors are all
- * cached makes no request to the provider.
+ * identity (model, vector dimension and the document request params that change
+ * its vectors), the kind of call (document or query, which some providers embed
+ * differently), the query request params for queries, and a hash of the exact
+ * text. A run whose vectors are all cached makes no request to the provider.
  */
 
 import { createHash } from "node:crypto";
@@ -12,8 +13,17 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { Embeddings } from "@langchain/core/embeddings";
 import type { Database as DatabaseType } from "better-sqlite3";
-import { openDatabase } from "../../src/store/openDatabase";
 import { splitModelSpec } from "../../src/store/embeddings/EmbeddingConfig";
+import {
+  canonicalJson,
+  embeddingIdentity,
+  resolveEmbeddingRequestOptions,
+} from "../../src/store/embeddings/EmbeddingRequestOptions";
+import { openDatabase } from "../../src/store/openDatabase";
+import type { AppConfig } from "../../src/utils/config";
+
+/** The `embeddings` settings that shape requests; only the request params are read. */
+export type EmbeddingRequestSettings = Partial<AppConfig["embeddings"]>;
 
 /**
  * The provider-qualified name of an embedding model, so `text-embedding-3-small`
@@ -27,19 +37,27 @@ export function canonicalModelSpec(modelSpec: string): string {
 }
 
 /**
- * The name that identifies one embedding model and vector dimension in the
- * cache: a readable prefix and a hash that keeps specs that slug alike
- * (`a/b`, `a_b`) apart. Names the model's vector file and its store directory.
+ * The name that identifies one embedding model, vector dimension and set of
+ * document request params in the cache (the identity the server stores with its
+ * index): a readable prefix and a hash that keeps specs that slug alike
+ * (`a/b`, `a_b`) and params apart. Names the vector file and the store directory.
+ * Without document request params the name depends on the model and dimension
+ * alone.
  *
  * @param modelSpec A model specification as configured.
  * @param vectorDimension The dimension vectors are padded to.
+ * @param embeddings The `embeddings` settings; omitted, no request params apply.
  * @returns A name safe to use as a file or directory name.
  */
-export function modelCacheKey(modelSpec: string, vectorDimension: number): string {
+export function modelCacheKey(
+  modelSpec: string,
+  vectorDimension: number,
+  embeddings?: EmbeddingRequestSettings,
+): string {
   const canonical = canonicalModelSpec(modelSpec);
   const slug = canonical.replace(/[^a-zA-Z0-9.-]+/g, "_");
   const hash = createHash("sha256")
-    .update(`${canonical}\0${vectorDimension}`)
+    .update(`${embeddingIdentity(canonical, embeddings)}\0${vectorDimension}`)
     .digest("hex")
     .slice(0, 12);
   return `${slug}-${vectorDimension}-${hash}`;
@@ -55,25 +73,36 @@ export interface EmbeddingCacheStats {
 }
 
 /**
- * Vectors of one embedding model, kept in a SQLite file of their own.
+ * Vectors of one embedding identity, kept in a SQLite file of their own.
  */
 export class EmbeddingCache {
   private readonly db: DatabaseType;
   private readonly select;
   private readonly insert;
+  private readonly labels: Record<EmbeddingKind, string>;
   readonly stats: EmbeddingCacheStats = { hits: 0, misses: 0 };
 
   /**
-   * Opens (or creates) the cache of one model.
+   * Opens (or creates) the cache of one embedding identity.
    *
-   * @param cacheDir Directory holding one file per model.
+   * @param cacheDir Directory holding one file per identity.
    * @param modelSpec The embedding model, e.g. `openai:text-embedding-3-small`.
    * @param vectorDimension The dimension vectors are padded to.
+   * @param embeddings The `embeddings` settings; omitted, no request params apply.
    */
-  constructor(cacheDir: string, modelSpec: string, vectorDimension: number) {
+  constructor(
+    cacheDir: string,
+    modelSpec: string,
+    vectorDimension: number,
+    embeddings?: EmbeddingRequestSettings,
+  ) {
     mkdirSync(cacheDir, { recursive: true });
+    this.labels = kindLabels(modelSpec, embeddings);
     this.db = openDatabase(
-      path.join(cacheDir, `${modelCacheKey(modelSpec, vectorDimension)}.sqlite`),
+      path.join(
+        cacheDir,
+        `${modelCacheKey(modelSpec, vectorDimension, embeddings)}.sqlite`,
+      ),
     );
     this.db.pragma("journal_mode = WAL");
     this.db.exec(
@@ -89,7 +118,7 @@ export class EmbeddingCache {
 
   /** Returns the cached vector of a text, or `undefined`. */
   get(kind: EmbeddingKind, text: string): number[] | undefined {
-    const row = this.select.get(cacheKey(kind, text));
+    const row = this.select.get(cacheKey(this.labels[kind], text));
     if (!row) {
       this.stats.misses++;
       return undefined;
@@ -108,7 +137,7 @@ export class EmbeddingCache {
     this.db.transaction(() => {
       for (const { text, vector } of entries) {
         this.insert.run(
-          cacheKey(kind, text),
+          cacheKey(this.labels[kind], text),
           Buffer.from(new Float32Array(vector).buffer),
         );
       }
@@ -121,8 +150,23 @@ export class EmbeddingCache {
   }
 }
 
-function cacheKey(kind: EmbeddingKind, text: string): string {
-  return createHash("sha256").update(kind).update("\0").update(text).digest("hex");
+function cacheKey(label: string, text: string): string {
+  return createHash("sha256").update(label).update("\0").update(text).digest("hex");
+}
+
+/** The label a kind of text is cached under; query vectors also carry their request params. */
+function kindLabels(
+  modelSpec: string,
+  embeddings?: EmbeddingRequestSettings,
+): Record<EmbeddingKind, string> {
+  const { queryRequestParams } = resolveEmbeddingRequestOptions(modelSpec, embeddings);
+  return {
+    document: "document",
+    query:
+      Object.keys(queryRequestParams).length === 0
+        ? "query"
+        : `query ${canonicalJson(queryRequestParams)}`,
+  };
 }
 
 /**
@@ -191,22 +235,24 @@ function toFloat32(vector: number[]): number[] {
 const sharedCaches = new Map<string, EmbeddingCache>();
 
 /**
- * Returns the process-wide cache of one model, opening it on first use, so
- * every embedding client the pipeline creates shares one file and one count.
+ * Returns the process-wide cache of one embedding identity, opening it on first
+ * use, so every embedding client the pipeline creates shares one file and one count.
  *
- * @param cacheDir Directory holding one file per model.
+ * @param cacheDir Directory holding one file per identity.
  * @param modelSpec The embedding model.
  * @param vectorDimension The dimension vectors are padded to.
+ * @param embeddings The `embeddings` settings; omitted, no request params apply.
  */
 export function sharedEmbeddingCache(
   cacheDir: string,
   modelSpec: string,
   vectorDimension: number,
+  embeddings?: EmbeddingRequestSettings,
 ): EmbeddingCache {
-  const key = `${cacheDir}\0${canonicalModelSpec(modelSpec)}\0${vectorDimension}`;
+  const key = `${cacheDir}\0${modelCacheKey(modelSpec, vectorDimension, embeddings)}\0${kindLabels(modelSpec, embeddings).query}`;
   let cache = sharedCaches.get(key);
   if (!cache) {
-    cache = new EmbeddingCache(cacheDir, modelSpec, vectorDimension);
+    cache = new EmbeddingCache(cacheDir, modelSpec, vectorDimension, embeddings);
     sharedCaches.set(key, cache);
   }
   return cache;
@@ -227,7 +273,8 @@ type EmbeddingFactoryModule =
 
 /**
  * The embedding factory module with `createEmbeddingModel` wrapped so every
- * client it creates answers from the shared cache. Meant for `vi.mock`.
+ * client it creates answers from the shared cache of its model, dimension and
+ * request params. Meant for `vi.mock`.
  *
  * @param actual The real module.
  * @param cacheDir Directory of the embedding cache files.
@@ -245,7 +292,7 @@ export function withEmbeddingCache(
       const dimension = runtime?.vectorDimension ?? runtime?.config?.vectorDimension ?? 0;
       return new CachingEmbeddings(
         inner,
-        sharedEmbeddingCache(cacheDir, providerAndModel, dimension),
+        sharedEmbeddingCache(cacheDir, providerAndModel, dimension, runtime?.config),
         normalize,
       );
     },
