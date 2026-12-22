@@ -193,6 +193,54 @@ const allowedOriginsSchema = envStringArray.transform((values, ctx) => {
   return origins;
 });
 
+/** A host name or IP address with an optional port, as written in `scraper.gitea.hosts`. */
+const GITEA_HOST_PATTERN =
+  /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
+
+/**
+ * Hosts whose repositories are scraped as Gitea or Forgejo repositories. Each
+ * entry is a host name with an optional port and no scheme, path or user info.
+ * An environment variable may list several, separated by commas, or hold a
+ * JSON array. Entries are lower-cased, since host names compare
+ * case-insensitively.
+ */
+const giteaHostsSchema = z
+  .union([z.array(z.string()), z.string()])
+  .transform((value, ctx) => {
+    let entries: string[];
+    if (Array.isArray(value)) {
+      entries = value;
+    } else if (value.trim().startsWith("[")) {
+      try {
+        const parsed: unknown = yaml.parse(value);
+        entries = Array.isArray(parsed) ? parsed.map((item) => String(item)) : [value];
+      } catch {
+        entries = [value];
+      }
+    } else {
+      entries = [value];
+    }
+
+    const hosts: string[] = [];
+    for (const entry of entries.flatMap((item) => item.split(","))) {
+      const host = entry.trim();
+      if (host === "") {
+        continue;
+      }
+      if (!GITEA_HOST_PATTERN.test(host)) {
+        addNormalizationIssue(
+          ctx,
+          new Error(
+            `scraper.gitea.hosts entry "${host}" must be a host name with an optional port, such as git.example.org or git.example.org:3000, without a scheme, path or user info`,
+          ),
+        );
+        return z.NEVER;
+      }
+      hosts.push(host.toLowerCase());
+    }
+    return hosts;
+  });
+
 // --- Default Global Configuration ---
 
 export const DEFAULT_CONFIG = {
@@ -252,6 +300,11 @@ export const DEFAULT_CONFIG = {
     },
     document: {
       maxSize: 10 * 1024 * 1024, // 10MB max size for PDF/Office documents
+    },
+    gitea: {
+      // Hosts scraped as Gitea or Forgejo repositories. Empty: no URL selects
+      // the Gitea strategy, so a token is never sent to a host nobody named.
+      hosts: [] as string[],
     },
     security: {
       network: {
@@ -424,6 +477,11 @@ export const AppConfigSchema = z.object({
             .default(DEFAULT_CONFIG.scraper.document.maxSize),
         })
         .default(DEFAULT_CONFIG.scraper.document),
+      gitea: z
+        .object({
+          hosts: giteaHostsSchema.default(DEFAULT_CONFIG.scraper.gitea.hosts),
+        })
+        .default(DEFAULT_CONFIG.scraper.gitea),
       security: z
         .object({
           network: z

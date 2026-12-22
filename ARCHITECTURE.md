@@ -2,7 +2,7 @@
 
 ## System Overview
 
-The Documentation MCP Server indexes documentation and makes it searchable for AI coding assistants. It fetches content from websites, GitHub repositories, npm and PyPI packages, and local files and archives. It splits the content into chunks and stores them in SQLite with a full-text index and, when an embedding model is configured, vector embeddings. Search, library management and job control are available over the Model Context Protocol (MCP), the CLI and a web interface.
+The Documentation MCP Server indexes documentation and makes it searchable for AI coding assistants. It fetches content from websites, GitHub, Gitea and Forgejo repositories, npm and PyPI packages, and local files and archives. It splits the content into chunks and stores them in SQLite with a full-text index and, when an embedding model is configured, vector embeddings. Search, library management and job control are available over the Model Context Protocol (MCP), the CLI and a web interface.
 
 Each library version is indexed and searched on its own. Indexing runs as asynchronous jobs whose state is stored with the version, so a worker that restarts can pick up the jobs an earlier run left unfinished.
 
@@ -179,7 +179,7 @@ Job states progress through QUEUED, RUNNING, and then COMPLETED, FAILED or CANCE
 
 ### Content Processing
 
-A scrape runs through three layers. A scraper strategy (`src/scraper/strategies/`) handles one kind of source: websites, GitHub repositories, npm and PyPI packages, or local files and archives. It discovers pages and fetches each one through a fetcher, which reads over HTTP, through a headless browser, or from the file system. A content pipeline, chosen by MIME type, turns the raw content into chunks. HTML and Markdown pass through a middleware chain that extracts the content, metadata and links. PDF, Office and other binary documents go through Xberg. JSON and source code have their own pipelines, and a text pipeline takes everything else. The store then embeds the chunks and writes them. See [Content Processing](docs/concepts/content-processing.md) and [Supported Formats](docs/concepts/supported-formats.md).
+A scrape runs through three layers. A scraper strategy (`src/scraper/strategies/`) handles one kind of source: websites, GitHub repositories, Gitea and Forgejo repositories, npm and PyPI packages, or local files and archives. It discovers pages and fetches each one through a fetcher, which reads over HTTP, through a headless browser, or from the file system. A content pipeline, chosen by MIME type, turns the raw content into chunks. HTML and Markdown pass through a middleware chain that extracts the content, metadata and links. PDF, Office and other binary documents go through Xberg. JSON and source code have their own pipelines, and a text pipeline takes everything else. The store then embeds the chunks and writes them. See [Content Processing](docs/concepts/content-processing.md) and [Supported Formats](docs/concepts/supported-formats.md).
 
 Most pipelines split in two phases: a structure-aware splitter cuts along the document's headings, code blocks, tables and lists, and `GreedySplitter` then merges small chunks up to the configured size. The JSON and source-code pipelines use their own splitters. See [Splitter Hierarchy](docs/concepts/splitter-hierarchy.md) and [Source Code Splitter](docs/concepts/source-code-splitter.md).
 

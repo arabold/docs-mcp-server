@@ -87,6 +87,8 @@ export DOCS_MCP_SCRAPER_SECURITY_NETWORK_ALLOWED_HOSTS='["docs.internal.example"
 export DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS='["$DOCUMENTS", "/srv/docs"]'
 ```
 
+`scraper.gitea.hosts` also takes hosts separated by commas: `DOCS_MCP_SCRAPER_GITEA_HOSTS=codeberg.org,git.example.org`.
+
 ### Aliases
 
 Some settings also read shorter alias variables. When several aliases are set, the first one listed wins. The full `DOCS_MCP_<SECTION>_<SETTING>` name wins over every alias.
@@ -115,6 +117,7 @@ These variables are not settings in the config file:
 | `LOG_LEVEL` | `ERROR`, `WARN`, `INFO` or `DEBUG`. Without it, commands log at `INFO` in a terminal and `ERROR` otherwise. `--verbose` and `--quiet` win over it, and a server on stdio logs errors only. |
 | `OPENAI_API_KEY` and other provider credentials | Credentials of the embedding provider. See [Embedding Models](../guides/embedding-models.md#provider-credentials). |
 | `GITHUB_TOKEN`, `GH_TOKEN` | GitHub token for private repositories (see [GitHub Authentication](#github-authentication)). |
+| `GITEA_TOKEN`, `FORGEJO_TOKEN` | Gitea or Forgejo token for private repositories (see [Gitea and Forgejo Authentication](#gitea-and-forgejo-authentication)). |
 | `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | Path to a Chromium executable to use for browser rendering. When it is set and the file exists, the server does not install Playwright's Chromium. |
 | `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` | Set to `1` to skip the automatic Chromium install on startup. |
 
@@ -256,6 +259,7 @@ Settings for fetching and crawling. The `scrape` command can override `maxPages`
 | `fetcher.timeoutMs` | `30000` | Timeout for an HTTP request made without the browser (ms). |
 | `fetcher.maxCacheItemSizeBytes` | `512000` | Largest resource, in bytes, that the browser renderer keeps in its in-memory cache. |
 | `document.maxSize` | `10485760` | Maximum size (bytes) of a PDF, Office or other binary document. |
+| `gitea.hosts` | `[]` | Hosts whose `https://<host>/<owner>/<repo>` URLs are scraped as Gitea or Forgejo repositories, such as `codeberg.org` or `git.example.org:3000`. A host name with an optional port, compared case-insensitively and exactly (`git.example.org` does not cover `sub.git.example.org`), without a scheme, path or user info. Internationalized names are written in punycode (`xn--...`). The environment variable `DOCS_MCP_SCRAPER_GITEA_HOSTS` takes several hosts separated by commas. With the default empty list every URL is scraped as before. See [Gitea and Forgejo Repositories](../concepts/supported-formats.md#gitea-and-forgejo-repositories). |
 
 ### Hash Route Behavior
 
@@ -372,6 +376,26 @@ GitHub scrapes look for a token in this order and use the first one found:
 4. The local GitHub CLI (`gh auth token`)
 
 A token gives access to private repositories and GitHub's higher rate limit for authenticated requests. Without one, public repositories still work at the lower anonymous rate limit.
+
+### Gitea and Forgejo Authentication
+
+Gitea and Forgejo scrapes look for a token in this order and use the first one found:
+
+1. An `Authorization` header passed with the scrape, such as `--header "Authorization: token <token>"`
+2. The `GITEA_TOKEN` environment variable
+3. The `FORGEJO_TOKEN` environment variable
+
+A token goes out as `Authorization: token <value>` and gives access to private repositories. Without one, public repositories still work. A private repository the token cannot see answers like a missing one, so the error for a repository that is not found names both variables.
+
+The token reaches only the hosts listed in [`scraper.gitea.hosts`](#scraper-scraper), and a redirect to another origin is followed without it. A token from `GITEA_TOKEN` or `FORGEJO_TOKEN` is sent only over `https:`. A start URL that uses `http:` is scraped without the token and the log says so; an `Authorization` header passed with the scrape is always sent, so an instance that is reachable over plain HTTP only can still be scraped with it. A URL with a user name or password in it, or with a `token` or `access_token` query parameter, is refused, because the URL is stored as the source of the library.
+
+An instance on a private address is blocked by the scraper's access policy unless it is allowed in [`scraper.security.network.allowedHosts`](#network-scrapersecuritynetwork) or `allowPrivateNetworks` is on. List it in both places:
+
+```bash
+export DOCS_MCP_SCRAPER_GITEA_HOSTS=git.internal.example
+export DOCS_MCP_SCRAPER_SECURITY_NETWORK_ALLOWED_HOSTS='["git.internal.example"]'
+export GITEA_TOKEN=<token>
+```
 
 ### Splitter (`splitter`)
 
