@@ -130,8 +130,16 @@ describe("FetchUrlTool E2E", () => {
       );
     });
 
-    // Today the error reads "Processing resulted in empty content".
-    it.todo("reports a 404 response as not found");
+    it("reports a 404 response as not found", async () => {
+      const url = "https://httpbin.org/status/404";
+
+      await expect(fetchUrlTool.execute({ url })).rejects.toThrow(
+        expect.objectContaining({
+          name: "ToolError",
+          message: `Resource not found (HTTP 404): ${url}`,
+        }),
+      );
+    });
 
     it("rejects a page the browser cannot render in Playwright mode with a ToolError naming the render", async () => {
       // Every launch fails at once, without needing a real browser.

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { AutoDetectFetcher, RawContent } from "../scraper/fetcher";
+import { type AutoDetectFetcher, FetchStatus, type RawContent } from "../scraper/fetcher";
 import { BasePipeline } from "../scraper/pipelines/BasePipeline";
 import { PipelineFactory } from "../scraper/pipelines/PipelineFactory";
 import { ScrapeMode } from "../scraper/types";
@@ -57,6 +57,34 @@ describe("FetchUrlTool", () => {
       const result = await fetchUrlTool.execute({ url: "https://example.com/file" });
       expect.soft(result, label).toBe(expected);
     }
+  });
+
+  it("reports a 404 response as not found instead of empty content", async () => {
+    const url = "https://example.com/missing";
+    fetcher.fetch.mockResolvedValue({
+      content: Buffer.from(""),
+      mimeType: "text/plain",
+      source: url,
+      status: FetchStatus.NOT_FOUND,
+    });
+
+    await expect(fetchUrlTool.execute({ url })).rejects.toThrow(
+      new ToolError(`Resource not found (HTTP 404): ${url}`, "FetchUrlTool"),
+    );
+  });
+
+  it("reports a missing local file as a file, not an HTTP 404", async () => {
+    const url = "file:///missing/notes.txt";
+    fetcher.fetch.mockResolvedValue({
+      content: Buffer.from(""),
+      mimeType: "text/plain",
+      source: url,
+      status: FetchStatus.NOT_FOUND,
+    });
+
+    await expect(fetchUrlTool.execute({ url })).rejects.toThrow(
+      new ToolError(`File not found: ${url}`, "FetchUrlTool"),
+    );
   });
 
   it("names the bot challenge that answered in place of the page", async () => {
