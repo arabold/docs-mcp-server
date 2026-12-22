@@ -159,6 +159,33 @@ describe("MCP tools", () => {
     expect(text).toContain("- [\\[Beta\\] Guide](<https://example.com/docs>) (depth: 1)");
   });
 
+  it("searches every library when search_docs gets no library, and forwards perLibrary", async () => {
+    await callTool("search_docs", { query: "routing", perLibrary: 2 });
+
+    expect(mockTools.search.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ library: undefined, query: "routing", perLibrary: 2 }),
+    );
+  });
+
+  it("names the library of each search_docs result from several libraries", async () => {
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce({
+      results: [
+        {
+          url: "https://example.com/a",
+          content: "alpha text",
+          score: 1,
+          library: "react",
+        },
+        { url: "https://example.com/b", content: "beta text", score: 1 },
+      ],
+    });
+
+    const text = await callTool("search_docs", { library: "react,vue", query: "q" });
+
+    expect(text).toContain("Result 1: https://example.com/a\nLibrary: react\n");
+    expect(text).toContain("Result 2: https://example.com/b\n\nbeta text");
+  });
+
   it("keeps URL paths, queries and search text out of telemetry", async () => {
     const cases: Array<{
       tool: string;

@@ -180,6 +180,19 @@ describe("DocumentRetrieverService", () => {
     });
   });
 
+  it("reports the full-text score of the best chunk behind a result", async () => {
+    await addPage("https://example.com/near", [
+      { content: "Zebra", path: ["A"] },
+      { content: "Zebra zebra zebra crossing, zebra zebra", path: ["B"] },
+    ]);
+
+    const [result] = await service.search(LIBRARY, VERSION, "zebra");
+
+    expect(result.ftsScore).toBe(result.score);
+    expect(result.ftsScore).toBeGreaterThan(0);
+    expect(result.vecScore).toBeUndefined();
+  });
+
   it("returns at most ten results by default, or the requested number", async () => {
     await addMatchingPages(11);
 

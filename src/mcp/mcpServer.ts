@@ -194,14 +194,31 @@ function createToolInputSchemas(config: AppConfig) {
         .describe("Library version (optional, refreshes latest if omitted)."),
     }),
     searchDocs: z.object({
-      library: z.string().trim().describe("Library name."),
+      library: z
+        .string()
+        .trim()
+        .optional()
+        .describe(
+          "Library name, comma-separated names, or a prefix glob ending in * (e.g. '@tanstack/*'). Omit to search every library.",
+        ),
       version: z
         .string()
         .trim()
         .optional()
-        .describe("Library version (exact or X-Range, optional)."),
+        .describe(
+          "Library version (exact or X-Range, optional). With several libraries, one with neither a matching version nor unversioned docs is skipped.",
+        ),
       query: z.string().trim().describe("Documentation search query."),
       limit: z.number().optional().default(5).describe("Maximum number of results."),
+      perLibrary: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe(
+          "Return the top N results of each library instead of `limit` results in all.",
+        ),
     }),
     readPage: z.object({
       library: z.string().trim().describe("Library name."),
@@ -492,11 +509,13 @@ function createMcpServerInstance(
     "search_docs",
     {
       description:
-        "Search up-to-date documentation for a library or package. Examples:\n\n" +
+        "Search up-to-date documentation for a library or package, for several, or for all. Examples:\n\n" +
         '- {library: "react", query: "hooks lifecycle"} -> matches latest version of React\n' +
         '- {library: "react", version: "18.0.0", query: "hooks lifecycle"} -> matches React 18.0.0 or earlier\n' +
         '- {library: "typescript", version: "5.x", query: "ReturnType example"} -> any TypeScript 5.x.x version\n' +
-        '- {library: "typescript", version: "5.2.x", query: "ReturnType example"} -> any TypeScript 5.2.x version',
+        '- {library: "typescript", version: "5.2.x", query: "ReturnType example"} -> any TypeScript 5.2.x version\n' +
+        '- {library: "react,vue", query: "routing"} or {library: "@tanstack/*", query: "cache"} -> several libraries, one ranked list\n' +
+        '- {query: "routing", perLibrary: 2} -> every library, the top 2 of each',
       inputSchema: schemas.searchDocs,
       annotations: {
         title: "Search Library Documentation",
@@ -504,7 +523,7 @@ function createMcpServerInstance(
         destructiveHint: false,
       },
     },
-    async ({ library, version, query, limit }) => {
+    async ({ library, version, query, limit, perLibrary }) => {
       // Track MCP tool usage
       telemetry.track(TelemetryEvent.TOOL_USED, {
         tool: "search_docs",
@@ -513,6 +532,7 @@ function createMcpServerInstance(
         version,
         queryLength: query.length, // Never the query itself
         limit,
+        perLibrary,
       });
 
       try {
@@ -521,20 +541,21 @@ function createMcpServerInstance(
           version,
           query,
           limit,
+          perLibrary,
           exactMatch: false, // Always false for MCP interface
         });
 
         const formattedResults = result.results.map(
-          (r: { url: string; content: string }, i: number) => `
+          (r: { url: string; content: string; library?: string }, i: number) => `
 ------------------------------------------------------------
-Result ${i + 1}: ${r.url}
+Result ${i + 1}: ${r.url}${r.library ? `\nLibrary: ${r.library}` : ""}
 
 ${r.content}\n`,
         );
 
         if (formattedResults.length === 0) {
           return createResponse(
-            `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
+            `No results found for '${query}' in ${library ?? "any library"}. Try to use a different or more general query.`,
           );
         }
         return createResponse(formattedResults.join(""));

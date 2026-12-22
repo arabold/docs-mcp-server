@@ -447,6 +447,7 @@ export class AppServer {
       this.backend.eventBus,
       this.systemInfo,
       this.backend.isWorkerConnected,
+      this.appConfig,
     );
     logger.debug("API server (tRPC) enabled");
   }
@@ -495,6 +496,7 @@ export class AppServer {
       this.backend.eventBus,
       this.systemInfo,
       this.backend.isWorkerConnected,
+      this.appConfig,
     );
 
     logger.debug("WebSocket server initialized for tRPC subscriptions");

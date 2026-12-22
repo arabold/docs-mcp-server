@@ -206,4 +206,244 @@ describe("SearchTool", () => {
       await expect.soft(searchTool.execute(baseOptions), method).rejects.toBe(error);
     }
   });
+
+  describe("across libraries", () => {
+    const summary = (library: string) => ({ library, versions: [] });
+
+    /** What a library's search returns: its best hit first, scored by rank in the library. */
+    const hit = (
+      url: string,
+      scores: Partial<StoreSearchResult> = {},
+    ): StoreSearchResult => ({
+      url,
+      content: url,
+      score: 0.0328,
+      ...scores,
+    });
+
+    beforeEach(() => {
+      (mockDocService.validateLibraryExists as Mock).mockResolvedValue(undefined);
+      (mockDocService.findBestVersion as Mock).mockResolvedValue({
+        bestMatch: "1.0.0",
+        hasUnversioned: false,
+      });
+      (mockDocService.listLibraries as Mock).mockResolvedValue(
+        ["alpha", "alpine", "beta", "gamma"].map(summary),
+      );
+    });
+
+    it("searches a plain name without listing the libraries and keeps its output", async () => {
+      (mockDocService.searchStore as Mock).mockResolvedValue([
+        hit("a1", { vecScore: 0.9, ftsScore: 4 }),
+      ]);
+
+      const { results } = await searchTool.execute({ ...baseOptions, library: "alpha" });
+
+      expect(mockDocService.listLibraries).not.toHaveBeenCalled();
+      expect(results).toStrictEqual([hit("a1")]);
+    });
+
+    it("ranks a comma-separated list by absolute relevance and names each result's library", async () => {
+      (mockDocService.searchStore as Mock).mockImplementation(async (library: string) =>
+        library === "alpha"
+          ? [hit("a1", { vecScore: 0.4, ftsScore: 1 })]
+          : [hit("b1", { vecScore: 0.9, ftsScore: 8 })],
+      );
+
+      const { results } = await searchTool.execute({
+        ...baseOptions,
+        library: "alpha, beta",
+      });
+
+      expect(results).toStrictEqual([
+        { ...hit("b1"), library: "beta" },
+        { ...hit("a1"), library: "alpha" },
+      ]);
+    });
+
+    it("searches the libraries a glob matches", async () => {
+      (mockDocService.searchStore as Mock).mockResolvedValue([]);
+
+      await searchTool.execute({ ...baseOptions, library: "al*" });
+
+      expect(
+        (mockDocService.searchStore as Mock).mock.calls.map(([library]) => library),
+      ).toEqual(["alpha", "alpine"]);
+    });
+
+    it("searches every library when the library is omitted", async () => {
+      (mockDocService.searchStore as Mock).mockResolvedValue([]);
+
+      await searchTool.execute({ query: "q" });
+
+      expect(
+        (mockDocService.searchStore as Mock).mock.calls.map(([library]) => library),
+      ).toEqual(["alpha", "alpine", "beta", "gamma"]);
+    });
+
+    it("returns the top N of each library, grouped by library, when perLibrary is set", async () => {
+      (mockDocService.searchStore as Mock).mockImplementation(async (library: string) => [
+        hit(`${library}-1`),
+        hit(`${library}-2`),
+      ]);
+
+      const { results } = await searchTool.execute({
+        library: "alpha,beta",
+        query: "q",
+        limit: 1,
+        perLibrary: 2,
+      });
+
+      expect(mockDocService.searchStore).toHaveBeenCalledWith("alpha", "1.0.0", "q", 2);
+      expect(results.map((entry) => entry.url)).toEqual([
+        "alpha-1",
+        "alpha-2",
+        "beta-1",
+        "beta-2",
+      ]);
+    });
+
+    it("keeps `limit` results of the merged list", async () => {
+      (mockDocService.searchStore as Mock).mockImplementation(async (library: string) => [
+        hit(`${library}-1`, { score: 1 }),
+        hit(`${library}-2`, { score: 0.5 }),
+      ]);
+
+      const { results } = await searchTool.execute({
+        library: "alpha,beta",
+        query: "q",
+        limit: 3,
+      });
+
+      expect(results).toHaveLength(3);
+    });
+
+    it("leaves out a library without a matching version and searches the rest", async () => {
+      (mockDocService.findBestVersion as Mock).mockImplementation(
+        async (library: string) => {
+          if (library === "alpha") {
+            throw new VersionNotFoundInStoreError("alpha", "2.x", ["1.0.0"]);
+          }
+          return { bestMatch: "2.1.0", hasUnversioned: false };
+        },
+      );
+      (mockDocService.searchStore as Mock).mockResolvedValue([hit("b1")]);
+
+      const { results } = await searchTool.execute({
+        library: "alpha,beta",
+        query: "q",
+        version: "2.x",
+      });
+
+      expect(results.map((entry) => entry.library)).toEqual(["beta"]);
+    });
+
+    it("leaves out a library with nothing indexed yet and searches the rest", async () => {
+      (mockDocService.findBestVersion as Mock).mockImplementation(
+        async (library: string) => {
+          if (library === "alpha") {
+            throw new LibraryNotFoundInStoreError("alpha", []);
+          }
+          return { bestMatch: "2.1.0", hasUnversioned: false };
+        },
+      );
+      (mockDocService.searchStore as Mock).mockResolvedValue([hit("b1")]);
+
+      const { results } = await searchTool.execute({ library: "alpha,beta", query: "q" });
+
+      expect(results.map((entry) => entry.library)).toEqual(["beta"]);
+    });
+
+    it("leaves out a library that a remote worker reports as not found", async () => {
+      // What a remote worker's NOT_FOUND looks like after the tRPC client
+      const notFound = Object.assign(
+        new Error("Version 2.x for library alpha not found"),
+        {
+          data: { code: "NOT_FOUND" },
+        },
+      );
+      (mockDocService.findBestVersion as Mock).mockImplementation(
+        async (library: string) => {
+          if (library === "alpha") {
+            throw notFound;
+          }
+          return { bestMatch: "2.1.0", hasUnversioned: false };
+        },
+      );
+      (mockDocService.searchStore as Mock).mockResolvedValue([hit("b1")]);
+
+      const { results } = await searchTool.execute({
+        library: "alpha,beta",
+        query: "q",
+        version: "2.x",
+      });
+
+      expect(results.map((entry) => entry.library)).toEqual(["beta"]);
+    });
+
+    it("keeps a remote failure that is not a missing library or version", async () => {
+      const failure = Object.assign(new Error("Search index corrupted"), {
+        data: { code: "INTERNAL_SERVER_ERROR" },
+      });
+      (mockDocService.findBestVersion as Mock).mockRejectedValue(failure);
+
+      await expect(
+        searchTool.execute({ library: "alpha,beta", query: "q" }),
+      ).rejects.toBe(failure);
+    });
+
+    it("fails when no library has anything to search", async () => {
+      (mockDocService.findBestVersion as Mock).mockRejectedValue(
+        new LibraryNotFoundInStoreError("alpha", []),
+      );
+
+      await expect(
+        searchTool.execute({ library: "alpha,beta", query: "q" }),
+      ).rejects.toThrow("None of the 2 libraries has an indexed version.");
+    });
+
+    it("fails when no library has a matching version", async () => {
+      (mockDocService.findBestVersion as Mock).mockRejectedValue(
+        new VersionNotFoundInStoreError("alpha", "9.x", []),
+      );
+
+      await expect(
+        searchTool.execute({ library: "alpha,beta", query: "q", version: "9.x" }),
+      ).rejects.toThrow("None of the 2 libraries has a version matching '9.x'.");
+    });
+
+    it("keeps a store failure that is not a missing version", async () => {
+      const failure = new Error("Search index corrupted");
+      (mockDocService.searchStore as Mock).mockRejectedValue(failure);
+
+      await expect(
+        searchTool.execute({ library: "alpha,beta", query: "q" }),
+      ).rejects.toBe(failure);
+    });
+
+    it("names a pattern that matches no library", async () => {
+      await expect(
+        searchTool.execute({ library: "@nuxt/*", query: "q" }),
+      ).rejects.toThrow("No indexed library matches '@nuxt/*'.");
+      expect(mockDocService.searchStore).not.toHaveBeenCalled();
+    });
+
+    it("refuses an exact match without a version across libraries", async () => {
+      await expect(
+        searchTool.execute({ library: "alpha,beta", query: "q", exactMatch: true }),
+      ).rejects.toThrow("An exact match needs a version.");
+    });
+
+    it("rejects an empty library", async () => {
+      await expect(searchTool.execute({ library: " ", query: "q" })).rejects.toThrow(
+        "Library must be a non-empty string. Omit it to search every library.",
+      );
+    });
+
+    it("rejects an invalid perLibrary", async () => {
+      await expect(searchTool.execute({ ...baseOptions, perLibrary: 0 })).rejects.toThrow(
+        "perLibrary must be a whole number between 1 and 100.",
+      );
+    });
+  });
 });

@@ -57,6 +57,12 @@ export class VectorIndex {
   private dbDimension: number;
   private modelDimension: number | null = null;
   private vectorSearchEnabled = false;
+  /** The last query embedded, so a search over several libraries embeds it once. */
+  private lastQuery: {
+    embeddings: Embeddings;
+    query: string;
+    vector: Promise<number[]>;
+  } | null = null;
 
   /**
    * Creates a vector-index manager bound to an open SQLite database.
@@ -481,16 +487,29 @@ export class VectorIndex {
 
   /**
    * Embeds a search query string and pads it to the database vector dimension.
+   * The last query is remembered, so searching several libraries for the same
+   * text costs one embedding request; a failed request is not remembered.
    *
    * @param query - User search query.
    * @returns Padded embedding vector.
    */
   async embedQuery(query: string): Promise<number[]> {
-    if (!this.vectorSearchEnabled || this.embeddings === null) {
+    const embeddings = this.embeddings;
+    if (!this.vectorSearchEnabled || embeddings === null) {
       throw new StoreError("Embeddings are not initialized");
     }
-    const rawEmbedding = await this.embeddings.embedQuery(query);
-    return this.padVector(rawEmbedding);
+    let last = this.lastQuery;
+    if (last?.embeddings !== embeddings || last.query !== query) {
+      const vector = embeddings.embedQuery(query).then((raw) => this.padVector(raw));
+      last = { embeddings, query, vector };
+      this.lastQuery = last;
+      vector.catch(() => {
+        if (this.lastQuery === last) {
+          this.lastQuery = null;
+        }
+      });
+    }
+    return [...(await last.vector)];
   }
 
   /**
