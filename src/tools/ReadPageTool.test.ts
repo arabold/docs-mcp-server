@@ -59,6 +59,96 @@ describe("ReadPageTool", () => {
     expect(mockDocService.getPageContent).not.toHaveBeenCalled();
   });
 
+  it("rejects an invalid regular expression and names the pattern", async () => {
+    const read = tool.execute({
+      library: "react",
+      pathOrUrl: "/docs",
+      pattern: "(unclosed",
+    });
+
+    await expect(read).rejects.toThrow(ValidationError);
+    await expect(read).rejects.toThrow("(unclosed");
+    expect(mockDocService.getPageContent).not.toHaveBeenCalled();
+  });
+
+  it("rejects a startChunk above 0 together with a line option and names both", async () => {
+    const cases: Array<{ label: string; input: Partial<ReadPageToolOptions> }> = [
+      { label: "lineStart", input: { lineStart: 1 } },
+      { label: "lineEnd", input: { lineEnd: 5 } },
+      { label: "pattern", input: { pattern: "hook" } },
+    ];
+
+    for (const { label, input } of cases) {
+      await expect
+        .soft(
+          tool.execute({ library: "react", pathOrUrl: "/docs", startChunk: 2, ...input }),
+          label,
+        )
+        .rejects.toThrow(/startChunk.*(lineStart|pattern)/);
+    }
+    expect(mockDocService.getPageContent).not.toHaveBeenCalled();
+  });
+
+  it("accepts startChunk 0 with a line option", async () => {
+    await tool.execute({
+      library: "react",
+      pathOrUrl: "/docs",
+      startChunk: 0,
+      lineStart: 3,
+    });
+
+    expect(mockDocService.getPageContent).toHaveBeenCalledOnce();
+  });
+
+  it("rejects contextLines without a pattern and out-of-range line options", async () => {
+    const cases: Array<{ label: string; input: Partial<ReadPageToolOptions> }> = [
+      { label: "contextLines without pattern", input: { contextLines: 2 } },
+      { label: "contextLines 21", input: { pattern: "a", contextLines: 21 } },
+      { label: "negative contextLines", input: { pattern: "a", contextLines: -1 } },
+      { label: "lineStart 0", input: { lineStart: 0 } },
+      { label: "fractional lineEnd", input: { lineEnd: 2.5 } },
+      { label: "lineEnd below lineStart", input: { lineStart: 5, lineEnd: 4 } },
+      { label: "empty pattern", input: { pattern: "" } },
+      { label: "201-character pattern", input: { pattern: "a".repeat(201) } },
+    ];
+
+    for (const { label, input } of cases) {
+      await expect
+        .soft(tool.execute({ library: "react", pathOrUrl: "/docs", ...input }), label)
+        .rejects.toThrow(ValidationError);
+    }
+    await expect(
+      tool.execute({ library: "react", pathOrUrl: "/docs", contextLines: 2 }),
+    ).rejects.toThrow(/contextLines.*pattern/);
+    expect(mockDocService.getPageContent).not.toHaveBeenCalled();
+  });
+
+  it("hands the store the line options", async () => {
+    await tool.execute({
+      library: "react",
+      pathOrUrl: "/docs",
+      lineStart: 10,
+      lineEnd: 20,
+      pattern: "use[A-Z]",
+      contextLines: 1,
+      maxChars: 500,
+    });
+
+    expect(mockDocService.getPageContent).toHaveBeenLastCalledWith(
+      "react",
+      undefined,
+      "/docs",
+      {
+        startChunk: undefined,
+        maxChars: 500,
+        lineStart: 10,
+        lineEnd: 20,
+        pattern: "use[A-Z]",
+        contextLines: 1,
+      },
+    );
+  });
+
   it("hands the store the cleaned path and the reading options", async () => {
     const noOptions = { startChunk: undefined, maxChars: undefined };
     const cases: Array<{

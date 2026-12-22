@@ -864,6 +864,86 @@ describe("DocumentManagementService", () => {
       expect(result.nextChunk).toBe(1);
     });
 
+    it("reads a line range of the joined chunks of a source page", async () => {
+      await addPageToRead(
+        "https://x.dev/src/a.ts",
+        ["function a() {\n", "  return 1;\n", "}\n", "const b = 2;\n"],
+        "text/x-typescript",
+      );
+
+      const result = await docService.getPageContent(library, "1.0.0", "/src/a.ts", {
+        lineStart: 2,
+        lineEnd: 3,
+      });
+
+      expect(result.content).toBe("> Lines 2-3 of 4\n2:   return 1;\n3: }");
+      expect(result).toMatchObject({
+        startChunk: 0,
+        totalChunks: 4,
+        nextChunk: null,
+        lines: {
+          totalLines: 4,
+          matchCount: null,
+          matchLimitReached: false,
+          nextLine: null,
+        },
+      });
+    });
+
+    it("reads from the first line to lineEnd when only lineEnd is given", async () => {
+      await addPageToRead(
+        "https://x.dev/src/a.ts",
+        ["function a() {\n", "  return 1;\n", "}\n", "const b = 2;\n"],
+        "text/x-typescript",
+      );
+
+      const result = await docService.getPageContent(library, "1.0.0", "/src/a.ts", {
+        lineEnd: 2,
+      });
+
+      expect(result.lines).toBeDefined();
+      expect(result.content).toBe("> Lines 1-2 of 4\n1: function a() {\n2:   return 1;");
+    });
+
+    it("numbers the lines of a Markdown page as assembled with blank lines between chunks", async () => {
+      await addPageToRead("https://x.dev/guide", [
+        "# Title\nalpha",
+        "beta needle",
+        "gamma",
+      ]);
+
+      const result = await docService.getPageContent(library, "1.0.0", "/guide", {
+        pattern: "NEEDLE",
+        contextLines: 1,
+      });
+
+      expect(result.content).toBe("> Lines 3-5\n3: \n4: beta needle\n5: ");
+      expect(result.lines).toMatchObject({ totalLines: 6, matchCount: 1 });
+    });
+
+    it("answers a read without line options as before, with no line selection", async () => {
+      await addPageToRead("https://x.dev/long", [
+        "a".repeat(10),
+        "b".repeat(10),
+        "c".repeat(10),
+      ]);
+
+      const result = await docService.getPageContent(library, "1.0.0", "/long", {
+        maxChars: 25,
+      });
+
+      expect(result).toEqual({
+        url: "https://x.dev/long",
+        title: "Page Title",
+        contentType: "text/markdown",
+        content: `${"a".repeat(10)}\n\n${"b".repeat(10)}`,
+        startChunk: 0,
+        totalChunks: 3,
+        nextChunk: 2,
+      });
+      expect(result).not.toHaveProperty("lines");
+    });
+
     it("lists pages of the resolved version and reports that more follow", async () => {
       await addPageToRead("https://x.dev/a");
       await addPageToRead("https://x.dev/b");

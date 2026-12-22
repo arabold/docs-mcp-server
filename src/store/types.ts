@@ -617,6 +617,30 @@ export interface PageContentOptions {
   startChunk?: number;
   /** Maximum characters to return. Whole chunks only; a single longer chunk is returned on its own. */
   maxChars?: number;
+  /** First line to return, 1-based and inclusive. Setting any line option reads the page by line. */
+  lineStart?: number;
+  /** Last line to return, inclusive (default: the last line). */
+  lineEnd?: number;
+  /** Regular expression, matched case-insensitively against each line. Returns the matching lines with context. */
+  pattern?: string;
+  /** Lines of context around each match (default 2). Only with `pattern`. */
+  contextLines?: number;
+}
+
+/**
+ * Line selection of a page read by line.
+ */
+export interface PageLineSelection {
+  /** Number of lines of the page. */
+  totalLines: number;
+  /** Selected line blocks in page order; one block for a range, one per merged match window for a pattern. */
+  blocks: Array<{ startLine: number; endLine: number; text: string }>;
+  /** Number of lines that matched `pattern` within the range, or null without a pattern. */
+  matchCount: number | null;
+  /** True when the search stopped at the match limit with further matches left, so `matchCount` is a lower bound. */
+  matchLimitReached: boolean;
+  /** First line not returned because `maxChars` was reached, or null when nothing was cut. */
+  nextLine: number | null;
 }
 
 /**
@@ -632,6 +656,8 @@ export interface PageContentResult {
   totalChunks: number;
   /** `startChunk` for the next call, or null when `content` reaches the end of the page. */
   nextChunk: number | null;
+  /** The selected lines, present only when the page was read by line. `content` then holds their formatted text. */
+  lines?: PageLineSelection;
 }
 
 /**

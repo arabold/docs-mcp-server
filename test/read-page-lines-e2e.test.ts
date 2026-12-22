@@ -1,0 +1,79 @@
+/**
+ * End-to-end tests for reading a stored page by line with `read_page`.
+ *
+ * A real source file is indexed through the pipeline into the store, then read
+ * back by line range and by pattern. Source code chunks join back to the
+ * original text, so the line numbers returned are the file's own.
+ */
+
+import fs from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { describe, expect, it } from "vitest";
+import { usePipelineHarness } from "./pipeline-harness";
+
+const FIXTURES = path.join(import.meta.dirname, "fixtures");
+const FIXTURE_FILE = path.join(FIXTURES, "inventory.ts");
+const FIXTURE_URL = pathToFileURL(FIXTURE_FILE).href;
+
+/** Splits the numbered lines of a formatted block into `[lineNumber, text]` pairs. */
+function numberedLines(blockText: string): Array<[number, string]> {
+  return blockText.split("\n").map((line) => {
+    const separator = line.indexOf(": ");
+    return [Number(line.slice(0, separator)), line.slice(separator + 2)];
+  });
+}
+
+describe("read_page by line E2E", () => {
+  const h = usePipelineHarness({ library: "lines-lib", version: "1.0.0" });
+
+  async function indexFixture(): Promise<string[]> {
+    h.config.scraper.security.fileAccess.allowedRoots = [await fs.realpath(FIXTURES)];
+    await h.scrape({ url: FIXTURE_URL });
+    expect(await h.storedUrls()).toEqual([FIXTURE_URL]);
+    return (await fs.readFile(FIXTURE_FILE, "utf8")).replace(/\n$/, "").split("\n");
+  }
+
+  it("returns the lines 40 to 60 of an indexed source file as they are on disk", async () => {
+    const fileLines = await indexFixture();
+
+    const result = await h.docService.getPageContent("lines-lib", "1.0.0", FIXTURE_URL, {
+      lineStart: 40,
+      lineEnd: 60,
+    });
+
+    expect(result.contentType).toMatch(/typescript/);
+    expect(result.totalChunks).toBeGreaterThan(1);
+    expect(result.lines?.totalLines).toBe(fileLines.length);
+    expect(result.lines?.blocks).toHaveLength(1);
+    const returned = numberedLines(result.lines?.blocks[0]?.text ?? "");
+    expect(returned.map(([number]) => number)).toEqual(
+      Array.from({ length: 21 }, (_, i) => 40 + i),
+    );
+    for (const [number, text] of returned) {
+      expect.soft(text, `line ${number}`).toBe(fileLines[number - 1]);
+    }
+  });
+
+  it("returns the file's own line numbers for the lines that match a pattern", async () => {
+    const fileLines = await indexFixture();
+    const expected = fileLines.flatMap((line, index) =>
+      line.includes("TODO(review)") ? [index + 1] : [],
+    );
+    expect(expected.length).toBeGreaterThan(1);
+
+    const result = await h.docService.getPageContent("lines-lib", "1.0.0", FIXTURE_URL, {
+      pattern: "todo\\(review\\)",
+      contextLines: 0,
+    });
+
+    const returned = (result.lines?.blocks ?? []).flatMap((block) =>
+      numberedLines(block.text),
+    );
+    expect(returned.map(([number]) => number)).toEqual(expected);
+    for (const [number, text] of returned) {
+      expect.soft(text, `line ${number}`).toBe(fileLines[number - 1]);
+    }
+    expect(result.lines?.matchCount).toBe(expected.length);
+  });
+});
