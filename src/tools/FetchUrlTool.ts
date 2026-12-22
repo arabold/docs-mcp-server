@@ -1,4 +1,4 @@
-import type { AutoDetectFetcher, RawContent } from "../scraper/fetcher";
+import { type AutoDetectFetcher, FetchStatus, type RawContent } from "../scraper/fetcher";
 import { PipelineFactory } from "../scraper/pipelines/PipelineFactory";
 import type { ContentPipeline, PipelineResult } from "../scraper/pipelines/types";
 import { ScrapeMode } from "../scraper/types";
@@ -125,6 +125,15 @@ export class FetchUrlTool {
 
       // AutoDetectFetcher handles all fallback logic automatically
       const rawContent: RawContent = await this.fetcher.fetch(url, fetchOptions);
+
+      // A missing page is not an empty one: say so before the pipelines turn
+      // the empty body into a misleading "empty content" error.
+      if (rawContent.status === FetchStatus.NOT_FOUND) {
+        throw new ToolError(
+          `Resource not found (HTTP 404): ${url}`,
+          this.constructor.name,
+        );
+      }
 
       logger.info("🔄 Processing content...");
 
