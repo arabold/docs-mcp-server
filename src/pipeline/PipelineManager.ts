@@ -10,6 +10,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
+import { type JobFinalStatus, metrics } from "../metrics";
 import { ScraperRegistry, ScraperService } from "../scraper";
 import type { ScraperOptions, ScraperProgressEvent } from "../scraper/types";
 import { ScrapeMode } from "../scraper/types";
@@ -985,11 +986,16 @@ export class PipelineManager implements IPipeline {
     errorMessage?: string,
   ): Promise<void> {
     // Update in-memory status
+    const previousStatus = job.status;
     job.status = newStatus;
     if (errorMessage) {
       job.errorMessage = errorMessage;
     }
     job.updatedAt = new Date();
+
+    if (previousStatus !== newStatus) {
+      this.recordFinishedJob(job, newStatus);
+    }
 
     // Update database status
     try {
@@ -1030,6 +1036,32 @@ export class PipelineManager implements IPipeline {
 
     // Logging
     logger.debug(`Job ${job.id} status changed to: ${job.status}`);
+  }
+
+  /**
+   * Counts a job that reaches a final state, once, and times it from its start.
+   * A job that never started has no duration.
+   */
+  private recordFinishedJob(job: InternalPipelineJob, status: PipelineJobStatus): void {
+    let finalStatus: JobFinalStatus;
+    switch (status) {
+      case PipelineJobStatus.COMPLETED:
+        finalStatus = "completed";
+        break;
+      case PipelineJobStatus.FAILED:
+        finalStatus = "failed";
+        break;
+      case PipelineJobStatus.CANCELLED:
+        finalStatus = "cancelled";
+        break;
+      default:
+        return;
+    }
+    metrics.jobFinished(
+      job.scraperOptions.isRefresh ? "refresh" : "scrape",
+      finalStatus,
+      job.startedAt ? (Date.now() - job.startedAt.getTime()) / 1000 : undefined,
+    );
   }
 
   /**

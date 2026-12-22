@@ -10,6 +10,7 @@ import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { disableMetrics, enableMetrics, type MetricsEndpoint } from "../metrics";
 import { VersionAlreadyExistsError } from "../store/errors";
 import { telemetry } from "../telemetry";
 import type { AppConfig } from "../utils/config";
@@ -331,6 +332,120 @@ describe("MCP tools", () => {
 
       const options = vi.mocked(mockTools.scrape.execute).mock.calls[0]?.[0].options;
       expect.soft(options?.includePatterns, label).toEqual(patterns);
+    }
+  });
+});
+
+describe("MCP tool metrics", () => {
+  let endpoint: MetricsEndpoint;
+
+  beforeEach(async () => {
+    endpoint = await enableMetrics({
+      role: "test",
+      sources: { listLibraries: async () => [] },
+    });
+  });
+
+  afterEach(() => {
+    disableMetrics();
+  });
+
+  it("counts a tool call by tool and outcome, and times it", async () => {
+    const client = await connectClient(createServer(mockConfig));
+
+    await client.callTool({
+      name: "search_docs",
+      arguments: { library: "react", query: "hooks" },
+    });
+
+    const scrape = await endpoint.scrape();
+    expect(scrape).toContain(
+      'docs_mcp_tool_calls_total{tool="search_docs",outcome="ok",role="test"} 1',
+    );
+    expect(scrape).toMatch(
+      /docs_mcp_tool_duration_seconds_count\{[^}]*tool="search_docs"[^}]*\} 1/,
+    );
+  });
+
+  it("counts a tool that returns an error as an error", async () => {
+    vi.mocked(mockTools.scrape.execute).mockRejectedValueOnce(
+      new VersionAlreadyExistsError("React", ""),
+    );
+    const client = await connectClient(createServer(mockConfig));
+
+    const result = await client.callTool({
+      name: "scrape_docs",
+      arguments: { url: "https://example.com", library: "react" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(await endpoint.scrape()).toContain(
+      'docs_mcp_tool_calls_total{tool="scrape_docs",outcome="error",role="test"} 1',
+    );
+  });
+
+  it("counts a tool whose handler throws as an error and still reports the failure", async () => {
+    // The handler's own try block starts after the telemetry call, so a throw
+    // there escapes the handler and the SDK turns it into an error result
+    vi.mocked(telemetry.track).mockImplementationOnce(() => {
+      throw new Error("telemetry failed");
+    });
+    const client = await connectClient(createServer(mockConfig));
+
+    const result = await client.callTool({
+      name: "scrape_docs",
+      arguments: { url: "https://example.com", library: "react" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("telemetry failed");
+    const scrape = await endpoint.scrape();
+    expect(scrape).toContain(
+      'docs_mcp_tool_calls_total{tool="scrape_docs",outcome="error",role="test"} 1',
+    );
+    expect(scrape).not.toContain(
+      'docs_mcp_tool_calls_total{tool="scrape_docs",outcome="ok"',
+    );
+  });
+
+  it("counts calls of other tools under their own names", async () => {
+    const client = await connectClient(createServer(mockConfig));
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ["read_page", { library: "react", pathOrUrl: "/page" }],
+      ["list_pages", { library: "react" }],
+      ["search_docs", { library: "react", query: "hooks" }],
+    ];
+
+    for (const [name, args] of calls) {
+      await client.callTool({ name, arguments: args });
+    }
+
+    const scrape = await endpoint.scrape();
+    for (const [name] of calls) {
+      expect
+        .soft(scrape, name)
+        .toContain(
+          `docs_mcp_tool_calls_total{tool="${name}",outcome="ok",role="test"} 1`,
+        );
+    }
+  });
+});
+
+describe("MCP tool registration with metrics off", () => {
+  it("leaves registerTool as the SDK's own", () => {
+    const server = createServer(mockConfig);
+
+    expect(Object.hasOwn(server, "registerTool")).toBe(false);
+  });
+
+  it("wraps registerTool on the server instance once metrics are on", async () => {
+    await enableMetrics({ role: "test", sources: { listLibraries: async () => [] } });
+    try {
+      const server = createServer(mockConfig);
+
+      expect(Object.hasOwn(server, "registerTool")).toBe(true);
+    } finally {
+      disableMetrics();
     }
   });
 });

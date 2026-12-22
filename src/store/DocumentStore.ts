@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import type { Database as DatabaseType } from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
+import { metrics } from "../metrics";
 import type { ScrapeResult, ScraperOptions } from "../scraper/types";
 import { withoutRunOnlyOptions } from "../scraper/types";
 import type { AppConfig } from "../utils/config";
@@ -1582,7 +1583,13 @@ export class DocumentStore {
       return true;
     });
 
-    transaction();
+    const writeStartedAt = performance.now();
+    try {
+      transaction();
+    } finally {
+      // The write only: embedding the chunks above is measured with the embedding calls
+      metrics.storeQueried("write", (performance.now() - writeStartedAt) / 1000);
+    }
   }
 
   /**
@@ -1930,16 +1937,22 @@ export class DocumentStore {
         return [];
       }
 
-      return await searchVersionContent(this.db, {
-        libraryId: versionRow.library_id,
-        versionId: versionRow.id,
-        query,
-        limit,
-        searchConfig: this.searchConfig,
-        embedQuery: this.vectorIndex.isEnabled
-          ? (q) => this.vectorIndex.embedQuery(q)
-          : undefined,
-      });
+      const searchStartedAt = performance.now();
+      try {
+        return await searchVersionContent(this.db, {
+          libraryId: versionRow.library_id,
+          versionId: versionRow.id,
+          query,
+          limit,
+          searchConfig: this.searchConfig,
+          embedQuery: this.vectorIndex.isEnabled
+            ? (q) => this.vectorIndex.embedQuery(q)
+            : undefined,
+        });
+      } finally {
+        // Includes embedding the query when vector search is on
+        metrics.storeQueried("search", (performance.now() - searchStartedAt) / 1000);
+      }
     } catch (error) {
       throw new ConnectionError(
         `Failed to find documents by content with query "${query}"`,

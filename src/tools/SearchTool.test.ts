@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { disableMetrics, enableMetrics, type MetricsEndpoint } from "../metrics";
 import {
   type DocumentManagementService,
   LibraryNotFoundInStoreError,
@@ -205,5 +206,109 @@ describe("SearchTool", () => {
 
       await expect.soft(searchTool.execute(baseOptions), method).rejects.toBe(error);
     }
+  });
+});
+
+describe("SearchTool metrics", () => {
+  let mockDocService: Partial<DocumentManagementService>;
+  let searchTool: SearchTool;
+  let endpoint: MetricsEndpoint;
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    mockDocService = {
+      validateLibraryExists: vi.fn(),
+      findBestVersion: vi.fn(),
+      searchStore: vi.fn(),
+      listLibraries: vi.fn(),
+    };
+    searchTool = new SearchTool(mockDocService as DocumentManagementService);
+    endpoint = await enableMetrics({
+      role: "test",
+      sources: { listLibraries: async () => [] },
+    });
+  });
+
+  afterEach(() => {
+    disableMetrics();
+  });
+
+  const result: StoreSearchResult = {
+    url: "http://example.com/a",
+    content: "a",
+    score: 1,
+  };
+
+  it("counts a search under the library and the version the store resolved", async () => {
+    (mockDocService.findBestVersion as Mock).mockResolvedValue({
+      bestMatch: "18.2.0",
+      hasUnversioned: false,
+    });
+    (mockDocService.searchStore as Mock).mockResolvedValue([result, result]);
+
+    // The caller's casing and padding, and a range instead of a version
+    await searchTool.execute({ library: " React ", version: "18.x", query: "hooks" });
+
+    const scrape = await endpoint.scrape();
+    expect(scrape).toContain(
+      'docs_mcp_search_requests_total{library="react",version="18.2.0",outcome="ok",role="test"} 1',
+    );
+    expect(scrape).toContain('docs_mcp_search_results_sum{role="test"} 2');
+  });
+
+  it("records an empty library label for a library that does not exist, never the caller's text", async () => {
+    (mockDocService.validateLibraryExists as Mock).mockRejectedValue(
+      new LibraryNotFoundInStoreError("made-up-by-the-caller", []),
+    );
+
+    await expect(
+      searchTool.execute({ library: "made-up-by-the-caller", query: "q" }),
+    ).rejects.toThrow(LibraryNotFoundInStoreError);
+
+    const scrape = await endpoint.scrape();
+    expect(scrape).toContain(
+      'docs_mcp_search_requests_total{library="",version="",outcome="error",role="test"} 1',
+    );
+    expect(scrape).not.toContain("made-up-by-the-caller");
+  });
+
+  it("records an empty version label for an exact search of an unknown version", async () => {
+    (mockDocService.searchStore as Mock).mockResolvedValue([]);
+
+    await searchTool.execute({
+      library: "react",
+      version: "no-such-version-typed-by-the-caller",
+      query: "q",
+      exactMatch: true,
+    });
+
+    const scrape = await endpoint.scrape();
+    expect(scrape).toContain(
+      'docs_mcp_search_requests_total{library="react",version="",outcome="ok",role="test"} 1',
+    );
+    expect(scrape).not.toContain("no-such-version-typed-by-the-caller");
+  });
+
+  it("records the version of an exact search that found results", async () => {
+    (mockDocService.searchStore as Mock).mockResolvedValue([result]);
+
+    await searchTool.execute({
+      library: "react",
+      version: " 18.0.0 ",
+      query: "q",
+      exactMatch: true,
+    });
+
+    expect(await endpoint.scrape()).toContain(
+      'docs_mcp_search_requests_total{library="react",version="18.0.0",outcome="ok",role="test"} 1',
+    );
+  });
+
+  it("counts an invalid request as a failed search without labels", async () => {
+    await expect(searchTool.execute({ library: "", query: "q" })).rejects.toThrow();
+
+    expect(await endpoint.scrape()).toContain(
+      'docs_mcp_search_requests_total{library="",version="",outcome="error",role="test"} 1',
+    );
   });
 });
