@@ -78,6 +78,10 @@ npx @arabold/docs-mcp-server@latest scrape react https://react.dev/reference/rea
 # Search it
 npx @arabold/docs-mcp-server@latest search react "useEffect cleanup" --output yaml
 
+# Search several libraries at once: a list, or a prefix glob (quoted)
+npx @arabold/docs-mcp-server@latest search "react,vue" "routing"
+npx @arabold/docs-mcp-server@latest search '@tanstack/*' "cache invalidation"
+
 # Fetch one page as Markdown without indexing it
 npx @arabold/docs-mcp-server@latest fetch-url https://react.dev/reference/react/useEffect
 ```

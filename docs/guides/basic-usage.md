@@ -80,7 +80,17 @@ Without `--version`, the search uses the newest version. `--version` takes an ex
 npx @arabold/docs-mcp-server@latest search react "server components" --version 19.x --limit 3
 ```
 
-Each result is one passage: its page's `url`, the matching text with surrounding context as `content`, and a relevance `score`. Matches far apart in one page come back as separate results, so a `url` can appear more than once.
+`library` takes one name, a comma-separated list, or a prefix glob over library names. Quote a glob so the shell does not expand it; `'*'` searches every library.
+
+```bash
+npx @arabold/docs-mcp-server@latest search "react,vue" "routing"
+npx @arabold/docs-mcp-server@latest search '@tanstack/*' "cache invalidation" --limit 10
+npx @arabold/docs-mcp-server@latest search '*' "routing" --per-library 2
+```
+
+A search over several libraries returns one list ranked by how well each passage matches, and each result names its `library`. `--per-library 2` returns the top 2 of each library instead, grouped by library, and ignores `--limit`. `--version` applies to every library, and a library with neither a matching version nor unversioned documentation, or with nothing indexed yet, is left out. A name or glob that matches no library makes the command fail.
+
+Each result is one passage: its page's `url`, the matching text with surrounding context as `content`, and a relevance `score`. The `score` compares passages of one library only. Matches far apart in one page come back as separate results, so a `url` can appear more than once.
 
 ### Fetch a Single Page
 

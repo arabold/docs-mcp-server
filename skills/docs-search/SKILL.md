@@ -67,7 +67,11 @@ empty index prints `[]`.
 
 ### search
 
-Search an indexed library with a natural-language query.
+Search one indexed library, several, or all, with a natural-language query.
+`<library>` is a name, a comma-separated list (`react,vue`) or a prefix glob over
+library names (`'@tanstack/*'`); quote a glob so the shell leaves it alone, and
+use `'*'` for every library. Results from several libraries share one ranked
+list and carry a `library` field.
 
 ```bash
 npx @arabold/docs-mcp-server@latest search <library> "<query>" [options]
@@ -77,6 +81,7 @@ npx @arabold/docs-mcp-server@latest search <library> "<query>" [options]
 |------|-------|---------|-------------|
 | `--version <ver>` | `-v` | newest version | Exact version or range (e.g. `18.x`, `5.2.x`). An exact version also matches the closest older version. |
 | `--limit <n>` | `-l` | `5` | Maximum number of results (1 to 100) |
+| `--per-library <n>` | | | Return the top N results of each library instead of `--limit` results in all |
 | `--exact-match` | `-e` | `false` | Match only the exact `--version`, without falling back to an older one. Requires `--version`. |
 | `--embedding-model <model>` | | | Embedding model, e.g. `openai:text-embedding-3-small` |
 
