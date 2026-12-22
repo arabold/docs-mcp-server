@@ -323,8 +323,12 @@ export function createEmbeddingModel(
 
   // Every provider goes through the rate limiter, with the defaults when no config is given.
   const limits = config ?? DEFAULT_CONFIG.embeddings;
-  return new RateLimitedEmbeddings(embeddings, {
-    maxTokensPerMinute: limits.maxTokensPerMinute,
-    rateLimitRetryBudgetMs: limits.rateLimitRetryBudgetMs,
-  });
+  return new RateLimitedEmbeddings(
+    embeddings,
+    {
+      maxTokensPerMinute: limits.maxTokensPerMinute,
+      rateLimitRetryBudgetMs: limits.rateLimitRetryBudgetMs,
+    },
+    providerAndModel,
+  );
 }

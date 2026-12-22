@@ -21,6 +21,8 @@ import {
   protectedResourceMetadataPaths,
   protectedResourceMetadataUrl,
 } from "../auth/protectedResourceMetadata";
+import { disableMetrics, enableMetrics, type MetricsEndpoint } from "../metrics";
+import { PipelineJobStatus } from "../pipeline/types";
 import type { JobsBackend } from "../services/backend";
 import {
   MCP_ENDPOINT_PATH,
@@ -57,6 +59,12 @@ import {
   stripBasePath,
 } from "./basePath";
 
+/** Where Prometheus scrapes the metrics, when they are enabled. */
+const METRICS_PATH = "/metrics";
+
+/** Role label of the metrics when neither the setting nor the server command names one. */
+const DEFAULT_METRICS_ROLE = "server";
+
 /** Distinct refused host names that get a warning; later ones are only refused. */
 const MAX_REFUSED_HOST_WARNINGS = 20;
 
@@ -79,6 +87,8 @@ export class AppServer {
   private readonly appConfig: AppConfig;
   private readonly systemInfo: SystemInfo;
   private wss: WebSocketServer | null = null;
+  /** Set once this server has enabled metrics; it turns them off again on stop. */
+  private metricsEnabled = false;
   /** Where clients reach this server; every advertised URL derives from it. */
   private readonly location: PublicLocation;
   /** Public URL of the MCP endpoint: the resource identifier and default token audience. */
@@ -268,6 +278,11 @@ export class AppServer {
         });
       }
 
+      if (this.metricsEnabled) {
+        disableMetrics();
+        this.metricsEnabled = false;
+      }
+
       // Track app shutdown
       if (telemetry.isEnabled()) {
         telemetry.track(TelemetryEvent.APP_SHUTDOWN, {
@@ -400,6 +415,9 @@ export class AppServer {
     // endpoint registers so every request goes through the same checks.
     await this.setupAuthentication();
 
+    // Registered before the web interface, whose catch-all would answer it.
+    await this.setupMetrics();
+
     // Conditionally enable services based on configuration
     if (this.serverConfig.enableMcpServer) {
       await this.enableMcpServer();
@@ -416,6 +434,54 @@ export class AppServer {
     if (this.serverConfig.enableWebInterface) {
       await this.setupStaticFiles();
     }
+  }
+
+  /**
+   * Enables the metrics and serves them at `GET /metrics` when `metrics.enabled`
+   * is set. Otherwise nothing is loaded and the path stays unrouted, so the
+   * server answers it as it answers any other unknown path.
+   *
+   * The endpoint is not behind MCP authentication, like the API.
+   */
+  private async setupMetrics(): Promise<void> {
+    if (!this.appConfig.metrics.enabled) {
+      return;
+    }
+    const role =
+      this.appConfig.metrics.role.trim() ||
+      this.serverConfig.startupContext?.cliCommand ||
+      DEFAULT_METRICS_ROLE;
+    const { pipeline, docService } = this.backend;
+    const storePath = this.appConfig.app.storePath;
+    const endpoint: MetricsEndpoint = await enableMetrics({
+      role,
+      sources: {
+        listLibraries: () => docService.listLibraries(),
+        // Jobs of a remote worker are the worker's to report
+        countJobs: this.runsJobs
+          ? async (status) =>
+              (
+                await pipeline.getJobs(
+                  status === "queued"
+                    ? PipelineJobStatus.QUEUED
+                    : PipelineJobStatus.RUNNING,
+                )
+              ).length
+          : undefined,
+        storeFile:
+          this.runsJobs && storePath && storePath !== ":memory:"
+            ? path.join(storePath, "documents.db")
+            : undefined,
+      },
+    });
+    this.metricsEnabled = true;
+    this.server.get(METRICS_PATH, async (_request, reply) => {
+      const body = await endpoint.scrape();
+      return reply.type(endpoint.contentType).send(body);
+    });
+    logger.info(
+      `📈 Prometheus metrics available at ${this.location.url}${METRICS_PATH} (role: ${role})`,
+    );
   }
 
   /**

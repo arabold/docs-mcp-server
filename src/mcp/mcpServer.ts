@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { metrics } from "../metrics";
 import { PipelineJobStatus } from "../pipeline/types";
 import { libraryNamesMatch } from "../store/types";
 import {
@@ -326,6 +327,60 @@ export function createMcpServerFactory(
   return () => createMcpServerInstance(tools, config, instructions, schemas);
 }
 
+/** The shape of a tool handler, whatever its arguments. */
+type ToolHandler = (...args: unknown[]) => unknown;
+
+/**
+ * Whether a tool handler's result reports a failed call, the way
+ * `createError` does.
+ * @param result - What the handler returned.
+ */
+function isErrorResult(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "isError" in result &&
+    result.isError === true
+  );
+}
+
+/**
+ * Records every tool call in the metrics, by tool name and outcome. A call
+ * counts as an error when the handler throws or returns an error result.
+ *
+ * It replaces `registerTool` on this one server instance, so every tool
+ * registered afterwards is wrapped without editing its handler.
+ *
+ * @param server - The server whose tools are measured.
+ */
+function measureToolCalls(server: McpServer): void {
+  const register = server.registerTool.bind(server) as (
+    name: string,
+    config: unknown,
+    handler: ToolHandler,
+  ) => unknown;
+  const measured = (name: string, config: unknown, handler: ToolHandler) =>
+    register(name, config, async (...args: unknown[]) => {
+      const startedAt = performance.now();
+      let result: unknown;
+      try {
+        result = await handler(...args);
+      } catch (error) {
+        metrics.toolCalled(name, "error", (performance.now() - startedAt) / 1000);
+        throw error;
+      }
+      // Recorded outside the try, so a failure while recording cannot turn a
+      // finished call into an error
+      metrics.toolCalled(
+        name,
+        isErrorResult(result) ? "error" : "ok",
+        (performance.now() - startedAt) / 1000,
+      );
+      return result;
+    });
+  server.registerTool = measured as unknown as typeof server.registerTool;
+}
+
 /**
  * Creates and configures an instance of the MCP server with registered tools and resources.
  * @param tools The shared tool instances to use for server operations.
@@ -357,6 +412,10 @@ function createMcpServerInstance(
       instructions,
     },
   );
+  // With metrics off, registerTool stays the SDK's own and calls pay nothing
+  if (metrics.enabled) {
+    measureToolCalls(server);
+  }
 
   // --- Tool Definitions ---
 

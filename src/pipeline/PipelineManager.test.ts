@@ -9,6 +9,7 @@ import {
 } from "vitest";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
+import { disableMetrics, enableMetrics, type MetricsEndpoint } from "../metrics";
 import { ScraperService } from "../scraper";
 import {
   PageOutcome,
@@ -29,6 +30,7 @@ import { logger } from "../utils/logger";
 import { PipelineStateError } from "./errors";
 import { interruptedAfterMs, PipelineManager } from "./PipelineManager";
 import {
+  type InternalPipelineJob,
   type InterruptedJobs,
   type PipelineJob,
   PipelineJobStatus,
@@ -1061,6 +1063,121 @@ describe("PipelineManager", () => {
       await expect(manager.waitForJobCompletion("unknown")).rejects.toBeInstanceOf(
         PipelineStateError,
       );
+    });
+  });
+
+  describe("job metrics", () => {
+    let endpoint: MetricsEndpoint;
+
+    beforeEach(async () => {
+      endpoint = await enableMetrics({
+        role: "test",
+        sources: { listLibraries: async () => [] },
+      });
+    });
+
+    afterEach(() => {
+      disableMetrics();
+    });
+
+    /** The line of a scrape that counts jobs of one kind that ended in one status. */
+    function jobsLine(kind: string, status: string, count: number): string {
+      return `docs_mcp_jobs_total{kind="${kind}",status="${status}",role="test"} ${count}`;
+    }
+
+    /** How many durations a scrape holds for one kind and status; 0 when it has none. */
+    function durationCount(text: string, kind: string, status: string): number {
+      const line = text
+        .split("\n")
+        .find(
+          (candidate) =>
+            candidate.startsWith("docs_mcp_job_duration_seconds_count{") &&
+            candidate.includes(`kind="${kind}"`) &&
+            candidate.includes(`status="${status}"`),
+        );
+      return line ? Number(line.split(" ").pop()) : 0;
+    }
+
+    it("counts a completed scrape and times it", async () => {
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.waitForJobCompletion(jobId);
+
+      const scrapeText = await endpoint.scrape();
+      expect(scrapeText).toContain(jobsLine("scrape", "completed", 1));
+      expect(durationCount(scrapeText, "scrape", "completed")).toBe(1);
+    });
+
+    it("counts a failed scrape and times it", async () => {
+      scrape.mockRejectedValue(new Error("fail"));
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await expect(manager.waitForJobCompletion(jobId)).rejects.toThrow("fail");
+
+      const scrapeText = await endpoint.scrape();
+      expect(scrapeText).toContain(jobsLine("scrape", "failed", 1));
+      expect(durationCount(scrapeText, "scrape", "failed")).toBe(1);
+      expect(scrapeText).not.toContain(jobsLine("scrape", "completed", 1));
+    });
+
+    it("counts a job cancelled while queued, with no duration since it never started", async () => {
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+
+      await manager.cancelJob(jobId);
+
+      const scrapeText = await endpoint.scrape();
+      expect(scrapeText).toContain(jobsLine("scrape", "cancelled", 1));
+      expect(durationCount(scrapeText, "scrape", "cancelled")).toBe(0);
+    });
+
+    it("counts a job cancelled while running, with its duration", async () => {
+      holdScrapes();
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await reachStatus(jobId, PipelineJobStatus.RUNNING);
+
+      await manager.cancelJob(jobId);
+      await manager.waitForJobCompletion(jobId);
+
+      const scrapeText = await endpoint.scrape();
+      expect(scrapeText).toContain(jobsLine("scrape", "cancelled", 1));
+      expect(durationCount(scrapeText, "scrape", "cancelled")).toBe(1);
+    });
+
+    it("counts a refresh under its own kind", async () => {
+      await seedVersion("libA", "1.0", VersionStatus.COMPLETED, {
+        pages: [{ url: `${SOURCE_URL}/page`, depth: 0, etag: null }],
+      });
+      await manager.start();
+
+      const jobId = await manager.enqueueRefreshJob("libA", "1.0");
+      await manager.waitForJobCompletion(jobId);
+
+      const scrapeText = await endpoint.scrape();
+      expect(scrapeText).toContain(jobsLine("refresh", "completed", 1));
+      expect(durationCount(scrapeText, "refresh", "completed")).toBe(1);
+      expect(scrapeText).not.toContain(jobsLine("scrape", "completed", 1));
+    });
+
+    it("counts a job once when its final status is set again", async () => {
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.waitForJobCompletion(jobId);
+      // No public path sets a final status twice. The guard is what keeps a
+      // repeat from counting a job again, so this drives the private step.
+      const internals = manager as unknown as {
+        jobMap: Map<string, InternalPipelineJob>;
+        updateJobStatus(
+          job: InternalPipelineJob,
+          status: PipelineJobStatus,
+        ): Promise<void>;
+      };
+      const job = internals.jobMap.get(jobId);
+      if (!job) throw new Error("the job is not tracked");
+
+      await internals.updateJobStatus(job, PipelineJobStatus.COMPLETED);
+
+      expect(await endpoint.scrape()).toContain(jobsLine("scrape", "completed", 1));
     });
   });
 

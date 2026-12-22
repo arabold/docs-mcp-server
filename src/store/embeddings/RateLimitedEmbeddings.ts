@@ -1,4 +1,5 @@
 import { Embeddings } from "@langchain/core/embeddings";
+import { type EmbeddingOutcome, metrics } from "../../metrics";
 import { logger } from "../../utils/logger";
 import { isRateLimitError, retryAfterMs } from "./rateLimitErrors";
 
@@ -24,6 +25,21 @@ export interface RateLimitConfig {
    * before rejecting it with the original error. The application default is 5 minutes.
    */
   rateLimitRetryBudgetMs: number;
+}
+
+/**
+ * Estimates the token count of texts from their length (about 4 characters per token).
+ * The token budget and the metrics use the same estimate.
+ *
+ * @param texts - The texts to measure
+ * @returns The estimated token count
+ */
+function estimateTokens(texts: readonly string[]): number {
+  let total = 0;
+  for (const text of texts) {
+    total += Math.ceil(text.length / 4);
+  }
+  return total;
 }
 
 interface QueuedCall {
@@ -61,9 +77,15 @@ export class RateLimitedEmbeddings extends Embeddings {
   private probePending = false;
   private probeCall: QueuedCall | null = null;
 
+  /**
+   * @param embeddings - The client of the provider
+   * @param config - The limits to enforce
+   * @param model - The configured model spec, which labels the embedding metrics
+   */
   constructor(
     private readonly embeddings: Embeddings,
     private readonly config: RateLimitConfig,
+    private readonly model: string = "",
   ) {
     super({});
   }
@@ -77,14 +99,58 @@ export class RateLimitedEmbeddings extends Embeddings {
   }
 
   /**
-   * Estimates the token count from the text length (about 4 characters per token).
+   * Records one call to the provider in the metrics. A retried call counts again.
+   *
+   * @param kind - Whether documents or a query were embedded
+   * @param input - The texts sent, or the query text
+   * @param outcome - How the call ended
+   * @param startedAt - The `performance.now()` reading when the call started
    */
-  private estimateTokens(texts: string[]): number {
-    let total = 0;
-    for (const text of texts) {
-      total += Math.ceil(text.length / 4);
+  private recordCall(
+    kind: "document" | "query",
+    input: string | readonly string[],
+    outcome: EmbeddingOutcome,
+    startedAt: number,
+  ): void {
+    if (!metrics.enabled) {
+      return;
     }
-    return total;
+    metrics.embeddingCalled(
+      this.model,
+      kind,
+      outcome,
+      (performance.now() - startedAt) / 1000,
+      estimateTokens(typeof input === "string" ? [input] : input),
+    );
+  }
+
+  /**
+   * Records a call that failed, as rate limited or as an error. A failing
+   * classification counts as an error: the caller still gets the original error.
+   *
+   * @param kind - Whether documents or a query were embedded
+   * @param input - The texts sent, or the query text
+   * @param error - What the provider call threw
+   * @param startedAt - The `performance.now()` reading when the call started
+   */
+  private recordFailedCall(
+    kind: "document" | "query",
+    input: string | readonly string[],
+    error: unknown,
+    startedAt: number,
+  ): void {
+    if (!metrics.enabled) {
+      return;
+    }
+    let outcome: EmbeddingOutcome = "error";
+    try {
+      if (isRateLimitError(error)) {
+        outcome = "rate_limited";
+      }
+    } catch {
+      // Counted as an error
+    }
+    this.recordCall(kind, input, outcome, startedAt);
   }
 
   private purgeTokenWindow(now: number): void {
@@ -107,7 +173,7 @@ export class RateLimitedEmbeddings extends Embeddings {
     }
 
     this.purgeTokenWindow(Date.now());
-    const estimate = this.estimateTokens(call.texts);
+    const estimate = estimateTokens(call.texts);
     if (estimate > maxTokensPerMinute) {
       // Entries are in time order, so the last document entry is the last to expire.
       for (let i = this.tokenWindow.length - 1; i >= 0; i--) {
@@ -138,7 +204,7 @@ export class RateLimitedEmbeddings extends Embeddings {
       this.purgeTokenWindow(now);
       this.tokenWindow.push({
         time: now,
-        tokens: this.estimateTokens(texts),
+        tokens: estimateTokens(texts),
         kind,
       });
     }
@@ -223,9 +289,13 @@ export class RateLimitedEmbeddings extends Embeddings {
    * Runs an admitted call and settles it. A rate limit re-queues the call.
    */
   private async execute(call: QueuedCall): Promise<void> {
+    const startedAt = performance.now();
     try {
-      call.resolve(await this.embeddings.embedDocuments(call.texts));
+      const vectors = await this.embeddings.embedDocuments(call.texts);
+      this.recordCall("document", call.texts, "ok", startedAt);
+      call.resolve(vectors);
     } catch (error) {
+      this.recordFailedCall("document", call.texts, error, startedAt);
       try {
         this.handleError(call, error);
       } catch {
@@ -294,7 +364,15 @@ export class RateLimitedEmbeddings extends Embeddings {
    */
   async embedQuery(text: string): Promise<number[]> {
     this.recordTokens([text], "query");
-    return this.embeddings.embedQuery(text);
+    const startedAt = performance.now();
+    try {
+      const vector = await this.embeddings.embedQuery(text);
+      this.recordCall("query", text, "ok", startedAt);
+      return vector;
+    } catch (error) {
+      this.recordFailedCall("query", text, error, startedAt);
+      throw error;
+    }
   }
 
   /**

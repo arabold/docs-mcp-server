@@ -33,6 +33,7 @@ This document is the overview. The documents under [References](#references) cov
 | `src/store/` | SQLite store, document management, search, result assembly, embeddings |
 | `src/auth/` | Access-token verification and protected resource metadata for the MCP endpoint |
 | `src/telemetry/` | Usage telemetry (PostHog) |
+| `src/metrics/` | Optional Prometheus metrics: a no-op `metrics` facade and the `@prometheus-io/client` implementation behind it |
 | `src/utils/` | Configuration, logging, paths, URL and MIME helpers, archive readers |
 | `src/types/` | Shared type declarations |
 | `src/web/client/` | React web interface; see its [conventions](src/web/client/CONVENTIONS.md) |
@@ -152,6 +153,8 @@ Every entry point opens its services with `openBackend()` (`src/services/backend
 Outside Docker, the default command and `mcp` choose their MCP transport from the terminal. When neither stdin nor stdout is a TTY, as when an AI tool launches the server, they serve MCP over stdio. Otherwise they start the HTTP server, with MCP over Streamable HTTP at `/mcp`. `--protocol stdio|http` overrides the detection.
 
 The Docker image sets `DOCS_MCP_PROTOCOL=http` and `HOST=0.0.0.0`, so a container started without arguments serves HTTP on all interfaces even without a TTY. These are ordinary environment defaults: a variable passed to `docker run` or a CLI flag overrides them. Docker stdio clients pass `--protocol stdio` and keep stdin open with `docker run -i`.
+
+With `metrics.enabled`, `AppServer` also serves `GET /metrics` in the Prometheus text format, from every command that starts it; MCP over stdio has no endpoint. The call sites record through the `metrics` facade, which does nothing and loads no library while metrics are off. See [Metrics](docs/infrastructure/metrics.md).
 
 CI builds and runs the production Docker image's E2E suite on native x86-64 and ARM64 Linux runners. Each architecture uses its own build cache. Release builds publish both architectures under the same image tag.
 
@@ -326,6 +329,7 @@ The headline metrics fail the run when they regress against a checked-in baselin
 - [Reverse Proxy Deployment](docs/infrastructure/reverse-proxy.md) - Serving under a public URL and path behind nginx or Traefik
 - [Security](docs/infrastructure/security.md) - Network and file access policy for scraping, and deployment controls
 - [Telemetry](docs/infrastructure/telemetry.md) - Privacy-first telemetry architecture
+- [Metrics](docs/infrastructure/metrics.md) - Optional Prometheus endpoint, metric families and label rules
 
 ### Setup and Guides
 

@@ -113,6 +113,7 @@ Deployment:
 - [Reverse Proxy Deployment](docs/infrastructure/reverse-proxy.md): serve the server under a path such as `https://example.com/docs`.
 - [Authentication](docs/infrastructure/authentication.md): protect the MCP endpoint with OAuth2/OIDC.
 - [Security](docs/infrastructure/security.md): trust boundaries and limits on what the scraper may reach.
+- [Metrics](docs/infrastructure/metrics.md): an optional Prometheus endpoint, off by default.
 - [Telemetry](docs/infrastructure/telemetry.md): the usage events the server sends, and how to turn them off.
 
 Internals:

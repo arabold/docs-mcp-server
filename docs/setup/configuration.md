@@ -235,6 +235,15 @@ Bearer-token authentication for the MCP endpoint over HTTP. See [Authentication]
 | `issuerUrl` | - | The identity provider's issuer identifier (e.g., Clerk, Auth0). Must match the provider's published `issuer` exactly. |
 | `audience` | - | Expected token audience. Defaults to `<publicUrl>/mcp`; set it only for providers that issue a fixed audience. |
 
+### Metrics (`metrics`)
+
+Prometheus metrics at `GET /metrics`. See [Metrics](../infrastructure/metrics.md).
+
+| Option | Default | Description |
+|:-------|:--------|:------------|
+| `enabled` | `false` | Serve the metrics endpoint from every command that starts the HTTP server (`DOCS_MCP_METRICS_ENABLED`). Off, the route does not exist, the metrics library is not loaded and nothing is recorded. MCP over stdio has no endpoint. |
+| `role` | - | Value of the `role` label on every series (`DOCS_MCP_METRICS_ROLE`). Without it, the label is the command that started the server: `default`, `mcp`, `web` or `worker`. |
+
 ### Scraper (`scraper`)
 
 Settings for fetching and crawling. The `scrape` command can override `maxPages`, `maxDepth` and `maxConcurrency` for one job, and the `scrape_docs` MCP tool `maxPages` and `maxDepth`.
