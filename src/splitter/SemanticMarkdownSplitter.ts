@@ -1,3 +1,5 @@
+// @ts-expect-error
+import { taskListItems } from "@joplin/turndown-plugin-gfm";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import matter from "gray-matter";
 import remarkGfm from "remark-gfm";
@@ -97,6 +99,7 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
       strongDelimiter: "**",
       linkStyle: "inlined",
     });
+    this.turndownService.use(taskListItems);
 
     // Add table rule to preserve markdown table format
     this.turndownService.addRule("table", {
