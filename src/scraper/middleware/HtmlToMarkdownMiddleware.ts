@@ -5,6 +5,7 @@ import type { AnyNode, Element } from "domhandler";
 import TurndownService from "turndown";
 import { logger } from "../../utils/logger";
 import { fullTrim } from "../../utils/string";
+import { looseTaskListItems } from "../../utils/turndown";
 import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
 
 const maxGfmTableRows = 500;
@@ -45,7 +46,7 @@ export class HtmlToMarkdownMiddleware implements ContentProcessorMiddleware {
       linkStyle: "inlined",
     });
 
-    this.turndownService.use(gfm);
+    this.turndownService.use([gfm, looseTaskListItems]);
 
     this.addCustomRules();
   }

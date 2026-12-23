@@ -698,6 +698,13 @@ Text paragraph.
       "A literal \\[ \\] stays text.",
     ]);
   });
+
+  it("keeps the checked state of loose task list items", async () => {
+    const splitter = new SemanticMarkdownSplitter(1000, 5000);
+    const result = await splitter.splitText("- [ ] open\n\n- [x] done\n");
+
+    expect(result[0].content).toMatch(/^- {3}\[ \] {2}open\n\s*\n- {3}\[x\] {2}done$/);
+  });
 });
 
 describe("heading anchor annotations", () => {
