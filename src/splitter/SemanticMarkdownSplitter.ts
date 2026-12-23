@@ -11,6 +11,7 @@ import { logger } from "../utils/logger";
 import { fullTrim } from "../utils/string";
 import { ContentSplitterError, MinimumChunkSizeError } from "./errors";
 import { CodeContentSplitter } from "./splitters/CodeContentSplitter";
+import { fenceFor } from "./splitters/fenceState";
 import { ListContentSplitter } from "./splitters/ListContentSplitter";
 import { TableContentSplitter } from "./splitters/TableContentSplitter";
 import { TextContentSplitter } from "./splitters/TextContentSplitter";
@@ -345,7 +346,8 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
         const code = element.querySelector("code");
         const language = code?.className.replace("language-", "") || "";
         const content = code?.textContent || element.textContent || "";
-        const markdown = `${"```"}${language}\n${content}\n${"```"}`;
+        const fence = fenceFor(content);
+        const markdown = `${fence}${language}\n${content}\n${fence}`;
 
         currentSection = {
           level: currentSection.level,

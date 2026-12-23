@@ -44,6 +44,25 @@ export function parseFenceOpener(line: string): FenceOpener | null {
 }
 
 /**
+ * Returns the backtick fence to put around a code block: three backticks, or
+ * one more than the longest fence inside the code, which would otherwise close
+ * the block early.
+ *
+ * @param code The code to wrap, without fences of its own.
+ * @returns The fence for the opening and the closing line.
+ */
+export function fenceFor(code: string): string {
+  let length = 3;
+  for (const line of code.split("\n")) {
+    const inner = parseFenceOpener(line);
+    if (inner?.delimiter === "`" && inner.length >= length) {
+      length = inner.length + 1;
+    }
+  }
+  return "`".repeat(length);
+}
+
+/**
  * Builds the pattern for the line that closes a fence: the same character, at
  * least as many of them, and as permissive about the prefix as the opener.
  */

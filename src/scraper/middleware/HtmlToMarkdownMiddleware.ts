@@ -3,6 +3,7 @@ import { gfm } from "@joplin/turndown-plugin-gfm";
 import type * as cheerio from "cheerio";
 import type { AnyNode, Element } from "domhandler";
 import TurndownService from "turndown";
+import { fenceFor } from "../../splitter/splitters/fenceState";
 import { logger } from "../../utils/logger";
 import { fullTrim } from "../../utils/string";
 import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
@@ -76,9 +77,10 @@ export class HtmlToMarkdownMiddleware implements ContentProcessorMiddleware {
           }
         }
 
-        const text = this.extractPreText(element);
+        const text = this.extractPreText(element).replace(/^\n+|\n+$/g, "");
+        const fence = fenceFor(text);
 
-        return `\n\`\`\`${language}\n${text.replace(/^\n+|\n+$/g, "")}\n\`\`\`\n`;
+        return `\n${fence}${language}\n${text}\n${fence}\n`;
       },
     });
     this.turndownService.addRule("anchor", {
