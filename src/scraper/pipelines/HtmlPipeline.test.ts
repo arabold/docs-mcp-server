@@ -171,6 +171,23 @@ describe("HtmlPipeline", () => {
     expect(result.textContent).toContain("Routes are declared");
   });
 
+  it("keeps the state of a task list and drops form controls", async () => {
+    const page = `
+      <html><body><ul>
+        <li><input type="checkbox" disabled> open</li>
+        <li><input type="checkbox" disabled checked> done</li>
+        <li><input type="checkbox" checked> a form control</li>
+      </ul></body></html>`;
+
+    const result = await new HtmlPipeline(appConfig).process(
+      html(page, "utf-8"),
+      options(),
+    );
+
+    expect(result.textContent).toMatch(/\[ \] +open\n.*\[x\] +done\n-\s+a form control/);
+    expect(result.chunks?.[0].content).toContain("[x]");
+  });
+
   it("collects errors that middleware reports", async () => {
     // Cheerio cannot parse this selector, so the sanitizer reports it and goes on.
     const result = await new HtmlPipeline(appConfig).process(

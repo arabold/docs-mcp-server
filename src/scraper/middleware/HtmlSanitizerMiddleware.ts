@@ -71,7 +71,8 @@ export class HtmlSanitizerMiddleware implements ContentProcessorMiddleware {
     "iframe",
     "header",
     "button",
-    "input",
+    // A disabled checkbox is the state of a rendered task list, not a control.
+    'input:not([type="checkbox"][disabled])',
     "textarea",
     "select",
     // "form", // Keep commented
