@@ -5,38 +5,85 @@
 import { logger } from "../../utils/logger";
 
 /**
- * Detects charset from HTML meta tags.
- * Looks for both <meta charset="..."> and <meta http-equiv="Content-Type" content="text/html; charset=...">
+ * Detects charset from HTML meta tags regardless of attribute order.
+ * Looks for both <meta ... charset="..."> and <meta ... http-equiv="Content-Type" ... content="text/html; charset=...">
  */
 export function detectCharsetFromHtml(htmlContent: string): string | undefined {
-  // Match <meta charset="..."> (HTML5 style)
-  const charsetMatch = htmlContent.match(
-    /<meta\s+charset\s*=\s*["']?([^"'>\s]+)["']?[^>]*>/i,
-  );
-  if (charsetMatch) {
-    return charsetMatch[1].toLowerCase();
-  }
+  const metaTagPattern = /<meta\b[^>]*>/gi;
+  for (const match of htmlContent.matchAll(metaTagPattern)) {
+    const tag = match[0];
 
-  // Match <meta http-equiv="Content-Type" content="...charset=..."> (HTML4 style)
-  const httpEquivMatch = htmlContent.match(
-    /<meta\s+http-equiv\s*=\s*["']?content-type["']?\s+content\s*=\s*["']?[^"'>]*charset=([^"'>\s;]+)/i,
-  );
-  if (httpEquivMatch) {
-    return httpEquivMatch[1].toLowerCase();
+    // HTML5 style: <meta ... charset="..."> (may have preceding attributes such as id or name)
+    const charsetMatch = tag.match(
+      /(?:^|[\s/])charset\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`/>]+))/i,
+    );
+    if (charsetMatch) {
+      const value = (charsetMatch[1] ?? charsetMatch[2] ?? charsetMatch[3] ?? "").trim();
+      if (value) {
+        return value.toLowerCase();
+      }
+    }
+
+    // HTML4 style: <meta ... http-equiv="Content-Type" ... content="...charset=..."> in any attribute order
+    const hasHttpEquivContentType =
+      /(?:^|[\s/])http-equiv\s*=\s*(?:"content-type"|'content-type'|content-type(?=[\s/>]|$))/i.test(
+        tag,
+      );
+    if (hasHttpEquivContentType) {
+      const contentMatch = tag.match(
+        /(?:^|[\s/])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/>]+))/i,
+      );
+      const contentValue = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3];
+      if (contentValue) {
+        const innerCharset = contentValue.match(/\bcharset\s*=\s*["']?([^"'\s;]+)/i);
+        if (innerCharset?.[1]) {
+          return innerCharset[1].toLowerCase();
+        }
+      }
+    }
   }
 
   return undefined;
 }
 
 /**
+ * Sniffs UTF-8, UTF-16LE, or UTF-16BE charset from a leading Byte Order Mark (BOM).
+ */
+export function detectCharsetFromBom(content: Buffer): string | undefined {
+  if (
+    content.length >= 3 &&
+    content[0] === 0xef &&
+    content[1] === 0xbb &&
+    content[2] === 0xbf
+  ) {
+    return "utf-8";
+  }
+  if (content.length >= 2 && content[0] === 0xff && content[1] === 0xfe) {
+    return "utf-16le";
+  }
+  if (content.length >= 2 && content[0] === 0xfe && content[1] === 0xff) {
+    return "utf-16be";
+  }
+  return undefined;
+}
+
+/**
  * Determines the best charset to use for decoding content.
- * Prioritizes HTML meta tags over HTTP headers for HTML content.
+ * Prioritizes BOM sniffing, then HTML meta tags over HTTP headers for HTML content.
  */
 export function resolveCharset(
   httpCharset: string | undefined,
   htmlContent: string | Buffer,
   mimeType: string,
 ): string {
+  if (Buffer.isBuffer(htmlContent)) {
+    const bomCharset = detectCharsetFromBom(htmlContent);
+    if (bomCharset) {
+      logger.debug(`Detected charset from BOM: ${bomCharset}`);
+      return bomCharset;
+    }
+  }
+
   // For non-HTML content, use HTTP charset or default to UTF-8
   if (!mimeType.includes("html")) {
     return httpCharset || "utf-8";
