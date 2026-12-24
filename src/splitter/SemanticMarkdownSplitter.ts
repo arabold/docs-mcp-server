@@ -43,18 +43,42 @@ function stripHeadingAnchors(heading: string): string {
     .trimEnd();
 }
 
+/** Elements of a table cell whose text does not run on into the text after them. */
+const CELL_LINE_ELEMENTS = new Set(["BR", "DD", "DIV", "DT", "LI", "P", "PRE"]);
+
+/** Reads the text of a node, with a space where a line ends inside it. */
+function lineSpacedText(node: Node): string {
+  if (node.childNodes.length === 0 && node.nodeName !== "BR")
+    return node.textContent ?? "";
+  const text = Array.from(node.childNodes, lineSpacedText).join("");
+  return CELL_LINE_ELEMENTS.has(node.nodeName) ? `${text} ` : text;
+}
+
 /**
- * Reads the text of a table cell, escaping its pipes so that they do not start
- * a new column. Backslashes right before a pipe are doubled, because they would
- * otherwise cancel the escape; all others, as in `C:\temp`, stay as they are.
+ * Reads the text of a table cell on one line, escaping its pipes so that they do
+ * not start a new column. Backslashes right before a pipe are doubled, because
+ * they would otherwise cancel the escape; all others, as in `C:\temp`, stay as
+ * they are.
  *
  * @param cell The `th` or `td` element.
  * @returns The trimmed text, safe to place between the pipes of a table row.
  */
 function tableCellText(cell: Element): string {
-  const text = cell.textContent?.trim() ?? "";
+  const text = lineSpacedText(cell)
+    .trim()
+    .replace(/\s*\n\s*/g, " ");
   return text.replace(/(?<!\\)(\\*)\|/g, "$1$1\\|");
 }
+
+/** The parts of a Markdown syntax tree node that `convertHtmlBlocks` works on. */
+interface MarkdownNode {
+  type: string;
+  value?: string;
+  children?: MarkdownNode[];
+}
+
+/** Parses Markdown into its syntax tree. */
+const markdownParser = unified().use(remarkParse).use(remarkGfm);
 
 /**
  * Represents a section of content within a document,
@@ -103,27 +127,32 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
       filter: ["table"],
       replacement: (_content, node) => {
         const table = node as HTMLTableElement;
-        const headers = Array.from(table.querySelectorAll("th")).map(tableCellText);
-        const rows = Array.from(table.querySelectorAll("tr")).filter(
-          (tr) => !tr.querySelector("th"),
+        const rows = Array.from(table.querySelectorAll("tr")).map((tr) =>
+          Array.from(tr.querySelectorAll("th, td")),
         );
+        if (rows.every((cells) => cells.length === 0)) return "";
 
-        if (headers.length === 0 && rows.length === 0) return "";
+        // A table written in HTML can have no header row, header cells at the
+        // start of each row, or rows wider than the header. GFM needs a header
+        // and ignores the cells of a row that go past it.
+        const hasHeader = rows[0].every((cell) => cell.nodeName === "TH");
+        const headers = hasHeader ? rows[0].map(tableCellText) : [];
+        const columns = rows.reduce((max, cells) => Math.max(max, cells.length), 0);
+        while (headers.length < columns) headers.push("");
 
-        let markdown = "\n";
-        if (headers.length > 0) {
-          markdown += `| ${headers.join(" | ")} |\n`;
-          markdown += `|${headers.map(() => "---").join("|")}|\n`;
-        }
-
-        for (const row of rows) {
-          const cells = Array.from(row.querySelectorAll("td")).map(tableCellText);
-          markdown += `| ${cells.join(" | ")} |\n`;
-        }
-
-        return markdown;
+        const lines = [
+          `| ${headers.join(" | ")} |`,
+          `|${headers.map(() => "---").join("|")}|`,
+          ...rows
+            .slice(hasHeader ? 1 : 0)
+            .map((cells) => `| ${cells.map(tableCellText).join(" | ")} |`),
+        ];
+        return `\n\n${lines.join("\n")}\n\n`;
       },
     });
+
+    // Reaches the service through HTML blocks; none of it is text of the page.
+    this.turndownService.remove(["script", "style", "noscript"]);
 
     // Text splitter uses preferred chunk size (keeps paragraphs together if
     // possible), and the hard size for a nested code block it keeps whole. A
@@ -541,12 +570,35 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
   }
 
   /**
+   * Replaces the HTML blocks of a Markdown tree, such as a `<details>` or a
+   * `<table>`, with the Markdown they stand for. remark-html leaves raw HTML
+   * out, and with it all the text inside such a block. Inline tags stay as they
+   * are, because the text between them is a node of its own.
+   *
+   * @param parent The node whose descendants are replaced in place.
+   */
+  private convertHtmlBlocks(parent: MarkdownNode): void {
+    if (!parent.children || ["paragraph", "heading", "table"].includes(parent.type)) {
+      return;
+    }
+    parent.children = parent.children.flatMap((node) => {
+      if (node.type !== "html") {
+        this.convertHtmlBlocks(node);
+        return [node];
+      }
+      const markdown = this.turndownService.turndown(node.value ?? "");
+      return (markdownParser.parse(markdown) as MarkdownNode).children ?? [];
+    });
+  }
+
+  /**
    * Convert markdown to HTML using remark
    */
   private async markdownToHtml(markdown: string): Promise<string> {
     const html = await unified()
       .use(remarkParse)
       .use(remarkGfm)
+      .use(() => (tree) => this.convertHtmlBlocks(tree as MarkdownNode))
       .use(remarkHtml)
       .process(markdown);
 
