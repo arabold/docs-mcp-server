@@ -54,6 +54,10 @@ function stripHeadingAnchors(heading: string): string {
  * @returns The trimmed text, safe to place between the pipes of a table row.
  */
 function tableCellText(cell: Element): string {
+  // Plain text would drop the strikethrough markers that other blocks keep.
+  for (const del of Array.from(cell.querySelectorAll("del"))) {
+    del.textContent = `~~${del.textContent}~~`;
+  }
   const text = cell.textContent?.trim() ?? "";
   return text.replace(/(?<!\\)(\\*)\|/g, "$1$1\\|");
 }

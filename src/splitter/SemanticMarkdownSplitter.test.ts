@@ -378,6 +378,17 @@ ${tableRows}
     ]);
   });
 
+  it("keeps strikethrough markers in table cells", async () => {
+    const splitter = new SemanticMarkdownSplitter(1000, 5000);
+    const result = await splitter.splitText(
+      "| ~~Old~~ | New |\n|---|---|\n| ~~a \\| b~~ and ~~**c**~~ | d |\n",
+    );
+
+    expect(result[0].content).toBe(
+      "| ~~Old~~ | New |\n|---|---|\n| ~~a \\| b~~ and ~~c~~ | d |",
+    );
+  });
+
   it("should correctly split long code blocks while preserving language", async () => {
     const splitter = new SemanticMarkdownSplitter(10, 100);
 
