@@ -686,6 +686,25 @@ Text paragraph.
     }
     expect(tooLarge.filter((c) => c.content.includes("```ts")).length).toBeGreaterThan(1);
   });
+
+  it("keeps the checked state of task list items", async () => {
+    const splitter = new SemanticMarkdownSplitter(1000, 5000);
+    const result = await splitter.splitText(
+      "- [ ] open\n- [X] done\n  1. [x] nested\n\nA literal [ ] stays text.\n",
+    );
+
+    expect(result.map((chunk) => chunk.content)).toEqual([
+      "-   [ ]  open\n-   [x]  done\n    1.  [x]  nested",
+      "A literal \\[ \\] stays text.",
+    ]);
+  });
+
+  it("keeps the checked state of loose task list items", async () => {
+    const splitter = new SemanticMarkdownSplitter(1000, 5000);
+    const result = await splitter.splitText("- [ ] open\n\n- [x] done\n");
+
+    expect(result[0].content).toMatch(/^- {3}\[ \] {2}open\n\s*\n- {3}\[x\] {2}done$/);
+  });
 });
 
 describe("heading anchor annotations", () => {

@@ -184,6 +184,17 @@ describe("HtmlToMarkdownMiddleware", () => {
     expect(context.content).not.toContain("| Header 1 |");
   });
 
+  it("should keep the checked state of loose task list items", async () => {
+    // As GitHub renders a task list with blank lines between its items.
+    const context = await convert(`
+      <ul class="contains-task-list">
+        <li class="task-list-item"><p><input type="checkbox" disabled=""> open</p></li>
+        <li class="task-list-item"><p><input type="checkbox" disabled="" checked=""> done</p></li>
+      </ul>`);
+
+    expect(context.content).toMatch(/\[ \] +open[\s\S]*\[x\] +done/);
+  });
+
   it("should return empty string and markdown type if conversion results in empty markdown", async () => {
     const middleware = new HtmlToMarkdownMiddleware();
     // HTML that results in empty markdown (only comments)
