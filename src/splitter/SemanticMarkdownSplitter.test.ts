@@ -364,6 +364,20 @@ ${tableRows}
     }
   });
 
+  it("keeps strikethrough markers", async () => {
+    const splitter = new SemanticMarkdownSplitter(1000, 5000);
+    const result = await splitter.splitText(
+      "Call ~~old()~~ new().\n\n- ~~removed~~\n\n> ~gone~\n\nAbout ~5 ms.\n",
+    );
+
+    expect(result.map((chunk) => chunk.content)).toEqual([
+      "Call ~~old()~~ new().",
+      "-   ~~removed~~",
+      "> ~~gone~~",
+      "About ~5 ms.",
+    ]);
+  });
+
   it("should correctly split long code blocks while preserving language", async () => {
     const splitter = new SemanticMarkdownSplitter(10, 100);
 

@@ -1,3 +1,5 @@
+// @ts-expect-error
+import { strikethrough } from "@joplin/turndown-plugin-gfm";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import matter from "gray-matter";
 import remarkGfm from "remark-gfm";
@@ -124,6 +126,7 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
         return markdown;
       },
     });
+    this.turndownService.use(strikethrough);
 
     // Text splitter uses preferred chunk size (keeps paragraphs together if
     // possible), and the hard size for a nested code block it keeps whole. A
