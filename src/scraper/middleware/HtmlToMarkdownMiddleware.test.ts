@@ -101,6 +101,11 @@ describe("HtmlToMarkdownMiddleware", () => {
         html: "<pre><code>line one<br>line two\nline three</code></pre>",
         expected: "line one\nline two\nline three",
       },
+      {
+        label: "code that contains a fence",
+        html: '<pre><code class="language-md"># Title\n\n```sh\nnpm i\n```\n\nText</code></pre>',
+        expected: "````md\n# Title\n\n```sh\nnpm i\n```\n\nText\n````",
+      },
     ];
 
     for (const { label, html, expected } of cases) {

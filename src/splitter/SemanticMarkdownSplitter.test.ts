@@ -399,6 +399,29 @@ ${codeLines}
     }
   });
 
+  it("keeps a code block that contains fences in one block with its own fence", async () => {
+    const splitter = new SemanticMarkdownSplitter(1500, 5000);
+    const code = "# Title\n\n```sh\nnpm i\n```\n\n## Usage\n\nText";
+    const blocks = [
+      ["longer fence", `\`\`\`\`md\n${code}\n\`\`\`\``],
+      ["tilde fence", `~~~md\n${code}\n~~~`],
+    ];
+
+    for (const [label, block] of blocks) {
+      const chunks = await splitter.splitText(`# Guide\n\n${block}\n\nAfter.`);
+
+      expect.soft(chunks, label).toMatchObject([
+        { types: ["heading"], content: "# Guide" },
+        {
+          types: ["code"],
+          content: `\`\`\`\`md\n${code}\n\`\`\`\``,
+          section: { path: ["Guide"] },
+        },
+        { types: ["text"], content: "After.", section: { path: ["Guide"] } },
+      ]);
+    }
+  });
+
   it("falls back to character splitting for a table or code block that cannot be split semantically", async () => {
     const splitter = new SemanticMarkdownSplitter(20, 20);
     const cases: Array<[label: string, markdown: string]> = [
