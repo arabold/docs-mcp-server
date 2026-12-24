@@ -312,6 +312,45 @@ Mixed: [Another Valid](http://another.com) and bad one.`;
     expect(context.errors).toHaveLength(0);
   });
 
+  it("should escape angle brackets in text that would read as a tag", async () => {
+    const cases: Array<{ label: string; html: string; expected: string }> = [
+      {
+        label: "generic type",
+        html: "<p>Returns a Map&lt;String, List&lt;User&gt;&gt;.</p>",
+        expected: "Returns a Map\\<String, List\\<User>>.",
+      },
+      {
+        label: "qualified type name",
+        html: "<p>Takes a vector&lt;std::string&gt;.</p>",
+        expected: "Takes a vector\\<std::string>.",
+      },
+      {
+        label: "tags and a comment",
+        html: "<p>&lt;head&gt; ends at &lt;/head&gt;, after &lt;!-- meta --&gt;.</p>",
+        expected: "\\<head> ends at \\</head>, after \\<!-- meta -->.",
+      },
+      {
+        label: "table cell",
+        html: "<table><tr><th>Type</th></tr><tr><td>Array&lt;string&gt;</td></tr></table>",
+        expected: "| Type |\n| --- |\n| Array\\<string> |",
+      },
+      {
+        label: "address in angle brackets",
+        html: "<p>See &lt;https://example.com/a&gt; or &lt;me@example.com&gt;.</p>",
+        expected: "See <https://example.com/a> or <me@example.com>.",
+      },
+      {
+        label: "comparison and code",
+        html: "<p>if 1 &lt; 2 use <code>Set&lt;T&gt;</code></p><pre>&lt;div&gt;</pre>",
+        expected: "if 1 < 2 use `Set<T>`\n\n```\n<div>\n```",
+      },
+    ];
+
+    for (const { label, html, expected } of cases) {
+      expect.soft((await convert(html)).content, label).toBe(expected);
+    }
+  });
+
   it("should render a link label as one line that keeps its inline formatting", async () => {
     const cases: Array<{ label: string; html: string; expected: string }> = [
       {
