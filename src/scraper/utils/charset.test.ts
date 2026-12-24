@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { detectCharsetFromHtml, normalizeCharset, resolveCharset } from "./charset";
+import { convertToString } from "./buffer";
+import {
+  detectCharsetFromBom,
+  detectCharsetFromHtml,
+  normalizeCharset,
+  resolveCharset,
+} from "./charset";
 
 describe("detectCharsetFromHtml", () => {
   it("reads an HTML5 or HTML4 meta charset, case-insensitively", () => {
@@ -24,6 +30,21 @@ describe("detectCharsetFromHtml", () => {
         "upper case",
         '<HTML><HEAD><META CHARSET="UTF-8"><TITLE>Test</TITLE></HEAD></HTML>',
         "utf-8",
+      ],
+      [
+        "HTML5 meta charset with preceding attribute",
+        '<html><head><meta id="encoding" charset="shift_jis"></head></html>',
+        "shift_jis",
+      ],
+      [
+        "HTML4 content before http-equiv",
+        '<html><head><meta content="text/html; charset=iso-8859-1" http-equiv="Content-Type"></head></html>',
+        "iso-8859-1",
+      ],
+      [
+        "HTML4 with extra attribute between http-equiv and content",
+        '<html><head><meta http-equiv="Content-Type" id="ct" content="text/html; charset=windows-1252"></head></html>',
+        "windows-1252",
       ],
     ];
 
@@ -79,6 +100,37 @@ describe("resolveCharset", () => {
     for (const [label, httpCharset, content, mimeType, expected] of cases) {
       expect.soft(resolveCharset(httpCharset, content, mimeType), label).toBe(expected);
     }
+  });
+
+  it("sniffs UTF-16LE, UTF-16BE, and UTF-8 BOMs on Buffer inputs", () => {
+    const html = "<html><body>Hello Café</body></html>";
+    const utf16leBuf = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from(html, "utf16le"),
+    ]);
+    const utf16bePayload = Buffer.from(html, "utf16le");
+    utf16bePayload.swap16();
+    const utf16beBuf = Buffer.concat([Buffer.from([0xfe, 0xff]), utf16bePayload]);
+    const utf8BomBuf = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from(html, "utf-8"),
+    ]);
+
+    expect(detectCharsetFromBom(utf16leBuf)).toBe("utf-16le");
+    expect(detectCharsetFromBom(utf16beBuf)).toBe("utf-16be");
+    expect(detectCharsetFromBom(utf8BomBuf)).toBe("utf-8");
+
+    expect(resolveCharset(undefined, utf16leBuf, "text/html")).toBe("utf-16le");
+    expect(resolveCharset(undefined, utf16beBuf, "text/html")).toBe("utf-16be");
+    expect(resolveCharset(undefined, utf16leBuf, "text/plain")).toBe("utf-16le");
+    expect(resolveCharset(undefined, utf8BomBuf, "text/html")).toBe("utf-8");
+
+    expect(
+      convertToString(utf16leBuf, resolveCharset(undefined, utf16leBuf, "text/html")),
+    ).toBe(html);
+    expect(
+      convertToString(utf16beBuf, resolveCharset(undefined, utf16beBuf, "text/html")),
+    ).toBe(html);
   });
 });
 
