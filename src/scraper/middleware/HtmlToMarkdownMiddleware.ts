@@ -47,6 +47,13 @@ export class HtmlToMarkdownMiddleware implements ContentProcessorMiddleware {
 
     this.turndownService.use(gfm);
 
+    // Turndown escapes Markdown syntax in text, but not the `<` of `List<String>`
+    // or `<div>`. Unescaped, it reads as an HTML tag and is dropped later on.
+    // Addresses in angle brackets stay as they are: Markdown reads them as links.
+    const escapeMarkdown = this.turndownService.escape;
+    this.turndownService.escape = (text) =>
+      escapeMarkdown(text).replace(/<(?=[a-z/!?])(?![^\s<>]*(?::\/\/|@))/gi, "\\<");
+
     this.addCustomRules();
   }
 
