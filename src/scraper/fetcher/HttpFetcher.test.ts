@@ -863,6 +863,26 @@ describe("HttpFetcher", () => {
       expect((await next).content.toString()).toBe("success");
     });
 
+    it("does not retry a plain 429 when stopOnRateLimit is set, while still pausing the host", async () => {
+      const fetcher = new HttpFetcher(scraperConfig());
+      mockedAxios.get
+        .mockRejectedValueOnce(httpError(429, { "retry-after": "10" }))
+        .mockResolvedValue(ok("success"));
+
+      const error = await fetcher
+        .fetch(PAGE_URL, { maxRetries: 3, stopOnRateLimit: true })
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(HttpStatusError);
+      expect((error as HttpStatusError).statusCode).toBe(429);
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+
+      const next = fetcher.fetch("https://example.com/other");
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await next).content.toString()).toBe("success");
+    });
+
     it("fails with CancellationError when the signal aborts while the host is paused", async () => {
       mockedAxios.get.mockRejectedValueOnce(httpError(429, { "retry-after": "30" }));
       const controller = new AbortController();
