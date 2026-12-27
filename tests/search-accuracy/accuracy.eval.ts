@@ -99,10 +99,11 @@ describe("search accuracy", () => {
     // run limited to it never contacts a provider, whatever the environment holds
     const embeds = modes.some((mode) => mode !== "fts");
     if (!embeds) loaded.app.embeddingModel = "";
-    // One store per embedding model, so arms never replace each other's vectors
+    // One store per embedding identity, so arms never replace each other's vectors
     const storeDir = storePath(
       embeds ? loaded.app.embeddingModel : null,
       loaded.embeddings.vectorDimension,
+      loaded.embeddings,
     );
     const config = benchmarkConfig(loaded, storeDir, paths.corpus);
     const dbPath = path.join(storeDir, "documents.db");

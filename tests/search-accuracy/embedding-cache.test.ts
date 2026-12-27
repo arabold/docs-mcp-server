@@ -4,7 +4,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Embeddings } from "@langchain/core/embeddings";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CachingEmbeddings, EmbeddingCache } from "./embedding-cache";
+import type { AppConfig } from "../../src/utils/config";
+import {
+  CachingEmbeddings,
+  EmbeddingCache,
+  type EmbeddingRequestSettings,
+  modelCacheKey,
+  withEmbeddingCache,
+} from "./embedding-cache";
 import { STABLE_CORPUS_URL, stableCorpusText } from "./paths";
 
 /** Embeds a text as [length, first char code], and records every call. */
@@ -34,8 +41,12 @@ class RecordingEmbeddings extends Embeddings {
 describe("CachingEmbeddings", () => {
   let cacheDir: string;
   const caches: EmbeddingCache[] = [];
-  const openCache = (model = "test:model", dimension = 2) => {
-    const cache = new EmbeddingCache(cacheDir, model, dimension);
+  const openCache = (
+    model = "test:model",
+    dimension = 2,
+    embeddings?: EmbeddingRequestSettings,
+  ) => {
+    const cache = new EmbeddingCache(cacheDir, model, dimension, embeddings);
     caches.push(cache);
     return cache;
   };
@@ -173,5 +184,111 @@ describe("CachingEmbeddings", () => {
     expect(inner.documentCalls).toEqual([
       [`<url>${STABLE_CORPUS_URL}/react@abc/learn/state.md</url>\nState`],
     ]);
+  });
+
+  it("never answers documents with vectors made with other document request params", async () => {
+    await new CachingEmbeddings(new RecordingEmbeddings(), openCache()).embedDocuments([
+      "ab",
+    ]);
+    const other = new RecordingEmbeddings(100);
+
+    const vectors = await new CachingEmbeddings(
+      other,
+      openCache("test:model", 2, {
+        documentRequestParams: { input_type: "search_document" },
+      }),
+    ).embedDocuments(["ab"]);
+
+    expect(vectors).toEqual([[102, 97]]);
+    expect(other.documentCalls).toEqual([["ab"]]);
+  });
+
+  it("keeps query vectors made with other query request params apart", async () => {
+    await new CachingEmbeddings(
+      new RecordingEmbeddings(),
+      openCache("test:model", 2, { queryRequestParams: { input_type: "search_query" } }),
+    ).embedQuery("ab");
+    const other = new RecordingEmbeddings(100);
+
+    await new CachingEmbeddings(
+      other,
+      openCache("test:model", 2, { queryRequestParams: { input_type: "other" } }),
+    ).embedQuery("ab");
+
+    expect(other.queryCalls).toEqual(["ab"]);
+  });
+
+  it("reuses document vectors when only the query request params change", async () => {
+    await new CachingEmbeddings(new RecordingEmbeddings(), openCache()).embedDocuments([
+      "ab",
+    ]);
+    const inner = new RecordingEmbeddings();
+
+    await new CachingEmbeddings(
+      inner,
+      openCache("test:model", 2, { queryRequestParams: { input_type: "search_query" } }),
+    ).embedDocuments(["ab"]);
+
+    expect(inner.documentCalls).toEqual([]);
+  });
+
+  it("ignores request params the provider does not apply", async () => {
+    await new CachingEmbeddings(
+      new RecordingEmbeddings(),
+      openCache("gemini:embedding-001"),
+    ).embedDocuments(["ab"]);
+    const inner = new RecordingEmbeddings();
+
+    await new CachingEmbeddings(
+      inner,
+      openCache("gemini:embedding-001", 2, { documentRequestParams: { x: 1 } }),
+    ).embedDocuments(["ab"]);
+
+    expect(inner.documentCalls).toEqual([]);
+  });
+});
+
+describe("modelCacheKey", () => {
+  it("keeps the name caches and stores had before request params existed", () => {
+    expect(
+      modelCacheKey("text-embedding-3-small", 1536, {
+        documentRequestParams: {},
+        queryRequestParams: {},
+      }),
+    ).toBe("openai_text-embedding-3-small-1536-fd43fb0c0e7b");
+  });
+});
+
+describe("withEmbeddingCache", () => {
+  let cacheDir: string;
+
+  beforeEach(() => {
+    cacheDir = mkdtempSync(path.join(tmpdir(), "embedding-cache-"));
+  });
+
+  afterEach(() => {
+    rmSync(cacheDir, { recursive: true, force: true });
+  });
+
+  it("keys each client it creates by the request params of its configuration", async () => {
+    const inner = new RecordingEmbeddings();
+    const fake = {
+      createEmbeddingModel: () => inner,
+    } as unknown as Parameters<typeof withEmbeddingCache>[0];
+    const factory = withEmbeddingCache(fake, cacheDir);
+    const runtime = (documentRequestParams: Record<string, unknown>) => ({
+      vectorDimension: 2,
+      config: {
+        documentRequestParams,
+        queryRequestParams: {},
+      } as AppConfig["embeddings"],
+    });
+
+    await factory.createEmbeddingModel("test:wired", runtime({})).embedDocuments(["ab"]);
+    await factory
+      .createEmbeddingModel("test:wired", runtime({ input_type: "search_document" }))
+      .embedDocuments(["ab"]);
+
+    expect(inner.documentCalls).toEqual([["ab"], ["ab"]]);
   });
 });

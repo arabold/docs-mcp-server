@@ -13,7 +13,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { modelCacheKey } from "./embedding-cache";
+import { type EmbeddingRequestSettings, modelCacheKey } from "./embedding-cache";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -92,8 +92,8 @@ export function cacheDir(): string {
  * The default suite keeps its checkouts directly under the cache root, as it
  * always has; any other suite gets a directory of its own, so two suites that
  * select different files of one repository never overwrite each other's
- * checkout. Embedding vectors are keyed by model and text, so every suite
- * shares one embedding directory.
+ * checkout. Embedding vectors are keyed by model, vector dimension, request
+ * params and text, so every suite shares one embedding directory.
  *
  * @returns The three cache locations of the selected suite.
  */
@@ -109,22 +109,29 @@ export function cachePaths() {
 }
 
 /**
- * Directory of the store indexed for one embedding model.
+ * Directory of the store indexed for one embedding identity.
  *
- * Every model has its own store, so indexing for one never replaces the vectors
- * of another. A run that scores only full-text search embeds nothing and has a
+ * Every embedding model, vector dimension and set of document request params
+ * has its own store, so indexing for one never replaces the vectors of another.
+ * Query request params do not change the store, because queries are embedded at
+ * search time. A run that scores only full-text search embeds nothing and has a
  * store of its own, `fts`.
  *
  * @param modelSpec The embedding model as configured, or null when the run
  *   embeds nothing.
  * @param vectorDimension The dimension vectors are padded to.
+ * @param embeddings The `embeddings` settings; omitted, no request params apply.
  * @returns The store directory of the selected suite.
  */
-export function storePath(modelSpec: string | null, vectorDimension: number): string {
+export function storePath(
+  modelSpec: string | null,
+  vectorDimension: number,
+  embeddings?: EmbeddingRequestSettings,
+): string {
   const { stores } = cachePaths();
   return modelSpec === null
     ? path.join(stores, "fts")
-    : path.join(stores, modelCacheKey(modelSpec, vectorDimension));
+    : path.join(stores, modelCacheKey(modelSpec, vectorDimension, embeddings));
 }
 
 /**

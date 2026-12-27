@@ -38,7 +38,7 @@ Options are environment variables:
 |---|---|
 | `DOCS_ACCURACY_MODES` | Comma list of `fts`, `vector`, `hybrid`. Default: all three. |
 | `DOCS_ACCURACY_LIBRARIES` | Comma list of libraries to score. Compared with the same queries of the baseline. Not allowed when refreshing the baseline. |
-| `DOCS_ACCURACY_REUSE_INDEX` | `1` searches the index of the previous run with the same embedding model and vector dimension instead of re-indexing. A store without a vector for every chunk is indexed again. Use it when only ranking code changed; re-index after splitter or pipeline changes. |
+| `DOCS_ACCURACY_REUSE_INDEX` | `1` searches the index of the previous run with the same embedding model, vector dimension and document request params instead of re-indexing. A store without a vector for every chunk is indexed again. Use it when only ranking code changed; re-index after splitter or pipeline changes. |
 | `DOCS_ACCURACY_CACHE_DIR` | Cache location. Default: `.cache/search-accuracy/` in the repository. Point several worktrees at one directory to share downloads and vectors. |
 | `DOCS_ACCURACY_SUITE` | The suite to run: a directory name under `suites/`. Default: the suite in this directory. See [Suites](#suites). |
 | `DOCS_ACCURACY_RESULTS_DIR` | Where `report.md` and `run.json` are written. Default: `results/` of the suite. Give each run of a comparison its own. |
@@ -64,16 +64,22 @@ A suite other than the default keeps its checkouts and stores under
 `.cache/search-accuracy/suites/<name>/`, so two suites that select different
 files of one repository never overwrite each other's checkout. The default
 suite's checkouts stay directly under the cache root. Embedding vectors are
-keyed by model and text, so every suite shares one embedding cache.
+keyed by model, vector dimension, request params and text, so every suite
+shares one embedding cache.
 
 ## Comparing runs
 
-Each embedding model and vector dimension is an arm, and an arm indexes into a
-store of its own, `store/<model>-<dimension>-<hash>/` in the suite's cache
-directory. A run limited to `fts` uses `store/fts/`. Running arm A, arm B and
-arm A again leaves B's index and vectors alone and embeds nothing the second
-time A runs. A `store/documents.db` left by an earlier version is unused and
-can be deleted.
+Each embedding model, vector dimension and set of document request params
+(`DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS`) is an arm, and an arm indexes
+into a store of its own, `store/<model>-<dimension>-<hash>/` in the suite's
+cache directory. An arm without document request params is named by its model
+and dimension alone, so its store and vectors stay valid across versions.
+Query request params (`DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS`) change only
+the query vectors: runs that differ in them alone share a store and embed only
+the queries again. A run limited to `fts` uses `store/fts/`. Running arm A,
+arm B and arm A again leaves B's index and vectors alone and embeds nothing the
+second time A runs. A `store/documents.db` left by an earlier version is unused
+and can be deleted.
 
 Give each run its own results directory, then compare the two `run.json` files:
 
@@ -191,3 +197,6 @@ chunks and is marked `status: draft` until a person has reviewed it.
 - The corpus is Markdown source, so HTML extraction is not measured.
 - The embedding cache wraps the provider's client. A Gemini model that relies on
   truncating its vectors to the store's dimension is not supported yet.
+- The baseline and `run.json` record the embedding model and dimension, not its
+  request params, so a run with request params compares its vector and hybrid
+  scores with a baseline recorded without them.
