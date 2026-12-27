@@ -71,7 +71,7 @@ Sources with listings read them again on every refresh:
 - A GitHub repository's root reads the repository tree through the GitHub API on every run.
 - A website's `llms.txt` is probed again, as in a scrape.
 
-Stored pages keep the depth they were found at, and a new link gets its parent's depth plus one, so `maxDepth` limits a refresh as it limits a scrape. `maxPages` counts the pages a run stores, so unchanged pages do not use it up.
+Stored pages keep the depth they were found at, and a new link gets its parent's depth plus one, so `maxDepth` limits a refresh as it limits a scrape. `maxPages` counts the pages a run stores, so unchanged pages do not use it up. A refresh without ETags stores every page again: it adds new pages only as long as the stored ones leave room under `maxPages`.
 
 A page that still exists but that nothing links to any more stays indexed, since it is in the queue and answers `304` or `200`.
 
