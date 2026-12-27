@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { FenceTracker, hasOpenFenceAtEnd, parseFenceOpener } from "./fenceState";
+import {
+  FenceTracker,
+  fenceFor,
+  hasOpenFenceAtEnd,
+  parseFenceOpener,
+} from "./fenceState";
 
 const fence = (lang: string, body: string) => `\`\`\`${lang}\n${body}\n\`\`\``;
 
@@ -68,5 +73,20 @@ describe("fenceState", () => {
     });
     expect(parseFenceOpener("~~~")).toEqual({ prefix: "", delimiter: "~", length: 3 });
     expect(parseFenceOpener("`` not a fence")).toBeNull();
+  });
+
+  it("fenceFor returns a fence that no line of the code closes", () => {
+    const cases: Array<[label: string, code: string, fence: string]> = [
+      ["no fence", "const x = 1;", "```"],
+      ["empty code", "", "```"],
+      ["inline backticks", "Call `foo` or ``bar``, not ```baz```.", "```"],
+      ["a fence of three", "text\n```sh\nls\n```", "````"],
+      ["an indented longer fence", "- item\n  `````\n  ls\n  `````", "``````"],
+      ["tildes only", "~~~~\nls\n~~~~", "```"],
+    ];
+
+    for (const [label, code, fence] of cases) {
+      expect.soft(fenceFor(code), label).toBe(fence);
+    }
   });
 });

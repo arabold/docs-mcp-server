@@ -20,18 +20,23 @@ export class CodeContentSplitter implements ContentSplitter {
     // ranges, Twoslash hints, filename tabs and other renderer-specific
     // metadata — rather than reducing it to a single language word, so the
     // chunk remains a faithful copy of the source.
-    const infoMatch = content.match(/^```([^\n]*)\n/);
-    const infoString = (infoMatch?.[1] ?? "").trimEnd();
-    const strippedContent = content.replace(/^```[^\n]*\n/, "").replace(/```\s*$/, "");
+    // The fence length is kept too: it is longer than three backticks when the
+    // code holds fences of its own.
+    const openerMatch = content.match(/^(`{3,})([^\n]*)\n/);
+    const fence = openerMatch?.[1] ?? "```";
+    const infoString = (openerMatch?.[2] ?? "").trimEnd();
+    const strippedContent = content
+      .slice(openerMatch?.[0].length ?? 0)
+      .replace(new RegExp(`${fence}\\s*$`), "");
 
     // Room for code in a chunk once the fences are added. A line longer than
     // that is cut into pieces that each get their own chunk: every piece but
     // the last was cut where the next one no longer fit, so two pieces of one
     // line never end up joined by a newline.
-    const room = this.options.chunkSize - this.wrap("", infoString).length;
+    const room = this.options.chunkSize - this.wrap("", infoString, fence).length;
     if (room <= 0) {
       throw new MinimumChunkSizeError(
-        this.wrap("", infoString).length,
+        this.wrap("", infoString, fence).length,
         this.options.chunkSize,
       );
     }
@@ -43,26 +48,26 @@ export class CodeContentSplitter implements ContentSplitter {
 
     for (const line of lines) {
       currentChunkLines.push(line);
-      const newChunkContent = this.wrap(currentChunkLines.join("\n"), infoString);
+      const newChunkContent = this.wrap(currentChunkLines.join("\n"), infoString, fence);
       const newChunkSize = newChunkContent.length;
 
       if (newChunkSize > this.options.chunkSize && currentChunkLines.length > 1) {
         // remove last item
         const lastLine = currentChunkLines.pop();
         // wrap content and create chunk
-        chunks.push(this.wrap(currentChunkLines.join("\n"), infoString));
+        chunks.push(this.wrap(currentChunkLines.join("\n"), infoString, fence));
         currentChunkLines = [lastLine as string];
       }
     }
 
     if (currentChunkLines.length > 0) {
-      chunks.push(this.wrap(currentChunkLines.join("\n"), infoString));
+      chunks.push(this.wrap(currentChunkLines.join("\n"), infoString, fence));
     }
 
     return chunks;
   }
 
-  protected wrap(content: string, infoString?: string | null): string {
-    return `\`\`\`${infoString || ""}\n${content.replace(/\n+$/, "")}\n\`\`\``;
+  protected wrap(content: string, infoString: string, fence: string): string {
+    return `${fence}${infoString}\n${content.replace(/\n+$/, "")}\n${fence}`;
   }
 }
