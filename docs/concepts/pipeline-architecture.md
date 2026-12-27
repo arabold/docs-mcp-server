@@ -88,7 +88,7 @@ Only the process that hosts the store's jobs should act on the jobs another run 
 
 | Policy | Effect | Used by |
 |---|---|---|
-| `recover` | Enqueues each version again through `enqueueRefreshJob`. The version never completed, so this becomes a full re-scrape with its stored options. A version that cannot be enqueued, such as one without stored options, is marked FAILED. | `worker` (default), the default command with `--resume` |
+| `recover` | Enqueues each version again through `enqueueRefreshJob`. The version keeps its stored pages, and every page is fetched in full to complete it (see [Starting a Refresh](refresh-architecture.md#starting-a-refresh)). A version that cannot be enqueued, such as one without stored options, is marked FAILED. | `worker` (default), the default command with `--resume` |
 | `fail` | Marks each version FAILED with "Job interrupted", so users can start it again. | `web`, `mcp`, the default command without `--resume`, `worker --no-resume` |
 | `leave` | Changes nothing. | `scrape`, `refresh`, and `mcp` or the default command in read-only mode |
 

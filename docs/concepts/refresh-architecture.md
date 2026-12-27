@@ -8,9 +8,10 @@ A refresh re-indexes a library version that is already indexed and processes onl
 
 `PipelineManager.enqueueRefreshJob` ([src/pipeline/PipelineManager.ts](../../src/pipeline/PipelineManager.ts)) decides what kind of job to run:
 
-- A library or version that is not indexed, or a version without pages, fails with an error.
-- A version that never completed, because its scrape was interrupted or failed, is scraped again from scratch with its stored options. A refresh follows links only from pages that changed (see [Discovering Pages](#discovering-pages)), so it would never reach the pages an incomplete crawl missed.
-- Any other version gets a refresh job. Its queue holds each stored page with its URL, crawl depth, page ID and ETag. The job reuses the options the version was scraped with, such as headers, URL patterns and scrape mode, and is marked as a refresh, so the worker does not clear the version first.
+- A library or version that is not indexed, or a completed version without pages, fails with an error.
+- A completed version gets a refresh job. Its queue holds each stored page with its URL, crawl depth, page ID and ETag. The job reuses the options the version was scraped with, such as headers, URL patterns and scrape mode, and is marked as a refresh, so the worker does not clear the version first.
+- A version whose last job failed, was cancelled or was interrupted gets the same refresh job without the ETags, whether that job was a scrape or a refresh. Its stored pages stay, so a refresh that fails while the site is down loses nothing. Every page is fetched in full, because an unchanged page yields no links (see [Discovering Pages](#discovering-pages)) and the refresh would never reach the pages the last job missed.
+- Such a version is scraped from scratch with its stored options when there is nothing to keep: it has no pages, or its pages are those a replacing scrape was enqueued to clear and that scrape never started. The stored options carry a `clearPending` mark from the enqueue of a scrape that clears the version until it has cleared it.
 
 The crawl ([src/scraper/strategies/BaseScraperStrategy.ts](../../src/scraper/strategies/BaseScraperStrategy.ts)) starts from that queue and adds the root URL at depth 0 when no stored page has it.
 

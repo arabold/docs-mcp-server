@@ -276,8 +276,8 @@ export class PipelineManager implements IPipeline {
   }
 
   /**
-   * Recovers interrupted jobs. Uses enqueueRefreshJob() to properly continue
-   * them, leveraging existing pages and ETags when available.
+   * Recovers interrupted jobs through enqueueRefreshJob(), which keeps the pages
+   * they stored and fetches everything again to complete the version.
    */
   private async recoverPendingJobs(versions: DbVersionWithLibrary[]): Promise<void> {
     if (versions.length === 0) return;
@@ -287,9 +287,6 @@ export class PipelineManager implements IPipeline {
     for (const version of versions) {
       const versionLabel = labelOf(version);
       try {
-        // Use enqueueRefreshJob for recovery - it handles:
-        // - Completed versions: incremental refresh with ETags
-        // - Incomplete versions: falls back to enqueueJobWithStoredOptions()
         await this.enqueueRefreshJob(version.library_name, version.name);
         logger.info(`🔄 Recovering job: ${versionLabel}`);
       } catch (error) {
@@ -545,8 +542,10 @@ export class PipelineManager implements IPipeline {
    * Enqueues a refresh job for an existing library version by re-scraping all pages
    * and using ETag comparison to skip unchanged content.
    *
-   * If the version was never completed (interrupted or failed scrape), performs a
-   * full re-scrape from scratch instead of a refresh to ensure completeness.
+   * When the version's last job did not complete, the stored pages are kept but
+   * fetched without their ETags: a `304` yields no links, so pages that job never
+   * reached would stay missing. A version with nothing to keep is scraped from
+   * scratch with its stored options.
    */
   async enqueueRefreshJob(
     library: string,
@@ -568,23 +567,32 @@ export class PipelineManager implements IPipeline {
         });
         const label = formatVersionLabel(displayName, normalizedVersion);
 
-        // Check the version's status to detect incomplete scrapes
         const versionInfo = await this.store.getVersionById(versionId);
         if (!versionInfo) {
           throw new Error(`Version ID ${versionId} not found`);
         }
 
-        // If the version is not completed, it means the previous scrape was interrupted
-        // or failed. In this case, perform a full re-scrape instead of a refresh.
-        if (versionInfo && versionInfo.status !== VersionStatus.COMPLETED) {
-          logger.info(
-            `⚠️  Version ${label} has status "${versionInfo.status}". Performing full re-scrape instead of refresh.`,
-          );
-          return this.reindexWithStoredOptions(displayName, normalizedVersion, options);
-        }
+        // Read before the pages: a scrape still running may clear the version in
+        // between, and the pages it cleared must not be refreshed
+        const storedOptions = await this.store.getScraperOptions(versionId);
 
         // Get all pages for this version with their ETags and depths
         const pages = await this.store.getPagesByVersionId(versionId);
+
+        const isComplete = versionInfo.status === VersionStatus.COMPLETED;
+        if (!isComplete) {
+          // Nothing to keep: no pages, or pages a replacing scrape was enqueued to
+          // clear. Without stored options, this rejects the refresh.
+          if (pages.length === 0 || !storedOptions || storedOptions.clearPending) {
+            logger.info(
+              `⚠️  Version ${label} has status "${versionInfo.status}". Scraping it from scratch.`,
+            );
+            return this.reindexWithStoredOptions(displayName, normalizedVersion, options);
+          }
+          logger.info(
+            `⚠️  Version ${label} has status "${versionInfo.status}". Fetching every page in full.`,
+          );
+        }
 
         // Debug: Log first page to see what data we're getting
         if (pages.length > 0) {
@@ -614,13 +622,11 @@ export class PipelineManager implements IPipeline {
           url: page.content_url ?? page.url,
           depth: page.depth ?? 0, // Use original depth, fallback to 0 for old data
           pageId: page.id,
-          etag: page.etag,
+          etag: isComplete ? page.etag : null,
           // Carried so a withdrawn representation does not read as a withdrawn
           // page: the scraper asks this address before deleting anything.
           identityUrl: page.content_url ? page.url : undefined,
         }));
-        // Get stored scraper options to retrieve the source URL and other options
-        const storedOptions = await this.store.getScraperOptions(versionId);
 
         // Build scraper options with initialQueue and isRefresh flag
         const scraperOptions = {

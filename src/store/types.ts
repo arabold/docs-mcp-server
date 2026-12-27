@@ -146,6 +146,11 @@ export interface VersionScraperOptions {
 export interface StoredScraperOptions {
   sourceUrl: string;
   options: VersionScraperOptions;
+  /**
+   * True from the enqueue of a scrape that clears the version until it has done
+   * so: any stored pages are still those of an earlier scrape, not of `options`.
+   */
+  clearPending: boolean;
 }
 
 /**

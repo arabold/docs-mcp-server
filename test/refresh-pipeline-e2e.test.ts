@@ -193,6 +193,69 @@ describe("Refresh pipeline E2E", () => {
     });
   });
 
+  describe("a version whose last job did not complete", () => {
+    const forbidden = () => new Response(null, { status: 403 });
+
+    it("keeps the stored pages however often the refresh fails", async () => {
+      const stored = ["/", "/page1", "/page2"].map((path) => site.url(path));
+      const publish = () =>
+        site
+          .page("/", hubPage(["/page1", "/page2"]), { etag: '"home-v1"' })
+          .page("/page1", leafPage("Page 1"), { etag: '"page1-v1"' })
+          .page("/page2", leafPage("Page 2"), { etag: '"page2-v1"' });
+      publish();
+      await h.scrape();
+
+      for (const path of ["/", "/page1", "/page2"]) site.respond(path, forbidden);
+      for (const attempt of ["first", "second"]) {
+        expect((await h.refresh()).status, attempt).toBe(PipelineJobStatus.FAILED);
+        expect(await h.storedUrls(), attempt).toEqual(stored);
+      }
+
+      publish();
+      expect((await h.refresh()).status).toBe(PipelineJobStatus.COMPLETED);
+      expect(await h.storedUrls()).toEqual(stored);
+    });
+
+    it("reaches the pages a failed first scrape missed", async () => {
+      // The scrape stores the root and /page1, then fails on /page2. Neither
+      // stored page changes afterwards, so a conditional request for them would
+      // be answered 304 and never lead to /page2.
+      site
+        .page("/", hubPage(["/page1"]), { etag: '"home-v1"' })
+        .page("/page1", hubPage(["/page2"]), { etag: '"page1-v1"' })
+        .respond("/page2", forbidden);
+      expect((await h.scrape()).status).toBe(PipelineJobStatus.FAILED);
+      expect(await h.storedUrls()).toEqual([site.url("/"), site.url("/page1")]);
+
+      site.page("/page2", leafPage("Page 2"));
+      const refresh = await h.refresh();
+
+      expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+      expect(await h.storedUrls()).toEqual(
+        ["/", "/page1", "/page2"].map((path) => site.url(path)),
+      );
+    });
+
+    it("drops the old pages when a replacing scrape was cancelled before it started", async () => {
+      site.page("/old/", leafPage("Old docs")).page("/new/", leafPage("New docs"));
+      await h.scrape({ url: site.url("/old/") });
+      // A stopped manager leaves the job queued, as one waiting for a free slot.
+      await h.pipelineManager.stop();
+      const replacing = await h.enqueueScrape(
+        { url: site.url("/new/") },
+        { onExisting: "replace" },
+      );
+      await h.pipelineManager.cancelJob(replacing);
+      await h.pipelineManager.start();
+      expect(await h.storedUrls()).toEqual([site.url("/old")]);
+
+      await h.refresh();
+
+      expect(await h.storedUrls()).toEqual([site.url("/new")]);
+    });
+  });
+
   describe("crawl errors", () => {
     it("skips a broken link and completes the crawl", async () => {
       site
