@@ -97,6 +97,39 @@ describe("HtmlToMarkdownMiddleware", () => {
         expected: "line one\nline two\nline three",
       },
       {
+        // Shiki's default output, as in VitePress and Astro.
+        label: "line breaks between the line elements",
+        html: '<pre class="shiki"><code><span class="line"><span>def f():</span></span>\n<span class="line"><span>    return 1</span></span></code></pre>',
+        expected: "```\ndef f():\n    return 1\n```",
+      },
+      {
+        // Chroma's output, as in Hugo, with line numbers.
+        label: "line breaks at the end of the line elements",
+        html: '<pre class="chroma"><code><span class="line"><span class="ln">1</span><span class="cl">a:\n</span></span><span class="line"><span class="ln">2</span><span class="cl">  b: 1\n</span></span></code></pre>',
+        expected: "```\n1a:\n2  b: 1\n```",
+      },
+      {
+        // Hexo's output.
+        label: "<br> between the line elements",
+        html: '<pre><span class="line">a</span><br><span class="line">b</span><br></pre>',
+        expected: "```\na\nb\n```",
+      },
+      {
+        label: "blank lines with line breaks in the markup",
+        html: '<pre><code><span class="line">a</span>\n<span class="line"></span>\n<span class="line">b</span></code></pre>',
+        expected: "```\na\n\nb\n```",
+      },
+      {
+        label: "blank lines without line breaks in the markup",
+        html: '<pre><code><span class="line">a</span><span class="line"></span><span class="line">b</span></code></pre>',
+        expected: "```\na\n\nb\n```",
+      },
+      {
+        label: "nested line elements",
+        html: '<pre><code><div data-line="1"><span class="line">a</span></div><div data-line="2"><span class="line">b</span></div></code></pre>',
+        expected: "```\na\nb\n```",
+      },
+      {
         label: "existing newlines and <br>",
         html: "<pre><code>line one<br>line two\nline three</code></pre>",
         expected: "line one\nline two\nline three",
