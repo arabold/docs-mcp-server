@@ -4,6 +4,7 @@ import { fileUrlToPathLoose, ScraperAccessPolicy } from "../../utils/accessPolic
 import type { AppConfig } from "../../utils/config";
 import { ScraperError } from "../../utils/errors";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
+import { escapeFilePath } from "../../utils/url";
 import {
   type ContentFetcher,
   type FetchOptions,
@@ -68,7 +69,9 @@ export class FileFetcher implements ContentFetcher {
       const content = await fs.readFile(filePath);
 
       // Use enhanced MIME type detection that properly handles source code files
-      const detectedMimeType = MimeTypeUtils.detectMimeTypeFromPath(filePath);
+      const detectedMimeType = MimeTypeUtils.detectMimeTypeFromPath(
+        escapeFilePath(filePath),
+      );
       const mimeType = detectedMimeType || "application/octet-stream";
 
       return {

@@ -373,6 +373,43 @@ describe("LocalFileStrategy", () => {
     expect(calledUrls).not.toContain("file:///testdir/file3.txt");
   });
 
+  it("indexes files whose path holds characters that are URL syntax", async () => {
+    const strategy = new LocalFileStrategy(appConfig);
+    const options: ScraperOptions = {
+      url: "file:///samples",
+      library: "test",
+      version: "1.0",
+      maxPages: 10,
+      maxDepth: 2,
+      maxConcurrency: 1,
+    };
+    const progressCallback = vi.fn<ProgressCallback<ScraperProgressEvent>>();
+    vol.fromJSON(
+      {
+        "/samples/100% coverage.md": "# Coverage",
+        "/samples/C#/auth.md": "# Auth",
+        "/samples/C#/client.md": "# Client",
+        "/samples/F# notes.md": "# Notes",
+        "/samples/a%20b.md": "# Literal percent",
+      },
+      "/",
+    );
+
+    await strategy.scrape(options, progressCallback);
+
+    expect(
+      storedCalls(progressCallback)
+        .map(([e]) => e.currentUrl)
+        .sort(),
+    ).toEqual([
+      "file:///samples/100%25%20coverage.md",
+      "file:///samples/C%23/auth.md",
+      "file:///samples/C%23/client.md",
+      "file:///samples/F%23%20notes.md",
+      "file:///samples/a%2520b.md",
+    ]);
+  });
+
   it("decodes percent-encoded spaces in directory and file URLs", async () => {
     const strategy = new LocalFileStrategy(appConfig);
     const options: ScraperOptions = {

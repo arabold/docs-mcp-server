@@ -185,6 +185,19 @@ describe("GitHubScraperStrategy", () => {
     ]);
   });
 
+  it("escapes file paths that hold characters that are URL syntax", async () => {
+    serveRepo(["c#/README.md", "c#/Life.cs", "docs/what?.md", "100%.md"]);
+
+    const result = await discover();
+
+    expect(result.links?.slice(1)).toEqual([
+      blobUrl("c%23/README.md"),
+      blobUrl("c%23/Life.cs"),
+      blobUrl("docs/what%3F.md"),
+      blobUrl("100%25.md"),
+    ]);
+  });
+
   it("discovers a repository from its clone URL", async () => {
     serveRepo(["README.md"]);
 
