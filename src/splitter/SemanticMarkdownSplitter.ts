@@ -1,5 +1,5 @@
 // @ts-expect-error
-import { taskListItems } from "@joplin/turndown-plugin-gfm";
+import { strikethrough, taskListItems } from "@joplin/turndown-plugin-gfm";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import matter from "gray-matter";
 import remarkGfm from "remark-gfm";
@@ -68,6 +68,10 @@ function lineSpacedText(node: Node): string {
  * @returns The trimmed text, safe to place between the pipes of a table row.
  */
 function tableCellText(cell: Element): string {
+  // Plain text would drop the strikethrough markers that other blocks keep.
+  for (const del of Array.from(cell.querySelectorAll("del"))) {
+    del.textContent = `~~${del.textContent}~~`;
+  }
   const text = lineSpacedText(cell)
     .trim()
     .replace(/\s*\n\s*/g, " ");
@@ -155,6 +159,7 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
         return `\n\n${lines.join("\n")}\n\n`;
       },
     });
+    this.turndownService.use(strikethrough);
 
     // Reaches the service through HTML blocks; none of it is text of the page.
     this.turndownService.remove(["script", "style", "noscript"]);
