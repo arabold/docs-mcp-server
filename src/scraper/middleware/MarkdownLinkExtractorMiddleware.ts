@@ -1,9 +1,12 @@
 import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
 
+// A destination is `<...>`, which may contain spaces, or bare text in which
+// parentheses come in pairs, for example `/wiki/Function_(mathematics)`.
 const inlineLinkPattern =
-  /(^|[^!\\])\[[^\]\n]+\]\(([^)\s]+)(?:\s+"[^"]*"|\s+'[^']*'|\s+\([^)]*\))?\)/g;
+  /(^|[^!\\])\[[^\]\n]+\]\((?:<([^<>\n]+)>|(?!<)((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"]*"|\s+'[^']*'|\s+\([^)]*\))?\)/g;
 const referenceLinkPattern = /(^|[^!\\])\[[^\]\n]+\]\[([^\]\n]+)\]/g;
-const referenceDefinitionPattern = /^\s{0,3}\[([^\]\n]+)\]:\s*(\S+)(?:\s+.*)?$/gm;
+const referenceDefinitionPattern =
+  /^\s{0,3}\[([^\]\n]+)\]:\s*(?:<([^<>\n]+)>|(?!<)(\S+))(?:\s+.*)?$/gm;
 
 /**
  * Extracts crawl links from Markdown content.
@@ -39,15 +42,16 @@ function extractMarkdownLinks(content: string): Set<string> {
 
   for (const match of content.matchAll(referenceDefinitionPattern)) {
     const label = normalizeReferenceLabel(match[1]);
-    const target = cleanReferenceTarget(match[2]);
+    const target = (match[2] ?? match[3]).trim();
     if (label && target && !referenceDefinitions.has(label)) {
       referenceDefinitions.set(label, target);
     }
   }
 
   for (const match of content.matchAll(inlineLinkPattern)) {
-    if (match[2]) {
-      links.add(match[2]);
+    const target = (match[2] ?? match[3]).trim();
+    if (target) {
+      links.add(target);
     }
   }
 
@@ -63,11 +67,4 @@ function extractMarkdownLinks(content: string): Set<string> {
 
 function normalizeReferenceLabel(label: string | undefined): string {
   return label?.trim().replace(/\s+/g, " ").toLowerCase() ?? "";
-}
-
-function cleanReferenceTarget(target: string | undefined): string {
-  if (!target) {
-    return "";
-  }
-  return target.trim().replace(/^<(.+)>$/, "$1");
 }

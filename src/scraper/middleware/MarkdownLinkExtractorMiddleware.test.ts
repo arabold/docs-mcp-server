@@ -92,4 +92,57 @@ Again [API][api].
       "https://example.com/api",
     ]);
   });
+
+  it("should parse CommonMark angle-bracket destinations and balanced parentheses", async () => {
+    const cases: Array<[label: string, markdown: string, links: string[]]> = [
+      [
+        "inline angle-bracket destination",
+        'See [Angle](</docs/angle.md>) and [Titled](</docs/my guide.md> "Guide title").',
+        ["/docs/angle.md", "/docs/my guide.md"],
+      ],
+      [
+        "inline angle-bracket with spaces",
+        "Read [Spaced](<https://example.com/docs/my guide.md>).",
+        ["https://example.com/docs/my guide.md"],
+      ],
+      [
+        "invalid angle-bracket inline destinations",
+        "Bad [Empty](<>), [Unclosed](</docs/bad.md), [Nested](<a<b>), valid [OK](/docs/ok).",
+        ["/docs/ok"],
+      ],
+      [
+        "inline bare destination with balanced parentheses",
+        'See [Function](https://en.wikipedia.org/wiki/Function_(mathematics)) and [API](https://example.com/api/foo(bar).md "API").',
+        [
+          "https://en.wikipedia.org/wiki/Function_(mathematics)",
+          "https://example.com/api/foo(bar).md",
+        ],
+      ],
+      [
+        "unbalanced parentheses in inline destination",
+        "Broken [Bad](https://example.com/foo_(bar) and valid [OK](/docs/ok).",
+        ["/docs/ok"],
+      ],
+      [
+        "reference definition with spaced angle-bracket destination",
+        `Read [Guide][guide-ref] and [Bad][bad-ref].
+
+[guide-ref]: </docs/my guide.md> "Guide title"
+[bad-ref]: </docs/unclosed
+`,
+        ["/docs/my guide.md"],
+      ],
+    ];
+
+    for (const [label, markdown, links] of cases) {
+      const middleware = new MarkdownLinkExtractorMiddleware();
+      const context = createMockContext(markdown);
+      const next = vi.fn().mockResolvedValue(undefined);
+
+      await middleware.process(context, next);
+
+      expect.soft(context.links, label).toEqual(links);
+      expect.soft(next, label).toHaveBeenCalledOnce();
+    }
+  });
 });
