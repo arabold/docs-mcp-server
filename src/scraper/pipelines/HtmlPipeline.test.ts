@@ -134,6 +134,19 @@ describe("HtmlPipeline", () => {
     expect(result.chunks?.length).toBeGreaterThan(0);
   });
 
+  it("keeps generic types and tag names of the text in the chunks", async () => {
+    const result = await new HtmlPipeline(appConfig).process(
+      html(
+        "<h1>API</h1><p>find returns an Optional&lt;User&gt;.</p><p>&lt;slot&gt; marks the place of the content.</p>",
+      ),
+      options(),
+    );
+
+    expect(result.chunks?.map((chunk) => chunk.content).join("\n")).toBe(
+      "# API\nfind returns an Optional<User>.\n<slot> marks the place of the content.",
+    );
+  });
+
   it("discovers links inside removed chrome and keeps that chrome out of the content", async () => {
     // Link discovery must read the complete document, before extraction
     // discards anything. These sibling links exist only inside a <nav>
@@ -169,6 +182,23 @@ describe("HtmlPipeline", () => {
     expect(result.textContent).not.toContain("Installation");
     expect(result.textContent).not.toContain("Configuration");
     expect(result.textContent).toContain("Routes are declared");
+  });
+
+  it("keeps the state of a task list and drops form controls", async () => {
+    const page = `
+      <html><body><ul>
+        <li><input type="checkbox" disabled> open</li>
+        <li><input type="checkbox" disabled checked> done</li>
+        <li><input type="checkbox" checked> a form control</li>
+      </ul></body></html>`;
+
+    const result = await new HtmlPipeline(appConfig).process(
+      html(page, "utf-8"),
+      options(),
+    );
+
+    expect(result.textContent).toMatch(/\[ \] +open\n.*\[x\] +done\n-\s+a form control/);
+    expect(result.chunks?.[0].content).toContain("[x]");
   });
 
   it("collects errors that middleware reports", async () => {

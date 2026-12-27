@@ -97,9 +97,47 @@ describe("HtmlToMarkdownMiddleware", () => {
         expected: "line one\nline two\nline three",
       },
       {
+        // Shiki's default output, as in VitePress and Astro.
+        label: "line breaks between the line elements",
+        html: '<pre class="shiki"><code><span class="line"><span>def f():</span></span>\n<span class="line"><span>    return 1</span></span></code></pre>',
+        expected: "```\ndef f():\n    return 1\n```",
+      },
+      {
+        // Chroma's output, as in Hugo, with line numbers.
+        label: "line breaks at the end of the line elements",
+        html: '<pre class="chroma"><code><span class="line"><span class="ln">1</span><span class="cl">a:\n</span></span><span class="line"><span class="ln">2</span><span class="cl">  b: 1\n</span></span></code></pre>',
+        expected: "```\n1a:\n2  b: 1\n```",
+      },
+      {
+        // Hexo's output.
+        label: "<br> between the line elements",
+        html: '<pre><span class="line">a</span><br><span class="line">b</span><br></pre>',
+        expected: "```\na\nb\n```",
+      },
+      {
+        label: "blank lines with line breaks in the markup",
+        html: '<pre><code><span class="line">a</span>\n<span class="line"></span>\n<span class="line">b</span></code></pre>',
+        expected: "```\na\n\nb\n```",
+      },
+      {
+        label: "blank lines without line breaks in the markup",
+        html: '<pre><code><span class="line">a</span><span class="line"></span><span class="line">b</span></code></pre>',
+        expected: "```\na\n\nb\n```",
+      },
+      {
+        label: "nested line elements",
+        html: '<pre><code><div data-line="1"><span class="line">a</span></div><div data-line="2"><span class="line">b</span></div></code></pre>',
+        expected: "```\na\nb\n```",
+      },
+      {
         label: "existing newlines and <br>",
         html: "<pre><code>line one<br>line two\nline three</code></pre>",
         expected: "line one\nline two\nline three",
+      },
+      {
+        label: "code that contains a fence",
+        html: '<pre><code class="language-md"># Title\n\n```sh\nnpm i\n```\n\nText</code></pre>',
+        expected: "````md\n# Title\n\n```sh\nnpm i\n```\n\nText\n````",
       },
     ];
 
@@ -182,6 +220,17 @@ describe("HtmlToMarkdownMiddleware", () => {
     expect(context.content).toContain("<td>Value 1001</td>");
     expect(context.content).not.toContain("data-docs-mcp-preserved-table-id");
     expect(context.content).not.toContain("| Header 1 |");
+  });
+
+  it("should keep the checked state of loose task list items", async () => {
+    // As GitHub renders a task list with blank lines between its items.
+    const context = await convert(`
+      <ul class="contains-task-list">
+        <li class="task-list-item"><p><input type="checkbox" disabled=""> open</p></li>
+        <li class="task-list-item"><p><input type="checkbox" disabled="" checked=""> done</p></li>
+      </ul>`);
+
+    expect(context.content).toMatch(/\[ \] +open[\s\S]*\[x\] +done/);
   });
 
   it("should return empty string and markdown type if conversion results in empty markdown", async () => {
@@ -310,6 +359,45 @@ A link with empty href: Empty Href.
 Mixed: [Another Valid](http://another.com) and bad one.`;
     expect(context.content).toBe(expectedMarkdown);
     expect(context.errors).toHaveLength(0);
+  });
+
+  it("should escape angle brackets in text that would read as a tag", async () => {
+    const cases: Array<{ label: string; html: string; expected: string }> = [
+      {
+        label: "generic type",
+        html: "<p>Returns a Map&lt;String, List&lt;User&gt;&gt;.</p>",
+        expected: "Returns a Map\\<String, List\\<User>>.",
+      },
+      {
+        label: "qualified type name",
+        html: "<p>Takes a vector&lt;std::string&gt;.</p>",
+        expected: "Takes a vector\\<std::string>.",
+      },
+      {
+        label: "tags and a comment",
+        html: "<p>&lt;head&gt; ends at &lt;/head&gt;, after &lt;!-- meta --&gt;.</p>",
+        expected: "\\<head> ends at \\</head>, after \\<!-- meta -->.",
+      },
+      {
+        label: "table cell",
+        html: "<table><tr><th>Type</th></tr><tr><td>Array&lt;string&gt;</td></tr></table>",
+        expected: "| Type |\n| --- |\n| Array\\<string> |",
+      },
+      {
+        label: "address in angle brackets",
+        html: "<p>See &lt;https://example.com/a&gt; or &lt;me@example.com&gt;.</p>",
+        expected: "See <https://example.com/a> or <me@example.com>.",
+      },
+      {
+        label: "comparison and code",
+        html: "<p>if 1 &lt; 2 use <code>Set&lt;T&gt;</code></p><pre>&lt;div&gt;</pre>",
+        expected: "if 1 < 2 use `Set<T>`\n\n```\n<div>\n```",
+      },
+    ];
+
+    for (const { label, html, expected } of cases) {
+      expect.soft((await convert(html)).content, label).toBe(expected);
+    }
   });
 
   it("should render a link label as one line that keeps its inline formatting", async () => {

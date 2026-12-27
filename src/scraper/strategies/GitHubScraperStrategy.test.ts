@@ -193,6 +193,31 @@ describe("GitHubScraperStrategy", () => {
     expect(result.links).toEqual([`${REPO_URL}/wiki`, blobUrl("README.md")]);
   });
 
+  it("keeps the pages found from a clone URL in the default scope", async () => {
+    // The scope base comes from the repository root with `.git` stripped, so
+    // the default `subpages` scope admits the wiki and blob links.
+    serveRepo(["README.md"]);
+    web.page(
+      "/owner/repo/wiki",
+      "<html><head><title>Home · owner/repo Wiki</title></head><body><p>Welcome to the wiki.</p></body></html>",
+    );
+    raw.page("/owner/repo/main/README.md", "# Readme\n\nHow to use the library.", {
+      type: "text/plain",
+    });
+    const events: ScraperProgressEvent[] = [];
+
+    await new GitHubScraperStrategy(config).scrape(
+      options({ url: `${REPO_URL}.git` }),
+      async (event) => {
+        events.push(event);
+      },
+    );
+
+    // The wiki and the file may be fetched concurrently, in any order.
+    const stored = events.flatMap((event) => (event.result ? [event.result.url] : []));
+    expect(stored.sort()).toEqual([blobUrl("README.md"), `${REPO_URL}/wiki`]);
+  });
+
   it("rejects an invalid repository URL", async () => {
     await expect(discover({ url: "https://github.com/invalid" })).rejects.toThrow(
       "Invalid GitHub repository URL",

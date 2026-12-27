@@ -3,14 +3,21 @@
  * checkouts it describes.
  *
  * Each source is fetched once with a shallow, blobless, sparse `git` checkout
- * of its pinned commit, so only the documentation files are downloaded. A
+ * of its pinned commit, so only the listed files are downloaded. A
  * checkout is reused while the marker written after a successful checkout
  * names the same repository, revision, root and include patterns; a source
  * whose selection changed is checked out again.
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { parse } from "yaml";
@@ -20,7 +27,7 @@ const execFileAsync = promisify(execFile);
 /** Marker written into a checkout once it is complete; holds {@link checkoutIdentity}. */
 const CHECKOUT_MARKER = ".accuracy-checkout";
 
-/** One documentation source of the corpus, pinned to a commit. */
+/** One source of the corpus: a directory of a public repository, pinned to a commit. */
 export interface CorpusSource {
   /** Library name the source is indexed under. */
   library: string;
@@ -28,11 +35,11 @@ export interface CorpusSource {
   repository: string;
   /** Full commit SHA. */
   revision: string;
-  /** Directory inside the repository that is indexed as the library. */
+  /** Directory inside the repository that is indexed as the library; `.` is the repository root. */
   root: string;
   /** Patterns relative to `root`, in gitignore syntax; a leading "!" excludes. */
   include: string[];
-  /** SPDX identifier of the documentation's license. */
+  /** SPDX identifier of the source's license. */
   license: string;
 }
 
@@ -163,11 +170,18 @@ export function markCheckedOut(checkoutDir: string, source: CorpusSource): void 
   writeFileSync(path.join(checkoutDir, CHECKOUT_MARKER), `${checkoutIdentity(source)}\n`);
 }
 
-/** Sparse patterns for `git sparse-checkout set --no-cone`, anchored at the repository root. */
-function sparsePatterns(source: CorpusSource): string[] {
+/**
+ * Sparse patterns for `git sparse-checkout set --no-cone`, anchored at the
+ * repository root.
+ *
+ * @param source The source whose `include` patterns are relative to its `root`.
+ * @returns One pattern per `include` entry; an exclusion keeps its leading "!".
+ */
+export function sparsePatterns(source: CorpusSource): string[] {
   const root = source.root.replace(/^\/+|\/+$/g, "");
+  const prefix = root === "." ? "" : `/${root}`;
   return source.include.map((pattern) =>
-    pattern.startsWith("!") ? `!/${root}/${pattern.slice(1)}` : `/${root}/${pattern}`,
+    pattern.startsWith("!") ? `!${prefix}/${pattern.slice(1)}` : `${prefix}/${pattern}`,
   );
 }
 
@@ -200,6 +214,15 @@ async function checkOut(source: CorpusSource, checkoutDir: string): Promise<void
       source.library,
       source.revision,
       new Error(`"${source.root}" does not exist at this revision`),
+    );
+  }
+  // The root always exists when it is `.`, so check that the patterns selected something.
+  if (source.root === "." && readdirSync(checkoutDir).every((name) => name === ".git")) {
+    rmSync(checkoutDir, { recursive: true, force: true });
+    throw new CorpusFetchError(
+      source.library,
+      source.revision,
+      new Error("the include patterns match no file at this revision"),
     );
   }
   markCheckedOut(checkoutDir, source);

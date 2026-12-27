@@ -424,6 +424,29 @@ ${codeLines}
     }
   });
 
+  it("keeps a code block that contains fences in one block with its own fence", async () => {
+    const splitter = new SemanticMarkdownSplitter(1500, 5000);
+    const code = "# Title\n\n```sh\nnpm i\n```\n\n## Usage\n\nText";
+    const blocks = [
+      ["longer fence", `\`\`\`\`md\n${code}\n\`\`\`\``],
+      ["tilde fence", `~~~md\n${code}\n~~~`],
+    ];
+
+    for (const [label, block] of blocks) {
+      const chunks = await splitter.splitText(`# Guide\n\n${block}\n\nAfter.`);
+
+      expect.soft(chunks, label).toMatchObject([
+        { types: ["heading"], content: "# Guide" },
+        {
+          types: ["code"],
+          content: `\`\`\`\`md\n${code}\n\`\`\`\``,
+          section: { path: ["Guide"] },
+        },
+        { types: ["text"], content: "After.", section: { path: ["Guide"] } },
+      ]);
+    }
+  });
+
   it("falls back to character splitting for a table or code block that cannot be split semantically", async () => {
     const splitter = new SemanticMarkdownSplitter(20, 20);
     const cases: Array<[label: string, markdown: string]> = [
@@ -630,6 +653,69 @@ Text paragraph.
     expect(result[4].content).toContain("![Image]");
   });
 
+  it("keeps the text of HTML blocks", async () => {
+    const splitter = new SemanticMarkdownSplitter(1500, 5000);
+    const cases: Array<
+      [label: string, markdown: string, expected: Array<[type: string, content: string]>]
+    > = [
+      [
+        "details around Markdown",
+        "<details>\n<summary>Install on Linux</summary>\n\nRun `apt install foo`.\n\n</details>",
+        [
+          ["text", "Install on Linux"],
+          ["text", "Run `apt install foo`."],
+        ],
+      ],
+      [
+        "MDX component",
+        "<Note>\nThe token expires after 5 minutes.\n</Note>",
+        [["text", "The token expires after 5 minutes."]],
+      ],
+      [
+        "table with row headers, a list and a wide row",
+        "<table>\n<tr><th>Option</th><th>Values</th></tr>\n<tr><th>mode</th><td><ul><li>fast</li><li>safe</li></ul></td></tr>\n<tr><td>level</td><td>\n  1 or\n  2</td><td>new</td></tr>\n</table>",
+        [
+          [
+            "table",
+            "| Option | Values |  |\n|---|---|---|\n| mode | fast safe |  |\n| level | 1 or 2 | new |",
+          ],
+        ],
+      ],
+      [
+        // How the HTML converter leaves a table that Markdown cannot express.
+        "table without a header",
+        '<div class="joplin-table-wrapper"><table><tbody><tr><td>a<br>b</td><td>c|d</td></tr></tbody></table></div>',
+        [["table", "|  |  |\n|---|---|\n| a b | c\\|d |"]],
+      ],
+      [
+        "block in a list item",
+        "- Before\n\n  <div>Inside</div>",
+        [["list", "-   Before\n    \n    Inside"]],
+      ],
+      [
+        "comment, script and style",
+        "<!-- note -->\n\n<script>\nrun();\n</script>\n\n<style>\na { color: red }\n</style>\n\nText <b>bold</b>.",
+        [["text", "Text bold."]],
+      ],
+    ];
+
+    for (const [label, markdown, expected] of cases) {
+      const chunks = await splitter.splitText(markdown);
+      expect
+        .soft(
+          chunks.map((c) => [c.types[0], c.content]),
+          label,
+        )
+        .toEqual(expected);
+    }
+  });
+
+  it("reads a heading written in HTML as a heading", async () => {
+    const markdown = '<h1 align="center">Foo</h1>\n\n## Install\n\nRun it.';
+    const chunks = await new SemanticMarkdownSplitter(100, 5000).splitText(markdown);
+    expect(chunks.at(-1)?.section.path).toEqual(["Foo", "Install"]);
+  });
+
   it("balances code fences inside nested containers (issue #418)", async () => {
     const splitter = new SemanticMarkdownSplitter(400, 1200);
     const longCode = (prefix: string, count = 30) =>
@@ -710,6 +796,25 @@ Text paragraph.
       expect.soft(chunk.content.length).toBeLessThanOrEqual(1200);
     }
     expect(tooLarge.filter((c) => c.content.includes("```ts")).length).toBeGreaterThan(1);
+  });
+
+  it("keeps the checked state of task list items", async () => {
+    const splitter = new SemanticMarkdownSplitter(1000, 5000);
+    const result = await splitter.splitText(
+      "- [ ] open\n- [X] done\n  1. [x] nested\n\nA literal [ ] stays text.\n",
+    );
+
+    expect(result.map((chunk) => chunk.content)).toEqual([
+      "-   [ ]  open\n-   [x]  done\n    1.  [x]  nested",
+      "A literal \\[ \\] stays text.",
+    ]);
+  });
+
+  it("keeps the checked state of loose task list items", async () => {
+    const splitter = new SemanticMarkdownSplitter(1000, 5000);
+    const result = await splitter.splitText("- [ ] open\n\n- [x] done\n");
+
+    expect(result[0].content).toMatch(/^- {3}\[ \] {2}open\n\s*\n- {3}\[x\] {2}done$/);
   });
 });
 

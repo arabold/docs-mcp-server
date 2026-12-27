@@ -3,8 +3,10 @@ import { gfm } from "@joplin/turndown-plugin-gfm";
 import type * as cheerio from "cheerio";
 import type { AnyNode, Element } from "domhandler";
 import TurndownService from "turndown";
+import { fenceFor } from "../../splitter/splitters/fenceState";
 import { logger } from "../../utils/logger";
 import { fullTrim } from "../../utils/string";
+import { looseTaskListItems } from "../../utils/turndown";
 import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
 
 const maxGfmTableRows = 500;
@@ -45,7 +47,14 @@ export class HtmlToMarkdownMiddleware implements ContentProcessorMiddleware {
       linkStyle: "inlined",
     });
 
-    this.turndownService.use(gfm);
+    this.turndownService.use([gfm, looseTaskListItems]);
+
+    // Turndown escapes Markdown syntax in text, but not the `<` of `List<String>`
+    // or `<div>`. Unescaped, it reads as an HTML tag and is dropped later on.
+    // Addresses in angle brackets stay as they are: Markdown reads them as links.
+    const escapeMarkdown = this.turndownService.escape;
+    this.turndownService.escape = (text) =>
+      escapeMarkdown(text).replace(/<(?=[a-z/!?])(?![^\s<>]*(?::\/\/|@))/gi, "\\<");
 
     this.addCustomRules();
   }
@@ -76,9 +85,10 @@ export class HtmlToMarkdownMiddleware implements ContentProcessorMiddleware {
           }
         }
 
-        const text = this.extractPreText(element);
+        const text = this.extractPreText(element).replace(/^\n+|\n+$/g, "");
+        const fence = fenceFor(text);
 
-        return `\n\`\`\`${language}\n${text.replace(/^\n+|\n+$/g, "")}\n\`\`\`\n`;
+        return `\n${fence}${language}\n${text}\n${fence}\n`;
       },
     });
     this.turndownService.addRule("anchor", {
@@ -126,35 +136,45 @@ export class HtmlToMarkdownMiddleware implements ContentProcessorMiddleware {
    * DOM will recreate — and a throw here fails the whole page conversion.
    */
   private extractPreText(element: HTMLElement): string {
-    // Modern syntax highlighters (Shiki, Prism, highlight.js, etc.) split each
-    // line into a `<span class="line">` or `<div class="line">` with no
-    // surrounding whitespace, relying on CSS `display: block` for the visual
-    // line break. `textContent` collapses those into a single line, so we emit
-    // a newline after every line container except the last.
-    const lineNodes = Array.from(
-      element.querySelectorAll("span.line, div.line, [data-line]"),
+    // Syntax highlighters wrap each line of code in an element such as
+    // `<span class="line">`. Some rely on CSS `display: block` for the line
+    // break, and `textContent` would collapse their lines into one. Others put
+    // the break in the markup: Shiki between the line elements, Chroma at the
+    // end of each one, Hexo as a `<br>`. So a newline is added between two line
+    // elements only when the markup has none there.
+    const lineNodes = new Set<Node>(
+      Array.from(element.querySelectorAll("span.line, div.line, [data-line]")),
     );
-    const lineNodeSet = new Set<Node>(lineNodes);
-    const lastLineNode = lineNodes[lineNodes.length - 1];
 
     let text = "";
+    // Whether a line element has ended and no newline has followed it yet.
+    let needsLineBreak = false;
+    const append = (value: string): void => {
+      text += value;
+      if (value.includes("\n")) needsLineBreak = false;
+    };
     const visit = (node: Node): void => {
       if (node.nodeType === TEXT_NODE) {
-        text += node.nodeValue ?? "";
+        append(node.nodeValue ?? "");
         return;
       }
       if (node.nodeType !== ELEMENT_NODE) {
         return;
       }
       if (node.nodeName === "BR") {
-        text += "\n";
+        append("\n");
         return;
       }
+      const isLine = lineNodes.has(node);
+      if (isLine && needsLineBreak) {
+        append("\n");
+      }
+      const start = text.length;
       for (const child of Array.from(node.childNodes)) {
         visit(child);
       }
-      if (lineNodeSet.has(node) && node !== lastLineNode) {
-        text += "\n";
+      if (isLine) {
+        needsLineBreak = !text.slice(start).endsWith("\n");
       }
     };
     for (const child of Array.from(element.childNodes)) {
