@@ -134,6 +134,19 @@ describe("HtmlPipeline", () => {
     expect(result.chunks?.length).toBeGreaterThan(0);
   });
 
+  it("keeps generic types and tag names of the text in the chunks", async () => {
+    const result = await new HtmlPipeline(appConfig).process(
+      html(
+        "<h1>API</h1><p>find returns an Optional&lt;User&gt;.</p><p>&lt;slot&gt; marks the place of the content.</p>",
+      ),
+      options(),
+    );
+
+    expect(result.chunks?.map((chunk) => chunk.content).join("\n")).toBe(
+      "# API\nfind returns an Optional<User>.\n<slot> marks the place of the content.",
+    );
+  });
+
   it("discovers links inside removed chrome and keeps that chrome out of the content", async () => {
     // Link discovery must read the complete document, before extraction
     // discards anything. These sibling links exist only inside a <nav>
