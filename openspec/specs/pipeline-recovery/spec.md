@@ -59,7 +59,7 @@ When the PipelineManager starts set to recover interrupted jobs, it SHALL recove
 
 ### Requirement: Refreshing An Incomplete Version Keeps Its Pages
 
-A refresh of a version whose last job failed, was cancelled or was interrupted SHALL keep the stored pages until the source answers for each of them, and SHALL fetch every page in full, so that it reaches the pages the last job missed. It SHALL scrape the version from scratch only when the version has no pages, or when its pages are those that a replacing scrape was enqueued to clear and had not cleared yet.
+A refresh of a version whose last job failed, was cancelled or was interrupted SHALL keep the stored pages until the source answers for each of them, and SHALL fetch every page in full, so that it reaches the pages the last job missed. It SHALL scrape the version from scratch only when the version has no pages, or when its pages are those that a replacing scrape was enqueued to clear and had not cleared yet. When the stored options are those of a scrape that adds to the version without clearing it, it SHALL run that scrape again and leave the version's other pages alone.
 
 #### Scenario: Site still unreachable after a failed refresh
 
@@ -79,6 +79,12 @@ A refresh of a version whose last job failed, was cancelled or was interrupted S
 - **GIVEN** a version with pages and a replacing scrape from another URL that was cancelled or interrupted while QUEUED
 - **WHEN** the version is refreshed or recovered
 - **THEN** it SHALL be rebuilt from the new URL without the old pages
+
+#### Scenario: Append failed partway
+
+- **GIVEN** a completely indexed version, and a scrape from another URL that failed while adding pages to it
+- **WHEN** the version is refreshed and the site answers every request
+- **THEN** the version SHALL end COMPLETED with the pages of both scrapes
 
 ### Requirement: One-Shot Commands Leave Interrupted Jobs Alone
 

@@ -544,8 +544,8 @@ export class PipelineManager implements IPipeline {
    *
    * When the version's last job did not complete, the stored pages are kept but
    * fetched without their ETags: a `304` yields no links, so pages that job never
-   * reached would stay missing. A version with nothing to keep is scraped from
-   * scratch with its stored options.
+   * reached would stay missing. When the version has nothing to keep, or its
+   * stored options add to it without clearing it, that scrape runs again instead.
    */
   async enqueueRefreshJob(
     library: string,
@@ -582,10 +582,17 @@ export class PipelineManager implements IPipeline {
         const isComplete = versionInfo.status === VersionStatus.COMPLETED;
         if (!isComplete) {
           // Nothing to keep: no pages, or pages a replacing scrape was enqueued to
-          // clear. Without stored options, this rejects the refresh.
-          if (pages.length === 0 || !storedOptions || storedOptions.clearPending) {
+          // clear. Without stored options, this rejects the refresh. A scrape that
+          // appends clears nothing, and its options do not fit the version's other
+          // pages: refreshing those with them would delete them.
+          if (
+            pages.length === 0 ||
+            !storedOptions ||
+            storedOptions.clearPending ||
+            storedOptions.options.clean === false
+          ) {
             logger.info(
-              `⚠️  Version ${label} has status "${versionInfo.status}". Scraping it from scratch.`,
+              `⚠️  Version ${label} has status "${versionInfo.status}". Running its scrape again.`,
             );
             return this.reindexWithStoredOptions(displayName, normalizedVersion, options);
           }

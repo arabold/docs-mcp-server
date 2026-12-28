@@ -137,6 +137,8 @@ export interface VersionScraperOptions {
   preserveHashes?: boolean;
   scrapeMode?: ScrapeMode;
   headers?: Record<string, string>;
+  /** False when the scrape adds to the version instead of clearing it first */
+  clean?: boolean;
 }
 
 /**

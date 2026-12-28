@@ -254,6 +254,25 @@ describe("Refresh pipeline E2E", () => {
 
       expect(await h.storedUrls()).toEqual([site.url("/new")]);
     });
+
+    it("keeps the pages a failed append was adding to", async () => {
+      site
+        .page("/api/", leafPage("API"))
+        .page("/guide/", hubPage(["/guide/setup"]))
+        .respond("/guide/setup", forbidden);
+      await h.scrape({ url: site.url("/api/") });
+      const append = { url: site.url("/guide/"), includePatterns: ["/guide/**"] };
+      const failed = await h.scrape({ ...append, clean: false });
+      expect(failed.status).toBe(PipelineJobStatus.FAILED);
+
+      site.page("/guide/setup", leafPage("Setup"));
+      const refresh = await h.refresh();
+
+      expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+      expect(await h.storedUrls()).toEqual(
+        ["/api", "/guide", "/guide/setup"].map((path) => site.url(path)),
+      );
+    });
   });
 
   describe("crawl errors", () => {
