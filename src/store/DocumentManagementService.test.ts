@@ -613,6 +613,21 @@ describe("DocumentManagementService", () => {
       }
     });
 
+    it("raises a version error when the library exists but has no documents", async () => {
+      // A scrape that fails before storing anything leaves the library with
+      // an empty unversioned version.
+      await addVersions("Ghost", [""]);
+
+      for (const request of [undefined, "latest", "1.0.0"]) {
+        const error = await docService.findBestVersion("ghost", request).catch((e) => e);
+
+        expect.soft(error, request).toBeInstanceOf(VersionNotFoundInStoreError);
+        expect.soft(error, request).toMatchObject({
+          message: `Version${request ? ` ${request}` : ""} for library Ghost not found in store.`,
+        });
+      }
+    });
+
     it("should raise LibraryNotFoundInStoreError when the library is unknown", async () => {
       const library = "test-lib";
       await expect(docService.findBestVersion(library, "1.0.0")).rejects.toThrow(
