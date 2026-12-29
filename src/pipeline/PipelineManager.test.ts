@@ -1147,7 +1147,7 @@ describe("PipelineManager", () => {
       );
     });
 
-    it("rejects a version without pages, naming the library as it is stored", async () => {
+    it("rejects an empty version without a stored source, using its stored name", async () => {
       const cases = [
         { stored: "libA", requested: "libA", version: "1.0", message: "libA@1.0" },
         { stored: "libB", requested: "libB", version: undefined, message: "libB@latest" },
@@ -1155,7 +1155,9 @@ describe("PipelineManager", () => {
       ];
 
       for (const { stored, requested, version, message } of cases) {
-        await seedVersion(stored, version ?? "", VersionStatus.COMPLETED);
+        await seedVersion(stored, version ?? "", VersionStatus.COMPLETED, {
+          options: null,
+        });
 
         await expect
           .soft(manager.enqueueRefreshJob(requested, version), message)

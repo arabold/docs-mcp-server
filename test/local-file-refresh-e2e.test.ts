@@ -91,6 +91,22 @@ describe("Local file refresh E2E", () => {
     expect(deleted.map((r) => r.url)).not.toContain(fileUrl("api.md"));
   });
 
+  it("finds a new file after a completed scrape stored no pages", async () => {
+    await writeDoc("skip.md", "# Excluded");
+    const scrape = await h.scrape({
+      url: `file://${root}`,
+      excludePatterns: ["**/skip.md"],
+    });
+    expect(scrape.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.storedUrls()).toEqual([]);
+
+    await writeDoc("guide.md", "# Guide\n\nNew instructions");
+    const refresh = await h.refresh();
+
+    expect(refresh.status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.storedUrls()).toEqual([fileUrl("guide.md")]);
+  });
+
   it("leaves unchanged files alone", async () => {
     await writeDoc("doc1.md", "# Document 1\n\nStable content");
     await writeDoc("doc2.md", "# Document 2\n\nStable content");
