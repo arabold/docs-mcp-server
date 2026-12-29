@@ -73,7 +73,7 @@
     "@trpc/server": "^11.19.0",
     "@types/yargs": "^17.0.35",
     "@xberg-io/xberg": "~1.0.14",
-    "axios": "^1.20.0",
+    "axios": "^1.23.0",
     "axios-retry": "^4.5.0",
     "better-sqlite3": "^13.2.0",
     "cheerio": "^1.2.0",
@@ -158,7 +158,7 @@
     "npm-run-all": "^4.1.5",
     "semantic-release": "^26.0.3",
     "typescript": "^5.9.3",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "vite-node": "^6.0.0",
     "vite-plugin-dts": "^5.1.2",
     "vitest": "^4.1.12"
