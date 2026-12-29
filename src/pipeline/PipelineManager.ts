@@ -609,6 +609,11 @@ export class PipelineManager implements IPipeline {
         }
 
         if (pages.length === 0) {
+          // A completed scrape may have excluded every file. Start at the
+          // stored source so a refresh can pick up files added since then.
+          if (versionInfo.source_url) {
+            return this.reindexWithStoredOptions(displayName, normalizedVersion, options);
+          }
           throw new Error(
             `No pages found for ${label}. Use scrape_docs to index it first.`,
           );
