@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ProgressCallback } from "../../types";
 import type { AppConfig } from "../../utils/config";
+import { ChallengeError, HttpStatusError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import {
@@ -373,7 +374,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
           options,
           signal,
         );
-        const rawContent = await this.fetcher.fetch(candidate, probeOptions);
+        const rawContent = await this.fetcher.fetch(candidate, {
+          ...probeOptions,
+          stopOnRateLimit: true,
+        });
         if (rawContent.status !== FetchStatus.SUCCESS) {
           logger.debug(`llms.txt probe failed for ${candidate}: ${rawContent.status}`);
           continue;
@@ -393,6 +397,13 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         return { url: rawContent.source, result };
       } catch (error) {
         logger.debug(`llms.txt probe failed for ${candidate}: ${error}`);
+        if (
+          (error instanceof HttpStatusError || error instanceof ChallengeError) &&
+          error.statusCode === 429
+        ) {
+          logger.debug(`llms.txt discovery stopped after HTTP 429 for ${candidate}`);
+          return null;
+        }
       }
     }
 

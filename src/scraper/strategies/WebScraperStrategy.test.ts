@@ -809,6 +809,57 @@ describe("WebScraperStrategy", () => {
 
       expect(storedUrls(events)).toEqual([ROOT, `${ROOT}guide`]);
     });
+
+    it("stops llms.txt discovery at the first HTTP 429 without probing later candidates", async () => {
+      site
+        .page("/docs/page.html", html("Page"))
+        .respond(
+          "/docs/llms.txt",
+          () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "retry-after": "1000" },
+            }),
+        )
+        .page("/llms.txt", llmsTxt(`${ROOT}docs/other.html`), MARKDOWN);
+
+      const strategy = new WebScraperStrategy(config);
+      const probe = await strategy.probeLlmsTxt(
+        `${ROOT}docs/page.html`,
+        `${ROOT}docs/page.html`,
+        opts({ url: `${ROOT}docs/page.html`, maxPages: 1, maxDepth: 0 }),
+      );
+
+      expect(probe).toBeNull();
+      expect(probes()).toEqual(["/docs/llms.txt"]);
+    });
+
+    it("does not retry or fall back to a browser on HTTP 429 during llms.txt discovery", async () => {
+      const retryConfig: AppConfig = {
+        ...config,
+        scraper: {
+          ...config.scraper,
+          fetcher: { ...config.scraper.fetcher, maxRetries: 3 },
+        },
+      };
+      site.respond(
+        "/llms.txt",
+        () =>
+          new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "1000" },
+          }),
+      );
+      const strategy = new WebScraperStrategy(retryConfig);
+      const probe = await strategy.probeLlmsTxt(
+        `${ROOT}docs/page.html`,
+        `${ROOT}docs/page.html`,
+        opts({ url: `${ROOT}docs/page.html`, maxPages: 1, maxDepth: 0 }),
+      );
+
+      expect(probe).toBeNull();
+      expect(probes()).toEqual(["/docs/llms.txt", "/llms.txt"]);
+    });
   });
 
   describe("queue-time link gate", () => {
