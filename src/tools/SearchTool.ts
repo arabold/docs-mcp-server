@@ -57,9 +57,12 @@ export class SearchTool {
       );
     }
 
-    if (limit !== undefined && (typeof limit !== "number" || limit < 1 || limit > 100)) {
+    if (
+      limit !== undefined &&
+      (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100)
+    ) {
       throw new ValidationError(
-        "Limit must be a number between 1 and 100.",
+        "Limit must be an integer between 1 and 100.",
         this.constructor.name,
       );
     }
