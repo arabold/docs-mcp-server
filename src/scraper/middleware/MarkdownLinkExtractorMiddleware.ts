@@ -3,10 +3,10 @@ import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
 // A destination is `<...>`, which may contain spaces, or bare text in which
 // parentheses come in pairs, for example `/wiki/Function_(mathematics)`.
 const inlineLinkPattern =
-  /(^|[^!\\])\[[^\]\n]+\]\((?:<([^<>\n]+)>|(?!<)((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"]*"|\s+'[^']*'|\s+\([^)]*\))?\)/g;
-const referenceLinkPattern = /(^|[^!\\])\[[^\]\n]+\]\[([^\]\n]+)\]/g;
+  /(?<![!\\])\[[^\]\n]+\]\((?:<([^<>\n]+)>|(?!<)((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"]*"|\s+'[^']*'|\s+\([^)]*\))?\)/g;
+const referenceLinkPattern = /(?<![!\\])\[[^\]\n]+\]\[([^\]\n]+)\]/g;
 const referenceDefinitionPattern =
-  /^\s{0,3}\[([^\]\n]+)\]:\s*(?:<([^<>\n]+)>|(?!<)(\S+))(?:\s+.*)?$/gm;
+  /^\s{0,3}\[([^\]\n]+)\]:\s*(?:<([^<>\n]+)>|(?!<)(\S+))(?:[^\S\r\n]+.*)?$/gm;
 
 /**
  * Extracts crawl links from Markdown content.
@@ -49,14 +49,14 @@ function extractMarkdownLinks(content: string): Set<string> {
   }
 
   for (const match of content.matchAll(inlineLinkPattern)) {
-    const target = (match[2] ?? match[3]).trim();
+    const target = (match[1] ?? match[2]).trim();
     if (target) {
       links.add(target);
     }
   }
 
   for (const match of content.matchAll(referenceLinkPattern)) {
-    const target = referenceDefinitions.get(normalizeReferenceLabel(match[2]));
+    const target = referenceDefinitions.get(normalizeReferenceLabel(match[1]));
     if (target) {
       links.add(target);
     }

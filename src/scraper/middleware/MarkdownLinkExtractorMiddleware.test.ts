@@ -41,6 +41,10 @@ describe("MarkdownLinkExtractorMiddleware", () => {
         "Read the [guide](/docs/guide) and [API](https://example.com/api).",
         ["/docs/guide", "https://example.com/api"],
       ],
+      ["adjacent inline links", "[A](/a)[B](/b)", ["/a", "/b"]],
+      ["adjacent links with a spaced destination", "[A](</a b>)[B](/b)", ["/a b", "/b"]],
+      ["adjacent reference links", "[A][a][B][b]\n\n[a]: /a\n[b]: /b", ["/a", "/b"]],
+      ["adjacent definitions", "[A][a] [B][b]\n\n[a]: </a b>\n[b]: /b", ["/a b", "/b"]],
       ["image", "![Logo](/logo.png)\n\nSee [Guide](/docs/guide).", ["/docs/guide"]],
       [
         "malformed inline",
