@@ -590,7 +590,7 @@ export class DocumentManagementService {
    * @returns The resolved label (or `null`) and whether unversioned docs exist.
    * @throws {VersionNotFoundInStoreError} When nothing resolves and no
    *   unversioned documentation exists.
-   * @throws {LibraryNotFoundInStoreError} When the library has no content.
+   * @throws {LibraryNotFoundInStoreError} When the library does not exist (with suggestions).
    */
   async findBestVersion(
     library: string,
@@ -610,10 +610,10 @@ export class DocumentManagementService {
         return { bestMatch: null, hasUnversioned: true };
       }
       logger.warn(`⚠️  No versions found for ${library}`);
-      // The next line should usually throw
-      await this.validateLibraryExists(library);
-      // Fallback, should not reach here
-      throw new LibraryNotFoundInStoreError(library, []);
+      // Throws when the library itself is missing. One that exists can still be
+      // empty, for example after a scrape that failed before storing anything.
+      const { displayName } = await this.requireLibrary(library);
+      throw new VersionNotFoundInStoreError(displayName, targetVersion ?? "", []);
     }
 
     const candidates = toVersionCandidates(labels);

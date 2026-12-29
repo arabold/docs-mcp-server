@@ -281,9 +281,14 @@ is unknown, the system SHALL raise a library-not-found error carrying similarly 
 - **THEN** the error SHALL list both `1.0.0` and `stable` as available
 
 #### Scenario: An unknown library is distinguished from an unmatched version
-- **WHEN** a caller requests a version of a library that has no documentation at all
+- **WHEN** a caller requests a version of a library that does not exist
 - **THEN** the system SHALL raise a library-not-found error rather than a version-not-found error
 - **AND** the error SHALL include similarly named libraries when any exist
+
+#### Scenario: A library with no versions or documentation is not reported as unknown
+- **GIVEN** a library that exists with no labelled versions and no unversioned documentation, for example because its first unversioned scrape failed
+- **WHEN** a caller requests any version of it, or no version at all
+- **THEN** the system SHALL raise a version-not-found error rather than a library-not-found error
 
 #### Scenario: An unparseable request does not mask available documentation
 - **GIVEN** a library with the stored version `1.0.0` and unversioned documentation
