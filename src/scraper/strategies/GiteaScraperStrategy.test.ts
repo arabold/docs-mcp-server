@@ -61,9 +61,9 @@ const pageUrl = (path: string, ref = "main", kind = "branch") =>
 const commitOf = (ref: string) => `commit-${ref.replaceAll("/", "_")}`;
 const MAIN = commitOf("main");
 
-/** The tree API route of a folder, page `page`; `treeRef` is a commit or a tree SHA. */
-const treePath = (treeRef: string, page = 1) =>
-  `${API}/git/trees/${encodeURIComponent(treeRef)}?page=${page}&per_page=1000`;
+/** The route of the recursive tree listing at a commit, page `page`. */
+const treePath = (commit: string, page = 1) =>
+  `${API}/git/trees/${encodeURIComponent(commit)}?recursive=1&page=${page}&per_page=1000`;
 
 /** The raw file route of a file at a commit. */
 const rawPath = (path: string, commit = MAIN) =>
@@ -182,17 +182,17 @@ describe("GiteaScraperStrategy", () => {
   const site = mockSite(ORIGIN);
   const json = { type: "application/json" };
 
-  /** Serves the folder listing at `treeRef`, as one page of the tree API. */
-  function serveFolder(
-    treeRef: string,
+  /** Serves one page of the recursive tree listing at `commit`. */
+  function serveTree(
+    commit: string,
     entries: Array<{ path: string; type?: string; sha?: string }>,
     truncated = false,
     page = 1,
   ): void {
     site.page(
-      treePath(treeRef, page),
+      treePath(commit, page),
       JSON.stringify({
-        sha: treeRef,
+        sha: commit,
         tree: entries.map((entry) => ({
           type: "blob",
           sha: `blob-${entry.path}`,
@@ -206,38 +206,27 @@ describe("GiteaScraperStrategy", () => {
   }
 
   /**
-   * Serves a repository holding `paths` at `ref`: every folder, nested ones
-   * included, and each file's raw content (its own path).
+   * Serves a repository holding `paths` at `commit`: the recursive listing,
+   * folders included, and each file's raw content (its own path).
    */
   function serveRepo(paths: string[], commit = MAIN): void {
-    const folders = new Map<
-      string,
-      Array<{ path: string; type?: string; sha?: string }>
-    >();
-    folders.set("", []);
+    const entries: Array<{ path: string; type?: string; sha?: string }> = [];
+    const known = new Set<string>();
     for (const path of paths) {
       const segments = path.split("/");
-      for (let depth = 0; depth < segments.length; depth++) {
+      for (let depth = 1; depth < segments.length; depth++) {
         const dir = segments.slice(0, depth).join("/");
-        const name = segments[depth];
-        const isFile = depth === segments.length - 1;
-        const child = dir ? `${dir}/${name}` : name;
-        const entries = folders.get(dir) ?? [];
-        if (!entries.some((entry) => entry.path === name)) {
-          entries.push(
-            isFile ? { path: name } : { path: name, type: "tree", sha: shaOf(child) },
-          );
+        if (!known.has(dir)) {
+          known.add(dir);
+          entries.push({ path: dir, type: "tree", sha: shaOf(dir) });
         }
-        folders.set(dir, entries);
-        if (!isFile && !folders.has(child)) folders.set(child, []);
       }
+      entries.push({ path });
       site.page(rawPath(path, commit), `# ${path}\n\nThe text of ${path}.`, {
         type: "text/plain",
       });
     }
-    for (const [dir, entries] of folders) {
-      serveFolder(dir ? shaOf(dir) : commit, entries);
-    }
+    serveTree(commit, entries);
   }
 
   /** Serves the repository info with `main` as default branch. */
@@ -308,7 +297,6 @@ describe("GiteaScraperStrategy", () => {
         API,
         `${API}/branches/main`,
         treePath(MAIN),
-        treePath(shaOf("docs")),
       ]);
     });
 
@@ -395,7 +383,6 @@ describe("GiteaScraperStrategy", () => {
       expect(site.requests.map((request) => request.path)).toEqual([
         `${API}/branches/release%2F1.x`,
         treePath("commit-release_1.x"),
-        treePath(shaOf("docs")),
         rawPath("docs/guide.md", "commit-release_1.x"),
       ]);
       for (const request of site.requests.slice(1)) {
@@ -561,40 +548,135 @@ describe("GiteaScraperStrategy", () => {
     });
   });
 
-  describe("tree walk", () => {
-    it("follows truncated pages and nested folders, prefixing every path", async () => {
+  describe("tree listing", () => {
+    beforeEach(() => {
+      vi.mocked(logger.warn).mockClear();
+    });
+
+    it("lists the whole repository with one recursive request, prefixing no path", async () => {
       serveInfo();
-      serveFolder(
+      serveRepo(["README.md", "docs/guide.md", "docs/api/ref.md", "src/index.ts"]);
+
+      const result = await discover();
+
+      expect(result.links).toEqual([
+        pageUrl("README.md"),
+        pageUrl("docs/guide.md"),
+        pageUrl("docs/api/ref.md"),
+        pageUrl("src/index.ts"),
+      ]);
+      expect(site.requestsTo(treePath(MAIN))).toHaveLength(1);
+      expect(
+        site.requests.filter((request) => request.path.includes("/git/trees/")),
+      ).toHaveLength(1);
+    });
+
+    it("takes one request for a repository of 22 folders, where a folder-by-folder walk took 23", async () => {
+      const files = Array.from({ length: 22 }, (_, index) => `dir${index}/file.md`);
+      serveInfo();
+      serveRepo(["README.md", ...files]);
+
+      const result = await discover();
+
+      expect(result.links).toHaveLength(23);
+      expect(
+        site.requests.filter((request) => request.path.includes("/git/trees/")),
+      ).toHaveLength(1);
+    });
+
+    it("follows the pages of a listing with more entries than one page, one request per page", async () => {
+      serveInfo();
+      serveTree(
         MAIN,
         [
           { path: "README.md" },
           { path: "docs", type: "tree", sha: shaOf("docs") },
+          { path: "docs/guide.md" },
           { path: "logo.png" },
         ],
         true,
         1,
       );
-      serveFolder(MAIN, [{ path: "CHANGELOG.md" }], false, 2);
-      serveFolder(shaOf("docs"), [
-        { path: "guide.md" },
-        { path: "api", type: "tree", sha: shaOf("docs/api") },
-      ]);
-      serveFolder(shaOf("docs/api"), [{ path: "ref.md" }]);
+      serveTree(
+        MAIN,
+        [
+          { path: "docs/api", type: "tree", sha: shaOf("docs/api") },
+          { path: "docs/api/ref.md" },
+        ],
+        true,
+        2,
+      );
+      serveTree(MAIN, [{ path: "src/index.ts" }], false, 3);
 
       const result = await discover();
 
-      // Breadth first: a folder's files come after the files above it.
       expect(result.links).toEqual([
         pageUrl("README.md"),
-        pageUrl("CHANGELOG.md"),
         pageUrl("docs/guide.md"),
         pageUrl("docs/api/ref.md"),
+        pageUrl("src/index.ts"),
       ]);
+      expect(
+        site.requests
+          .filter((request) => request.path.includes("/git/trees/"))
+          .map((request) => request.path),
+      ).toEqual([treePath(MAIN, 1), treePath(MAIN, 2), treePath(MAIN, 3)]);
+    });
+
+    it("follows a server that caps the page below the size asked for, as long as it reports truncated", async () => {
+      serveInfo();
+      serveTree(MAIN, [{ path: "a.md" }, { path: "b.md" }], true, 1);
+      serveTree(MAIN, [{ path: "c.md" }], false, 2);
+
+      const result = await discover();
+
+      expect(result.links).toEqual([pageUrl("a.md"), pageUrl("b.md"), pageUrl("c.md")]);
+    });
+
+    /** The warnings that say the repository tree may be incomplete. */
+    const truncationWarnings = () =>
+      vi
+        .mocked(logger.warn)
+        .mock.calls.map(String)
+        .filter((message) => message.includes("Repository tree was truncated"));
+
+    it("stops at an empty page, though truncated is still reported", async () => {
+      serveInfo();
+      serveTree(MAIN, [{ path: "a.md" }], true, 1);
+      serveTree(MAIN, [], true, 2);
+
+      const result = await discover();
+
+      expect(result.links).toEqual([pageUrl("a.md")]);
+      expect(truncationWarnings()).toHaveLength(1);
+    });
+
+    it("stops at a page that adds nothing, as a server that ignores the page answers", async () => {
+      serveInfo();
+      serveTree(MAIN, [{ path: "a.md" }], true, 1);
+      serveTree(MAIN, [{ path: "a.md" }], true, 2);
+
+      const result = await discover();
+
+      expect(result.links).toEqual([pageUrl("a.md")]);
+      expect(site.requestsTo(treePath(MAIN, 3))).toHaveLength(0);
+      expect(truncationWarnings()).toHaveLength(1);
+    });
+
+    it("does not warn about truncation when the listing is complete", async () => {
+      serveInfo();
+      serveTree(MAIN, [{ path: "a.md" }], true, 1);
+      serveTree(MAIN, [{ path: "b.md" }], false, 2);
+
+      const result = await discover();
+
+      expect(result.links).toEqual([pageUrl("a.md"), pageUrl("b.md")]);
+      expect(truncationWarnings()).toHaveLength(0);
     });
 
     it("skips submodules and files the shared file filter does not accept", async () => {
       serveInfo();
-      serveFolder(MAIN, [
+      serveTree(MAIN, [
         { path: "README.md" },
         { path: "vendor", type: "commit", sha: "sub" },
         { path: "image.png" },
@@ -607,8 +689,13 @@ describe("GiteaScraperStrategy", () => {
       expect(result.links).toEqual([pageUrl("README.md"), pageUrl("Dockerfile")]);
     });
 
-    it("walks only the folders on the way to a folder start URL", async () => {
-      serveRepo(["docs/guide.md", "docs/api/ref.md", "src/index.ts"]);
+    it("narrows a folder start URL to the files below it, from the same listing", async () => {
+      serveRepo([
+        "docs/guide.md",
+        "docs/api/ref.md",
+        "docs-old/guide.md",
+        "src/index.ts",
+      ]);
 
       const result = await discover({ url: `${REPO_URL}/src/branch/main/docs` });
 
@@ -616,7 +703,19 @@ describe("GiteaScraperStrategy", () => {
         pageUrl("docs/guide.md"),
         pageUrl("docs/api/ref.md"),
       ]);
-      expect(site.wasRequested(treePath(shaOf("src")))).toBe(false);
+      expect(
+        site.requests.filter((request) => request.path.includes("/git/trees/")),
+      ).toHaveLength(1);
+    });
+
+    it("narrows a folder start URL across the pages of a paged listing", async () => {
+      serveTree(MAIN, [{ path: "docs", type: "tree" }, { path: "docs/a.md" }], true, 1);
+      serveTree(MAIN, [{ path: "docs/b.md" }, { path: "src/index.ts" }], false, 2);
+
+      const result = await discover({ url: `${REPO_URL}/src/branch/main/docs/` });
+
+      expect(result.links).toEqual([pageUrl("docs/a.md"), pageUrl("docs/b.md")]);
+      expect(site.requestsTo(treePath(MAIN, 2))).toHaveLength(1);
     });
 
     it("fails for a start path that is not in the tree", async () => {
@@ -625,6 +724,10 @@ describe("GiteaScraperStrategy", () => {
       await expect(
         discover({ url: `${REPO_URL}/src/branch/main/missing` }),
       ).rejects.toThrow(/Path "missing" not found in "owner\/repo"/);
+      // A folder name that only starts like the path is not the path.
+      await expect(discover({ url: `${REPO_URL}/src/branch/main/doc` })).rejects.toThrow(
+        /Path "doc" not found in "owner\/repo"/,
+      );
     });
   });
 
@@ -743,7 +846,7 @@ describe("GiteaScraperStrategy", () => {
 
     it("explains a 401 on a file's raw content", async () => {
       serveInfo();
-      serveFolder(MAIN, [{ path: "README.md" }]);
+      serveTree(MAIN, [{ path: "README.md" }]);
       site.respond(rawPath("README.md"), () => new HttpResponse(null, { status: 401 }));
 
       await expect(

@@ -30,9 +30,9 @@ const commitOf = (tag: string) => `commit-${tag}`;
 /** The raw file route of a file at a tag's commit. */
 const rawPath = (path: string, tag = VERSION) =>
   `${API}/raw/${encodePath(path)}?ref=${commitOf(tag)}`;
-/** The tree API route of a folder; `treeRef` is a commit or a tree SHA. */
-const treePath = (treeRef: string) =>
-  `${API}/git/trees/${encodeURIComponent(treeRef)}?page=1&per_page=1000`;
+/** The route of the recursive tree listing at a commit. */
+const treePath = (commit: string) =>
+  `${API}/git/trees/${encodeURIComponent(commit)}?recursive=1&page=1&per_page=1000`;
 /** The tree SHA the mock gives the folder `dir` of a tag, which differs between tags. */
 const shaOf = (dir: string, tag = VERSION) => `sha-${tag}-${dir.replaceAll("/", "_")}`;
 /** The ETag the mock site gives a file with this content. */
@@ -102,34 +102,25 @@ describe("Gitea scraping E2E", () => {
     site.notFound(`${API}/branches/${other}`);
     site.notFound(`${API}/tags/${other}`);
 
-    const folders = new Map<string, Array<Record<string, string>>>([["", []]]);
+    const entries: Array<Record<string, string>> = [];
+    const folders = new Set<string>();
     for (const path of Object.keys(files)) {
       const segments = path.split("/");
-      for (let depth = 0; depth < segments.length; depth++) {
+      for (let depth = 1; depth < segments.length; depth++) {
         const dir = segments.slice(0, depth).join("/");
-        const name = segments[depth];
-        const child = dir ? `${dir}/${name}` : name;
-        const isFile = depth === segments.length - 1;
-        const entries = folders.get(dir) ?? [];
-        if (!entries.some((entry) => entry.path === name)) {
-          entries.push(
-            isFile
-              ? { path: name, type: "blob", sha: `blob-${child}` }
-              : { path: name, type: "tree", sha: shaOf(child, tag) },
-          );
+        if (!folders.has(dir)) {
+          folders.add(dir);
+          entries.push({ path: dir, type: "tree", sha: shaOf(dir, tag) });
         }
-        folders.set(dir, entries);
-        if (!isFile && !folders.has(child)) folders.set(child, []);
       }
+      entries.push({ path, type: "blob", sha: `blob-${path}` });
       reply(rawPath(path, tag), files[path], "text/plain", etagOf(files[path]));
     }
-    for (const [dir, entries] of folders) {
-      reply(
-        treePath(dir ? shaOf(dir, tag) : commitOf(tag)),
-        JSON.stringify({ tree: entries, truncated: false }),
-        "application/json",
-      );
-    }
+    reply(
+      treePath(commitOf(tag)),
+      JSON.stringify({ tree: entries, truncated: false }),
+      "application/json",
+    );
   }
 
   /** Serves the repository info, for the scrapes that need the default branch. */
@@ -174,6 +165,10 @@ describe("Gitea scraping E2E", () => {
       "The text of docs/guide.md",
     );
     expect(site.wasRequested(rawPath("logo.png"))).toBe(false);
+    // The nested folders come with the one recursive listing.
+    expect(site.requests.filter((request) => request.path.includes("/git/trees/"))).toHaveLength(
+      1,
+    );
   });
 
   it("indexes a file whose name holds a percent sign or a space, under its encoded URL", async () => {

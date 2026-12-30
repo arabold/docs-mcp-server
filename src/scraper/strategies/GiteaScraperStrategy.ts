@@ -30,10 +30,10 @@ import {
 } from "./gitea-auth";
 import { isIndexableRepositoryFile } from "./repositoryFiles";
 
-/** Entries requested per page of the git tree API. Gitea caps the value itself. */
+/** Entries requested per page of the git tree API. A server may cap the value; it still reports `truncated` while entries remain. */
 const TREE_PAGE_SIZE = 1000;
 
-/** Upper bound on the pages read for one folder, so a server that never stops reporting `truncated` cannot hold the scrape. */
+/** Upper bound on the pages read for the tree, so a server that never stops reporting `truncated` cannot hold the scrape. */
 const MAX_TREE_PAGES = 1000;
 
 /** A commit SHA, abbreviated or full. */
@@ -97,8 +97,7 @@ function withOtherLeadingV(ref: string): string | undefined {
 }
 
 /** Where a start URL's path leads in the repository tree. */
-type LocatedPath =
-  { type: "file"; path: string } | { type: "tree"; treeRef: string; prefix: string };
+type LocatedPath = { type: "file"; path: string } | { type: "tree"; prefix: string };
 
 /** Decodes a URL path segment, keeping it as it is when it is not valid percent-encoding. */
 function safeDecode(value: string): string {
@@ -280,8 +279,8 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
  * 1. Pick the ref: the one the URL names, else the scrape's version (also
  *    with a leading `v` added or removed), else the repository's default
  *    branch, and read the commit it points at once
- * 2. Walk the repository tree through the API, folder by folder, and keep the
- *    files the shared repository file filter accepts
+ * 2. List the repository tree through the API with one recursive request per
+ *    page, and keep the files the shared repository file filter accepts
  * 3. Queue the host's web URL of each file, which is what the database stores
  * 4. Fetch each file through the raw file API with its stored ETag, at that commit
  *
@@ -564,23 +563,30 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
   }
 
   /**
-   * Lists the entries of one folder, following the pages the API reports as truncated.
+   * Lists every entry of the repository at the scrape's commit with one
+   * recursive request per page, following the pages the API reports as
+   * truncated. Paths are measured from the repository root.
    *
-   * @param target The repository.
-   * @param treeRef The commit SHA of the repository root, or the SHA of a folder's tree.
+   * A page that adds no entry ends the listing, so a server that ignores
+   * `page` and keeps reporting `truncated` cannot hold the scrape. When the
+   * listing ends while the server still reports `truncated` (such a page, or
+   * the page cap), one warning says the tree may be incomplete.
+   *
+   * @param target The repository, at the commit the scrape reads.
+   * @returns Every file, folder and submodule entry, in the order the host lists them.
    */
-  private async listFolder(
+  private async listTree(
     target: GiteaRepoRef,
-    treeRef: string,
     headers: Record<string, string>,
     signal?: AbortSignal,
   ): Promise<GiteaTreeItem[]> {
     const repository = `${target.owner}/${target.repo}`;
     const entries: GiteaTreeItem[] = [];
+    const seen = new Set<string>();
     for (let page = 1; page <= MAX_TREE_PAGES; page++) {
       const url = giteaApiUrl(
         target,
-        `/git/trees/${encodeURIComponent(treeRef)}?page=${page}&per_page=${TREE_PAGE_SIZE}`,
+        `/git/trees/${encodeURIComponent(target.commitSha)}?recursive=1&page=${page}&per_page=${TREE_PAGE_SIZE}`,
       );
       logger.debug(`Fetching repository tree: ${url}`);
       const raw = await this.apiGet(url, repository, headers, signal);
@@ -588,11 +594,23 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
         throw giteaNotFoundError(repository, target.origin);
       }
       const data = this.parseJson<GiteaTreeResponse>(raw, repository);
-      entries.push(...(data.tree ?? []));
+      let added = 0;
+      for (const entry of data.tree ?? []) {
+        if (!seen.has(entry.path)) {
+          seen.add(entry.path);
+          entries.push(entry);
+          added++;
+        }
+      }
       if (!data.truncated) {
         return entries;
       }
+      if (added === 0) {
+        break;
+      }
     }
+    // The server still reports a truncated tree, but the paging cannot go on:
+    // a page added nothing, or the page cap is reached.
     logger.warn(
       `⚠️  Repository tree was truncated for ${repository}. Some files may be missing.`,
     );
@@ -600,71 +618,37 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
   }
 
   /**
-   * Finds what the start URL's path names: a file, or a folder to walk.
+   * Finds what the start URL's path names in the listed tree: a file, or a
+   * folder whose files are indexed.
    *
-   * The path is followed one folder at a time, so only the folders on the way
-   * are listed.
-   *
+   * @param entries The repository's entries, from the root.
    * @throws A {@link ScraperError} when the path is not in the tree.
    */
-  private async locatePath(
+  private locatePath(
+    entries: readonly GiteaTreeItem[],
     resolved: ResolvedRepo,
-    headers: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<LocatedPath> {
+  ): LocatedPath {
     const { target, subPath } = resolved;
     if (!subPath) {
-      return { type: "tree", treeRef: target.commitSha, prefix: "" };
+      return { type: "tree", prefix: "" };
     }
-
-    const segments = subPath.split("/");
-    let treeRef = target.commitSha;
-    for (const [index, segment] of segments.entries()) {
-      const entries = await this.listFolder(target, treeRef, headers, signal);
-      const entry = entries.find((candidate) => candidate.path === segment);
-      const isLast = index === segments.length - 1;
-      if (entry?.type === "blob" && isLast) {
-        return { type: "file", path: subPath };
-      }
-      if (entry?.type !== "tree") {
-        throw new ScraperError(
-          `Path "${subPath}" not found in "${target.owner}/${target.repo}" at ${target.kind} "${target.ref}".`,
-          false,
-        );
-      }
-      treeRef = entry.sha;
+    const folderPrefix = `${subPath}/`;
+    if (entries.some((entry) => entry.path === subPath && entry.type === "blob")) {
+      return { type: "file", path: subPath };
     }
-    return { type: "tree", treeRef, prefix: subPath };
-  }
-
-  /**
-   * Lists every file below a folder, breadth first, one non-recursive request
-   * per folder. Recursive listings truncate at a page limit and report `path`
-   * differently across Gitea versions; folder listings do neither.
-   *
-   * @param prefix The folder's own path, which is put in front of each entry.
-   * @returns The paths of the files, from the repository root.
-   */
-  private async walkTree(
-    target: GiteaRepoRef,
-    start: { treeRef: string; prefix: string },
-    headers: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<string[]> {
-    const files: string[] = [];
-    const queue = [start];
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      const entries = await this.listFolder(target, next.treeRef, headers, signal);
-      for (const entry of entries) {
-        const path = next.prefix ? `${next.prefix}/${entry.path}` : entry.path;
-        if (entry.type === "blob") {
-          files.push(path);
-        } else if (entry.type === "tree") {
-          queue.push({ treeRef: entry.sha, prefix: path });
-        }
-      }
+    if (
+      entries.some(
+        (entry) =>
+          (entry.path === subPath && entry.type === "tree") ||
+          entry.path.startsWith(folderPrefix),
+      )
+    ) {
+      return { type: "tree", prefix: subPath };
     }
-    return files;
+    throw new ScraperError(
+      `Path "${subPath}" not found in "${target.owner}/${target.repo}" at ${target.kind} "${target.ref}".`,
+      false,
+    );
   }
 
   /**
@@ -771,7 +755,8 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
     // For the start URL (depth 0), perform discovery
     if (item.depth === 0) {
       logger.debug(`Discovering Gitea repository ${target.owner}/${target.repo}`);
-      const located = await this.locatePath(resolved, headers, signal);
+      const entries = await this.listTree(target, headers, signal);
+      const located = this.locatePath(entries, resolved);
 
       // A single file URL is scoped strictly to that file, so the root item is
       // the file itself. Returning its URL as a link instead would index
@@ -788,9 +773,11 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
         );
       }
 
-      const paths = (await this.walkTree(target, located, headers, signal)).filter(
-        isIndexableRepositoryFile,
-      );
+      const folderPrefix = located.prefix ? `${located.prefix}/` : "";
+      const paths = entries
+        .filter((entry) => entry.type === "blob" && entry.path.startsWith(folderPrefix))
+        .map((entry) => entry.path)
+        .filter(isIndexableRepositoryFile);
       logger.debug(
         `Discovered ${paths.length} processable files in repository (${target.kind}: ${target.ref})`,
       );
