@@ -49,6 +49,20 @@ function toFileUrl(filePath: string): string {
 }
 
 /**
+ * Returns true if an archive entry path attempts Zip-Slip traversal (`..` path
+ * segment) or specifies a Windows drive prefix, while permitting legitimate
+ * filenames or directories containing consecutive dots (e.g. `a..b.md`,
+ * `v1..v2/notes.md`).
+ */
+export function isUnsafeArchivePath(entryPath: string): boolean {
+  const normalized = entryPath.replace(/\\/g, "/");
+  if (/^[a-zA-Z]:/.test(normalized)) {
+    return true;
+  }
+  return normalized.split("/").some((segment) => segment === "..");
+}
+
+/**
  * Returns the path segments of `target` below `root`, an empty list when they
  * are the same path, or null when `target` is not inside `root`.
  */
@@ -184,7 +198,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
             const links: string[] = [];
             for await (const entry of adapter.listEntries()) {
               // Validate entry path to prevent Zip Slip
-              if (entry.path.includes("..")) {
+              if (isUnsafeArchivePath(entry.path)) {
                 logger.warn(`⚠️  Skipping unsafe archive entry path: ${entry.path}`);
                 continue;
               }
@@ -217,7 +231,7 @@ export class LocalFileStrategy extends BaseScraperStrategy {
       // Handle Virtual Archive Path (inner file)
       if (archivePath && innerPath && archiveAdapter) {
         // Validate inner path for Zip Slip
-        if (innerPath.includes("..")) {
+        if (isUnsafeArchivePath(innerPath)) {
           logger.warn(`⚠️  Detected unsafe virtual path traversal: ${innerPath}`);
           return {
             url: item.url,
