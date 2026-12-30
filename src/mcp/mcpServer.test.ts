@@ -10,7 +10,11 @@ import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { VersionAlreadyExistsError } from "../store/errors";
+import {
+  LibraryNotFoundInStoreError,
+  VersionAlreadyExistsError,
+  VersionNotFoundInStoreError,
+} from "../store/errors";
 import { telemetry } from "../telemetry";
 import type { AppConfig } from "../utils/config";
 import { createMcpServerFactory, resolveServerInstructions } from "./mcpServer";
@@ -140,6 +144,72 @@ describe("MCP tools", () => {
 
     expect(text).toContain("past the end");
     expect(text).toContain("3 chunks");
+  });
+
+  it("names the way to index a library the store does not hold", async () => {
+    vi.mocked(mockTools.search.execute).mockRejectedValueOnce(
+      new LibraryNotFoundInStoreError("posthog", ["postgres"]),
+    );
+
+    const client = await connectClient(createServer(mockConfig));
+    const result = await client.callTool({
+      name: "search_docs",
+      arguments: { library: "posthog", query: "tutorials" },
+    });
+    const text = (result.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n");
+
+    expect(result.isError).toBe(true);
+    // The store's own answer survives, suggestions included...
+    expect(text).toContain("Library posthog not found in store.");
+    expect(text).toContain("Did you mean: postgres?");
+    // ...and the client is told what to do about it.
+    expect(text).toContain("[LIBRARY_NOT_INDEXED]");
+    expect(text).toContain('scrape_docs with "posthog"');
+    expect(text).toContain('npx @arabold/docs-mcp-server@latest scrape "posthog"');
+  });
+
+  it("names the version to index when only the version is missing", async () => {
+    vi.mocked(mockTools.findVersion.execute).mockRejectedValueOnce(
+      new VersionNotFoundInStoreError("posthog", "1.5", ["1.0.0"]),
+    );
+
+    const client = await connectClient(createServer(mockConfig));
+    const result = await client.callTool({
+      name: "find_version",
+      arguments: { library: "posthog", targetVersion: "1.5" },
+    });
+    const text = (result.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n");
+
+    expect(result.isError).toBe(true);
+    expect(text).toContain("Available versions: 1.0.0");
+    expect(text).toContain("[VERSION_NOT_INDEXED]");
+    expect(text).toContain('version "1.5"');
+    expect(text).toContain('--version "1.5"');
+  });
+
+  it("points a read-only server at the CLI instead of scrape_docs", async () => {
+    vi.mocked(mockTools.readPage.execute).mockRejectedValueOnce(
+      new LibraryNotFoundInStoreError("posthog"),
+    );
+
+    const client = await connectClient(createServer(mockReadOnlyConfig));
+    const result = await client.callTool({
+      name: "read_page",
+      arguments: { library: "posthog", pathOrUrl: "/docs" },
+    });
+    const text = (result.content as Array<{ text: string }>)
+      .map((part) => part.text)
+      .join("\n");
+
+    expect(result.isError).toBe(true);
+    expect(text).toContain("[LIBRARY_NOT_INDEXED]");
+    expect(text).toContain("read-only");
+    expect(text).toContain('npx @arabold/docs-mcp-server@latest scrape "posthog"');
+    expect(text).not.toContain("scrape_docs");
   });
 
   it("lists pages as escaped links with their depth", async () => {

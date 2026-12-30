@@ -2,6 +2,11 @@ import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { PipelineJobStatus } from "../pipeline/types";
+import {
+  LibraryNotFoundInStoreError,
+  quoteName,
+  VersionNotFoundInStoreError,
+} from "../store/errors";
 import { libraryNamesMatch } from "../store/types";
 import {
   extractHostname,
@@ -316,6 +321,59 @@ function createToolInputSchemas(config: AppConfig) {
 type ToolInputSchemas = ReturnType<typeof createToolInputSchemas>;
 
 /**
+ * Words the way to index a library or version, for a client that has just been
+ * told the store does not hold it. A server that cannot index says so and
+ * points at the CLI instead, so the answer still names something to do.
+ * @param canIndex Whether this server registers the indexing tools.
+ * @param library The library the client asked for.
+ * @param version The version it asked for, if any.
+ * @returns The hint, as a sentence.
+ */
+function indexingHint(canIndex: boolean, library: string, version?: string): string {
+  const name = quoteName(library);
+  const target = version ? `${name}, version ${quoteName(version)},` : name;
+  const cli = `npx @arabold/docs-mcp-server@latest scrape ${name} <url>${version ? ` --version ${quoteName(version)}` : ""}`;
+  if (canIndex) {
+    return (
+      `Index it first: call scrape_docs with ${target} and url (the documentation root), ` +
+      `or run ${cli}. fetch_url reads the documentation until then.`
+    );
+  }
+  return (
+    `This server is read-only, so it cannot index it: run ${cli} on the machine that hosts ` +
+    "the index, or read the documentation now with fetch_url."
+  );
+}
+
+/**
+ * Turns a miss for a library or version into an answer a client can act on: the
+ * store's message, a stable code to branch on, and the way to index the
+ * documentation. A client holding only the read tools would otherwise have to
+ * fall back to the web, and the index would never improve. Any other error is
+ * returned as it is, because its message already says what to do.
+ * @param error The error a read tool threw.
+ * @param canIndex Whether this server registers the indexing tools.
+ * @returns The error to report.
+ */
+function explainMissingIndex(error: unknown, canIndex: boolean): unknown {
+  if (error instanceof LibraryNotFoundInStoreError) {
+    return new Error(
+      `${error.message} [LIBRARY_NOT_INDEXED] ${indexingHint(canIndex, error.library)}`,
+    );
+  }
+  if (error instanceof VersionNotFoundInStoreError) {
+    return new Error(
+      `${error.message} [VERSION_NOT_INDEXED] ${indexingHint(
+        canIndex,
+        error.library,
+        error.version || undefined,
+      )}`,
+    );
+  }
+  return error;
+}
+
+/**
  * Build a factory for MCP server instances that share one set of tool input
  * schemas and one instructions text, for transports that create an instance
  * per request or connection. Both are resolved here, once, at startup.
@@ -349,6 +407,9 @@ function createMcpServerInstance(
   schemas: ToolInputSchemas,
 ): McpServer {
   const readOnly = config.app.readOnly;
+  // Indexing tools are registered only outside read-only mode, so the hint a
+  // miss carries must not point at them there.
+  const canIndex = !readOnly;
   const { name, title } = config.server;
   const server = new McpServer(
     {
@@ -546,7 +607,7 @@ ${r.content}\n`,
         }
         return createResponse(formattedResults.join(""));
       } catch (error) {
-        return createError(error);
+        return createError(explainMissingIndex(error, canIndex));
       }
     },
   );
@@ -597,7 +658,7 @@ ${r.content}\n`,
 
         return createResponse(`> Source: ${result.url}\n\n${result.content}${notice}`);
       } catch (error) {
-        return createError(error);
+        return createError(explainMissingIndex(error, canIndex));
       }
     },
   );
@@ -653,7 +714,7 @@ ${r.content}\n`,
 
         return createResponse(responseText);
       } catch (error) {
-        return createError(error);
+        return createError(explainMissingIndex(error, canIndex));
       }
     },
   );
@@ -724,7 +785,7 @@ ${r.content}\n`,
         // Tool now returns a structured object with message
         return createResponse(result.message);
       } catch (error) {
-        return createError(error);
+        return createError(explainMissingIndex(error, canIndex));
       }
     },
   );
