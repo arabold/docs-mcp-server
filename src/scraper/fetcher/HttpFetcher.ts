@@ -321,9 +321,17 @@ export class HttpFetcher implements ContentFetcher {
 
             // Extract Last-Modified header for caching
             const lastModified = response.headers["last-modified"];
-            const lastModifiedISO = lastModified
-              ? new Date(lastModified).toISOString()
-              : undefined;
+            let lastModifiedISO: string | undefined;
+            if (lastModified) {
+              const parsedDate = new Date(lastModified);
+              if (!Number.isNaN(parsedDate.getTime())) {
+                lastModifiedISO = parsedDate.toISOString();
+              } else {
+                logger.debug(
+                  `Ignoring invalid Last-Modified header for ${finalUrl}: ${lastModified}`,
+                );
+              }
+            }
 
             const content = await readStreamToBuffer(response.data, options?.signal);
             bodyConsumed = true;
