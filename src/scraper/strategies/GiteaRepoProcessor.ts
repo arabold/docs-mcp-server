@@ -1,14 +1,12 @@
 import type { AppConfig } from "../../utils/config";
-import { logger } from "../../utils/logger";
-import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { HttpFetcher } from "../fetcher";
-import { FetchStatus, type RawContent } from "../fetcher/types";
+import type { RawContent } from "../fetcher/types";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
-import type { ContentPipeline, PipelineResult } from "../pipelines/types";
-import type { QueueItem } from "../types";
-import { ScrapeMode, type ScraperOptions } from "../types";
+import type { ContentPipeline } from "../pipelines/types";
+import type { QueueItem, ScraperOptions } from "../types";
 import type { ProcessItemResult } from "./BaseScraperStrategy";
 import { rethrowAsGiteaAuthError } from "./gitea-auth";
+import { processRepositoryFile, withDetectedMimeType } from "./repositoryFileProcessing";
 
 /** What a Gitea web URL names with its `/src/<kind>/<ref>` part. */
 export type GiteaRefKind = "branch" | "tag" | "commit";
@@ -134,16 +132,7 @@ export class GiteaRepoProcessor {
     }
 
     // Override a generic 'text/plain' or 'application/octet-stream' MIME type with file extension-based detection
-    const detectedMimeType = MimeTypeUtils.detectMimeTypeFromPath(filePath);
-    if (
-      detectedMimeType &&
-      (rawContent.mimeType === "text/plain" ||
-        rawContent.mimeType === "application/octet-stream")
-    ) {
-      return { ...rawContent, mimeType: detectedMimeType };
-    }
-
-    return rawContent;
+    return withDetectedMimeType(rawContent, filePath);
   }
 
   /**
@@ -173,57 +162,15 @@ export class GiteaRepoProcessor {
       signal,
     );
 
-    // Return the status directly - BaseScraperStrategy handles NOT_MODIFIED and NOT_FOUND
-    if (rawContent.status !== FetchStatus.SUCCESS) {
-      return { url: item.url, links: [], status: rawContent.status };
-    }
-
-    let processed: PipelineResult | undefined;
-
-    for (const pipeline of this.pipelines) {
-      const contentBuffer = Buffer.isBuffer(rawContent.content)
-        ? rawContent.content
-        : Buffer.from(rawContent.content);
-      if (pipeline.canProcess(rawContent.mimeType || "text/plain", contentBuffer)) {
-        logger.debug(
-          `Selected ${pipeline.constructor.name} for content type "${rawContent.mimeType}" (${filePath})`,
-        );
-
-        // Force 'fetch' mode: raw files (e.g., HTML) have no dependencies
-        // served next to them, so rendering them in a browser adds nothing
-        // over direct parsing.
-        const fetchOptions = { ...options, scrapeMode: ScrapeMode.Fetch };
-
-        processed = await pipeline.process(rawContent, fetchOptions, this.httpFetcher);
-        break;
-      }
-    }
-
-    if (!processed) {
-      logger.warn(
-        `⚠️  Unsupported content type "${rawContent.mimeType}" for file ${filePath}. Skipping processing.`,
-      );
-      return { url: item.url, links: [], status: FetchStatus.SKIPPED };
-    }
-
-    for (const err of processed.errors ?? []) {
-      logger.warn(`⚠️  Processing error for ${filePath}: ${err.message}`);
-    }
-
-    // Use filename as fallback if title is empty or not a string
-    const filename = filePath.split("/").pop() || "Untitled";
-
-    return {
-      url: giteaPageUrl(target, filePath),
-      title: processed.title?.trim() || filename || "Untitled",
-      etag: rawContent.etag,
-      lastModified: rawContent.lastModified,
-      sourceContentType: rawContent.mimeType,
-      contentType: processed.contentType || rawContent.mimeType,
-      content: processed,
-      links: [], // Always return empty links array for individual files
-      status: FetchStatus.SUCCESS,
-    };
+    return processRepositoryFile({
+      item,
+      rawContent,
+      filePath,
+      pageUrl: giteaPageUrl(target, filePath),
+      options,
+      pipelines: this.pipelines,
+      httpFetcher: this.httpFetcher,
+    });
   }
 
   /**
