@@ -658,6 +658,37 @@ describe("WebScraperStrategy", () => {
       expect(pages()).toEqual(["/docs/", "/docs/page"]);
     });
 
+    it("seeds parsed index links when llms.txt itself is the start URL", async () => {
+      site
+        .page("/llms.txt", llmsTxt(`${ROOT}alpha.html`, `${ROOT}beta.md`), MARKDOWN)
+        .notFound("/alpha.html.md")
+        .page("/alpha.html", html("Alpha"))
+        .page("/beta.md", "# Beta\n\nBody.", MARKDOWN);
+
+      const events = await crawl({ url: `${ROOT}llms.txt`, maxDepth: 0 });
+
+      expect(storedUrls(events)).toEqual([`${ROOT}alpha.html`, `${ROOT}beta`]);
+      const llmsEvent = events.find((event) => event.currentUrl === `${ROOT}llms.txt`);
+      expect(llmsEvent?.outcome).toBe(PageOutcome.Empty);
+      expect(llmsEvent?.emptyPage).toBeUndefined();
+    });
+
+    it("anchors subpages scope to the parent directory when a nested llms.txt is the start URL", async () => {
+      site
+        .page(
+          "/docs/llms.txt",
+          llmsTxt(`${ROOT}docs/guide`, `${ROOT}outside/page`),
+          MARKDOWN,
+        )
+        .notFound("/docs/guide/index.html.md")
+        .page("/docs/guide", html("Guide"))
+        .page("/outside/page", html("Outside"));
+
+      const events = await crawl({ url: `${ROOT}docs/llms.txt`, maxDepth: 0 });
+
+      expect(storedUrls(events)).toEqual([`${ROOT}docs/guide`]);
+    });
+
     it("never follows a link to an llms-*.txt companion, from a page or from llms.txt", async () => {
       site
         .page(
