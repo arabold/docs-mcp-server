@@ -46,6 +46,16 @@ describe("detectCharsetFromHtml", () => {
         '<html><head><meta http-equiv="Content-Type" id="ct" content="text/html; charset=windows-1252"></head></html>',
         "windows-1252",
       ],
+      [
+        "ignores charset= inside another meta attribute value before real meta charset",
+        '<html><head><meta name="description" content="How to set charset=iso-8859-1 in PHP"><meta charset="utf-8"></head></html>',
+        "utf-8",
+      ],
+      [
+        "ignores charset= inside single-quoted attribute value when no real charset exists",
+        "<html><head><meta name='description' content='Use charset=iso-8859-1 only for legacy pages'></head></html>",
+        undefined,
+      ],
     ];
 
     for (const [label, html, expected] of cases) {
@@ -94,6 +104,16 @@ describe("resolveCharset", () => {
         '<meta charset="windows-1252"><title>Test</title>',
         "text/html",
         "windows-1252",
+      ],
+      [
+        "meta description containing charset= does not override real UTF-8 meta charset",
+        undefined,
+        Buffer.from(
+          '<html><head><meta name="description" content="How to set charset=iso-8859-1 in PHP"><meta charset="utf-8"></head><body>Café</body></html>',
+          "utf-8",
+        ),
+        "text/html",
+        "utf-8",
       ],
     ];
 

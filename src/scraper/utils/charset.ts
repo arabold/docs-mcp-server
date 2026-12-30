@@ -5,35 +5,46 @@
 import { logger } from "../../utils/logger";
 
 /**
+ * Parses HTML attribute name/value pairs from a single `<meta ...>` tag.
+ * Consumes quoted values in full so text like `charset=...` inside another
+ * attribute value (e.g. `content="How to set charset=iso-8859-1 in PHP"`) is
+ * never mistaken for an attribute of its own.
+ */
+function parseMetaAttributes(tag: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  const body = tag.replace(/^<meta\b/i, "").replace(/\/?>$/, "");
+  const attrPattern =
+    /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+)))?/g;
+
+  for (const match of body.matchAll(attrPattern)) {
+    const name = match[1].toLowerCase();
+    const value = match[2] ?? match[3] ?? match[4] ?? "";
+    if (!attrs.has(name)) {
+      attrs.set(name, value);
+    }
+  }
+  return attrs;
+}
+
+/**
  * Detects charset from HTML meta tags regardless of attribute order.
  * Looks for both <meta ... charset="..."> and <meta ... http-equiv="Content-Type" ... content="text/html; charset=...">
  */
 export function detectCharsetFromHtml(htmlContent: string): string | undefined {
-  const metaTagPattern = /<meta\b[^>]*>/gi;
+  const metaTagPattern = /<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
   for (const match of htmlContent.matchAll(metaTagPattern)) {
-    const tag = match[0];
+    const attrs = parseMetaAttributes(match[0]);
 
     // HTML5 style: <meta ... charset="..."> (may have preceding attributes such as id or name)
-    const charsetMatch = tag.match(
-      /(?:^|[\s/])charset\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`/>]+))/i,
-    );
-    if (charsetMatch) {
-      const value = (charsetMatch[1] ?? charsetMatch[2] ?? charsetMatch[3] ?? "").trim();
-      if (value) {
-        return value.toLowerCase();
-      }
+    const directCharset = attrs.get("charset")?.trim();
+    if (directCharset) {
+      return directCharset.toLowerCase();
     }
 
     // HTML4 style: <meta ... http-equiv="Content-Type" ... content="...charset=..."> in any attribute order
-    const hasHttpEquivContentType =
-      /(?:^|[\s/])http-equiv\s*=\s*(?:"content-type"|'content-type'|content-type(?=[\s/>]|$))/i.test(
-        tag,
-      );
-    if (hasHttpEquivContentType) {
-      const contentMatch = tag.match(
-        /(?:^|[\s/])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/>]+))/i,
-      );
-      const contentValue = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3];
+    const httpEquiv = attrs.get("http-equiv")?.trim().toLowerCase();
+    if (httpEquiv === "content-type") {
+      const contentValue = attrs.get("content");
       if (contentValue) {
         const innerCharset = contentValue.match(/\bcharset\s*=\s*["']?([^"'\s;]+)/i);
         if (innerCharset?.[1]) {
