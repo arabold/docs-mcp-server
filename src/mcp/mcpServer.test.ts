@@ -153,7 +153,7 @@ describe("MCP tools", () => {
       nextChunk: null,
       lines: {
         totalLines: 10,
-        blocks: [{ startLine: 3, endLine: 4, text: "3: const a = 1;\n4: const b = 2;" }],
+        blocks: [{ startLine: 3, endLine: 4 }],
         matchCount: null,
         nextLine: 5,
         cutLine: null,
@@ -188,7 +188,7 @@ describe("MCP tools", () => {
       nextChunk: null,
       lines: {
         totalLines: 10,
-        blocks: [{ startLine: 3, endLine: 4, text: "3: const a = 1;\n4: const b = 2;" }],
+        blocks: [{ startLine: 3, endLine: 4 }],
         matchCount: null,
         nextLine: 5,
         cutLine: null,
@@ -222,7 +222,7 @@ describe("MCP tools", () => {
       nextChunk: null,
       lines: {
         totalLines: 900,
-        blocks: [{ startLine: 1, endLine: 500, text: "1: hit" }],
+        blocks: [{ startLine: 1, endLine: 500 }],
         matchCount: 900,
         nextLine: 501,
         cutLine: null,
@@ -254,8 +254,8 @@ describe("MCP tools", () => {
       lines: {
         totalLines: 12,
         blocks: [
-          { startLine: 2, endLine: 4, text: "2: a\n3: TODO\n4: b" },
-          { startLine: 9, endLine: 10, text: "9: TODO\n10: c" },
+          { startLine: 2, endLine: 4 },
+          { startLine: 9, endLine: 10 },
         ],
         matchCount: 2,
         nextLine: 11,
@@ -319,7 +319,7 @@ describe("MCP tools", () => {
       nextChunk: null,
       lines: {
         totalLines: 3,
-        blocks: [{ startLine: 1, endLine: 1, text: "1: var a=1;" }],
+        blocks: [{ startLine: 1, endLine: 1 }],
         matchCount: null,
         nextLine: 2,
         cutLine: 1,

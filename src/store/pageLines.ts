@@ -1,5 +1,17 @@
 import type { PageLineSelection } from "./types";
 
+/** The formatted lines of a read by line, and the selection behind them. */
+export interface PageLineRead {
+  /**
+   * The text to return: each block under a `> Lines` header, every line
+   * prefixed with its number. A range block names the page's line count;
+   * blocks of a text search are separated by `---`. Empty without blocks.
+   */
+  content: string;
+  /** Which lines were selected, without their text. */
+  selection: PageLineSelection;
+}
+
 /** Lines of context around each match when the caller sets none. */
 export const DEFAULT_CONTEXT_LINES = 2;
 
@@ -127,12 +139,12 @@ function cutNumberedLine(numbered: string, line: number, limit: number): string 
  *
  * @param text The page text.
  * @param options The range, the search text, the context and the budget.
- * @returns The selected blocks, the line count and where to continue.
+ * @returns The formatted text and the selection: blocks, line count and where to continue.
  */
 export function selectPageLines(
   text: string,
   options: SelectPageLinesOptions,
-): PageLineSelection {
+): PageLineRead {
   const lines = splitLines(text);
   const totalLines = lines.length;
   const start = options.lineStart ?? 1;
@@ -156,6 +168,7 @@ export function selectPageLines(
   const maxChars = options.maxChars ?? Number.POSITIVE_INFINITY;
   const headerTotal = needle !== undefined ? null : totalLines;
   const blocks: PageLineSelection["blocks"] = [];
+  const formattedBlocks: string[] = [];
   let used = 0;
   let nextLine: number | null = null;
   let cutLine: number | null = null;
@@ -192,28 +205,16 @@ export function selectPageLines(
         blockHeader(window.start, endLine, headerTotal).length +
         1 +
         bodyLength;
-      blocks.push({ startLine: window.start, endLine, text: body.join("\n") });
+      blocks.push({ startLine: window.start, endLine });
+      formattedBlocks.push(
+        `${blockHeader(window.start, endLine, headerTotal)}\n${body.join("\n")}`,
+      );
     }
     if (nextLine !== null) break;
   }
 
-  return { totalLines, blocks, matchCount, nextLine, cutLine };
-}
-
-/**
- * Formats a line selection as text: each block under a `> Lines` header, with
- * every line prefixed by its number. A range block names the page's line count;
- * blocks of a text search selection are separated by `---`.
- *
- * @param selection The selection returned by {@link selectPageLines}.
- * @returns The text, empty when the selection has no blocks.
- */
-export function formatPageLines(selection: PageLineSelection): string {
-  const headerTotal = selection.matchCount === null ? selection.totalLines : null;
-  return selection.blocks
-    .map(
-      (block) =>
-        `${blockHeader(block.startLine, block.endLine, headerTotal)}\n${block.text}`,
-    )
-    .join(BLOCK_SEPARATOR);
+  return {
+    content: formattedBlocks.join(BLOCK_SEPARATOR),
+    selection: { totalLines, blocks, matchCount, nextLine, cutLine },
+  };
 }

@@ -16,11 +16,14 @@ const FIXTURES = path.join(import.meta.dirname, "fixtures");
 const FIXTURE_FILE = path.join(FIXTURES, "inventory.ts");
 const FIXTURE_URL = pathToFileURL(FIXTURE_FILE).href;
 
-/** Splits the numbered lines of a formatted block into `[lineNumber, text]` pairs. */
-function numberedLines(blockText: string): Array<[number, string]> {
-  return blockText.split("\n").map((line) => {
-    const separator = line.indexOf(": ");
-    return [Number(line.slice(0, separator)), line.slice(separator + 2)];
+/**
+ * Reads the numbered lines out of the formatted content of a line read as
+ * `[lineNumber, text]` pairs, leaving out the block headers and separators.
+ */
+function numberedLines(content: string): Array<[number, string]> {
+  return content.split("\n").flatMap((line): Array<[number, string]> => {
+    const match = /^(\d+): (.*)$/.exec(line);
+    return match ? [[Number(match[1]), match[2]]] : [];
   });
 }
 
@@ -45,8 +48,9 @@ describe("read_page by line E2E", () => {
     expect(result.contentType).toMatch(/typescript/);
     expect(result.totalChunks).toBeGreaterThan(1);
     expect(result.lines?.totalLines).toBe(fileLines.length);
-    expect(result.lines?.blocks).toHaveLength(1);
-    const returned = numberedLines(result.lines?.blocks[0]?.text ?? "");
+    expect(result.lines?.blocks).toEqual([{ startLine: 40, endLine: 60 }]);
+    expect(result.content.startsWith(`> Lines 40-60 of ${fileLines.length}\n40: `)).toBe(true);
+    const returned = numberedLines(result.content);
     expect(returned.map(([number]) => number)).toEqual(
       Array.from({ length: 21 }, (_, i) => 40 + i),
     );
@@ -67,9 +71,7 @@ describe("read_page by line E2E", () => {
       contextLines: 0,
     });
 
-    const returned = (result.lines?.blocks ?? []).flatMap((block) =>
-      numberedLines(block.text),
-    );
+    const returned = numberedLines(result.content);
     expect(returned.map(([number]) => number)).toEqual(expected);
     for (const [number, text] of returned) {
       expect.soft(text, `line ${number}`).toBe(fileLines[number - 1]);

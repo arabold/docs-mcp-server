@@ -31,7 +31,7 @@ import {
   StoreError,
   VersionNotFoundInStoreError,
 } from "./errors";
-import { DEFAULT_CONTEXT_LINES, formatPageLines, selectPageLines } from "./pageLines";
+import { DEFAULT_CONTEXT_LINES, selectPageLines } from "./pageLines";
 import type {
   ActivityHistory,
   CompactResult,
@@ -1053,7 +1053,7 @@ export class DocumentManagementService {
       options.lineEnd !== undefined ||
       options.contains !== undefined
     ) {
-      const lines = selectPageLines(strategy.assembleContent(chunks), {
+      const { content, selection } = selectPageLines(strategy.assembleContent(chunks), {
         lineStart: options.lineStart,
         lineEnd: options.lineEnd,
         contains: options.contains,
@@ -1064,11 +1064,11 @@ export class DocumentManagementService {
         url,
         title: chunks[0]?.title ?? null,
         contentType,
-        content: formatPageLines(lines),
+        content,
         startChunk: 0,
         totalChunks: chunks.length,
         nextChunk: null,
-        lines,
+        lines: selection,
       };
     }
 

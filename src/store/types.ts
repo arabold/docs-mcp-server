@@ -641,7 +641,7 @@ export interface PageLineSelection {
   /** Number of lines of the page. */
   totalLines: number;
   /** Selected line blocks in page order; one block for a range, one per merged match window for a text search. */
-  blocks: Array<{ startLine: number; endLine: number; text: string }>;
+  blocks: Array<{ startLine: number; endLine: number }>;
   /** Number of lines that contain `contains` within the range, or null without a text search. */
   matchCount: number | null;
   /** First line not returned because `maxChars` was reached, or null when nothing was cut. */
@@ -663,7 +663,7 @@ export interface PageContentResult {
   totalChunks: number;
   /** `startChunk` for the next call, or null when `content` reaches the end of the page. */
   nextChunk: number | null;
-  /** The selected lines, present only when the page was read by line. `content` then holds their formatted text. */
+  /** The selected lines, present only when the page was read by line. `content` then holds their formatted text; `lines` holds the line numbers only. */
   lines?: PageLineSelection;
 }
 

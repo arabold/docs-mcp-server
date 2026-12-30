@@ -3,7 +3,7 @@
 ## 1. Implementation
 
 - [x] 1.1 Select numbered lines by range or by a contained text with context, merge overlapping windows and bound the output by `maxChars`
-- [x] 1.2 Add the line options and the line selection to the page content types
+- [x] 1.2 Add the line options and the line selection, with start and end lines only, to the page content types
 - [x] 1.3 Read a page by line in `getPageContent` from the assembled chunks of the page
 - [x] 1.4 Accept and bound the options in the tRPC input schema
 - [x] 1.5 Validate the options in `ReadPageTool` and pass them through

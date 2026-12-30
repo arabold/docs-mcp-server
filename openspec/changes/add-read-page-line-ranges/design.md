@@ -44,6 +44,10 @@ A line matches when its lower-cased text includes the lower-cased `contains` tex
 
 The budget counts the text the caller receives, including block headers and separators. Whole lines are added until the next one would exceed it. The first line is always included so every call makes progress, the rule chunk mode uses. When that first line alone is longer than the budget, it is cut so that the block fits `maxChars`, and the selection names it in `cutLine`. All chunks of a page are joined before the text is split into lines, so without the cut a minified script, which is often a single line, would come back whole whatever `maxChars` says. There is no way to continue inside a line: the next call starts at the line after the cut one. A block that is cut ends at its last returned line, and its header says so. `nextLine` is the first line left out. The continuation hint repeats the options the caller set (`contains`, `contextLines`, `lineEnd`) next to the new `lineStart`, so following it literally keeps the selection. Continuing with `lineStart: nextLine` clips the context of a match near the cut: the lines after the cut that were only context of a returned match are not repeated. They are context, and the next call returns every match from `nextLine` on.
 
+### The text is returned once
+
+`content` holds the numbered lines. The selection in `lines` keeps only the start and end line of each block, so a response does not carry the same text twice, in `content` and in the blocks, which over `--server-url` would also double the bytes on the wire. `selectPageLines` returns the formatted text next to the selection for that reason.
+
 ### A range in text search mode restricts the search and the output
 
 With `contains`, `lineStart` and `lineEnd` limit which lines are searched, and context is clipped to the range. A continuation call therefore never repeats lines.
@@ -83,8 +87,7 @@ ReadPageTool.execute()                      # validates the options
     dataRouter.getPageContent               # remote only: zod bounds, BAD_REQUEST on violation
       DocumentManagementService.getPageContent()
 +       strategy.assembleContent(allChunks) # once, not per window
-+       selectPageLines()                   # pure
-+       formatPageLines()
++       selectPageLines()                   # pure: formatted text and selection
 formatLineReadResponse()                    # mcpServer.ts: source, blocks, notice
 ```
 
@@ -95,7 +98,7 @@ Types and signatures:
 interface PageLineSelection {
   totalLines: number;
   /** One block for a range, one per merged match window for a text search. */
-  blocks: Array<{ startLine: number; endLine: number; text: string }>;
+  blocks: Array<{ startLine: number; endLine: number }>;
   /** Lines that contain `contains` within the range, or null without a text search. */
   matchCount: number | null;
   /** First line not returned because of `maxChars`, or null. */
@@ -103,7 +106,7 @@ interface PageLineSelection {
   /** The first line, when it was longer than `maxChars` and was cut; otherwise null. */
   cutLine: number | null;
 }
-// PageContentResult gains: lines?: PageLineSelection
+// PageContentResult gains: lines?: PageLineSelection (line numbers only; the text is in `content`)
 // PageContentOptions gains: lineStart?, lineEnd?, contains?: string, contextLines?
 
 function selectPageLines(
@@ -115,13 +118,12 @@ function selectPageLines(
     contextLines: number;
     maxChars?: number;
   },
-): PageLineSelection;
-function formatPageLines(selection: PageLineSelection): string;
+): { content: string; selection: PageLineSelection };
 ```
 
 Error contract:
 
-- `selectPageLines` and `formatPageLines` throw nothing. A `lineStart` past the last line, or a range with `lineEnd` below `lineStart`, yields no blocks.
+- `selectPageLines` throws nothing. A `lineStart` past the last line, or a range with `lineEnd` below `lineStart`, yields no blocks.
 - `ReadPageTool.execute` throws `ValidationError` for an out-of-range option, an empty `contains`, `contextLines` without `contains`, or `startChunk > 0` with a line option.
 - The router answers `BAD_REQUEST` for the same violations.
 
