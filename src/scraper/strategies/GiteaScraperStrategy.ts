@@ -36,12 +36,6 @@ const TREE_PAGE_SIZE = 1000;
 /** Upper bound on the pages read for one folder, so a server that never stops reporting `truncated` cannot hold the scrape. */
 const MAX_TREE_PAGES = 1000;
 
-/** Branches or tags requested per page of a listing. Gitea caps the value itself. */
-const REF_PAGE_SIZE = 50;
-
-/** Upper bound on the pages read when listing branches or tags. */
-const MAX_REF_PAGES = 100;
-
 /** A commit SHA, abbreviated or full. */
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 
@@ -65,12 +59,6 @@ type RepoId = Pick<GiteaRepoRef, "origin" | "owner" | "repo">;
 
 /** A ref the host knows, with the commit it points at. */
 type FoundRef = Pick<GiteaRepoRef, "kind" | "ref" | "commitSha">;
-
-/** A branch or tag from a listing. */
-interface ListedRef {
-  name: string;
-  commitSha: string;
-}
 
 /** The parts of a branch, tag or commit answer that the strategy reads. */
 interface RefAnswer {
@@ -232,8 +220,7 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
  *
  * For a start URL it will:
  *
- * 1. Pick the ref: the one the URL names, else the scrape's version (matched
- *    in any letter case when no ref has that exact name), else the
+ * 1. Pick the ref: the one the URL names, else the scrape's version, else the
  *    repository's default branch, and read the commit it points at once
  * 2. Walk the repository tree through the API, folder by folder, and keep the
  *    files the shared repository file filter accepts
@@ -247,7 +234,7 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
  * Features:
  * - Handles `https://host/owner/repo` and clone URLs ending in `.git`
  * - Handles `/src/branch|tag|commit/<ref>[/<path>]` URLs, narrowing the scrape to a folder or one file
- * - Uses the scrape's version as the ref, so tags and branches (with slashes too) index as versions
+ * - Uses the scrape's version as the ref, so tags and branches (with slashes too) index as versions, spelled as the ref is spelled
  * - Reads the token of a private repository from the environment variable that `scraper.gitea.tokens` names for the host
  */
 export class GiteaScraperStrategy extends BaseScraperStrategy {
@@ -349,80 +336,6 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
   }
 
   /**
-   * Lists the branches or tags of the repository, page by page.
-   *
-   * @returns Each ref's name and the commit it points at.
-   */
-  private async listRefs(
-    target: RepoId,
-    lookup: "branches" | "tags",
-    headers: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<ListedRef[]> {
-    const repository = `${target.owner}/${target.repo}`;
-    const refs: ListedRef[] = [];
-    for (let page = 1; page <= MAX_REF_PAGES; page++) {
-      const entries = await this.apiGetJson<RefAnswer[]>(
-        giteaApiUrl(target, `/${lookup}?page=${page}&limit=${REF_PAGE_SIZE}`),
-        repository,
-        headers,
-        signal,
-      );
-      if (!Array.isArray(entries) || entries.length === 0) {
-        return refs;
-      }
-      for (const entry of entries) {
-        const commitSha = commitShaOf(entry);
-        if (typeof entry.name === "string" && commitSha) {
-          refs.push({ name: entry.name, commitSha });
-        }
-      }
-    }
-    logger.warn(
-      `⚠️  Stopped listing the ${lookup} of ${repository} after ${MAX_REF_PAGES} pages. A ref further down is not found.`,
-    );
-    return refs;
-  }
-
-  /**
-   * Matches the scrape's version against the branch and tag names regardless
-   * of letter case. The server stores versions in lower case, while git refs
-   * are case-sensitive, so a tag `Rel-1.0` reaches the strategy as `rel-1.0`.
-   *
-   * @returns The one ref whose name matches, or undefined when none does.
-   * @throws A {@link ScraperError} naming the candidates when several match.
-   */
-  private async findRefIgnoringCase(
-    target: RepoId,
-    version: string,
-    headers: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<FoundRef | undefined> {
-    const wanted = version.toLowerCase();
-    const matches: FoundRef[] = [];
-    for (const [lookup, kind] of [
-      ["branches", "branch"],
-      ["tags", "tag"],
-    ] as const) {
-      for (const entry of await this.listRefs(target, lookup, headers, signal)) {
-        if (entry.name.toLowerCase() === wanted) {
-          matches.push({ kind, ref: entry.name, commitSha: entry.commitSha });
-        }
-      }
-    }
-    if (matches.length > 1) {
-      const candidates = matches
-        .map((match) => `${match.kind} "${match.ref}"`)
-        .join(", ");
-      throw new ScraperError(
-        `Version "${version}" matches several refs in "${target.owner}/${target.repo}" that differ only in letter case: ${candidates}. Versions are stored in lower case, so name the ref in a ${target.origin}/${target.owner}/${target.repo}/src/<branch|tag>/<ref> URL instead.`,
-        false,
-      );
-    }
-    return matches[0];
-  }
-
-  /**
    * Fails a scrape whose ref does not exist. A private repository answers 404
    * for everything, which says nothing about the ref, so the repository is read
    * first to tell the two apart.
@@ -445,9 +358,8 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
 
   /**
    * Finds out whether the scrape's version names a branch, a tag or a commit,
-   * and which commit it points at. The exact name is tried first, as a branch,
-   * then a tag, then a commit SHA; a name that differs only in letter case
-   * comes last.
+   * and which commit it points at. The name is tried as a branch, then a tag,
+   * then a commit SHA.
    *
    * @throws A {@link ScraperError} naming the ref when none of them matches.
    */
@@ -468,10 +380,6 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
       if (commitSha) {
         return { kind: "commit", ref, commitSha };
       }
-    }
-    const found = await this.findRefIgnoringCase(target, ref, headers, signal);
-    if (found) {
-      return found;
     }
     return this.failUnknownRef(
       target,

@@ -97,14 +97,6 @@ describe("Gitea scraping E2E", () => {
       "application/json",
     );
     site.notFound(`${API}/branches/${tag}`);
-    // What a version in another letter case than the tag is matched against.
-    reply(`${API}/branches?page=1&limit=50`, "[]", "application/json");
-    reply(
-      `${API}/tags?page=1&limit=50`,
-      JSON.stringify([{ name: tag, commit: { sha: commitOf(tag) } }]),
-      "application/json",
-    );
-    reply(`${API}/tags?page=2&limit=50`, "[]", "application/json");
 
     const folders = new Map<string, Array<Record<string, string>>>([["", []]]);
     for (const path of Object.keys(files)) {
@@ -307,38 +299,6 @@ describe("Gitea scraping E2E", () => {
       pageUrl("docs/guide.md", "2.0.0"),
       pageUrl("docs/new.md", "2.0.0"),
     ]);
-  });
-
-  describe("a tag whose name has capitals", () => {
-    // The server stores every version in lower case, so the scraper is asked
-    // for `rel-1.0` on the first scrape and on each refresh.
-    const lower = usePipelineHarness({
-      library: LIBRARY,
-      version: "rel-1.0",
-      configure: (config) => {
-        config.scraper.gitea.hosts = [HOST];
-        config.scraper.gitea.tokens = { [HOST]: "GITEA_TOKEN" };
-      },
-    });
-
-    it("is scraped and refreshed under the lower-case version, keeping the tag's real name in the URLs", async () => {
-      serveTag("Rel-1.0", { "docs/guide.md": contentOf("docs/guide.md") });
-      site.notFound(`${API}/branches/rel-1.0`).notFound(`${API}/tags/rel-1.0`);
-      const url = pageUrl("docs/guide.md", "Rel-1.0");
-
-      const scraped = await lower.scrape({ url: REPO_URL });
-      expect(scraped.status, scraped.errorMessage ?? undefined).toBe(
-        PipelineJobStatus.COMPLETED,
-      );
-      expect(await lower.storedUrls()).toEqual([url]);
-
-      const refreshed = await lower.refresh();
-      expect(refreshed.status, refreshed.errorMessage ?? undefined).toBe(
-        PipelineJobStatus.COMPLETED,
-      );
-      expect(lower.outcomeOf(url)).toBe(PageOutcome.Unchanged);
-      expect(await lower.storedUrls()).toEqual([url]);
-    });
   });
 
   describe("a private repository", () => {

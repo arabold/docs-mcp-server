@@ -69,10 +69,6 @@ const treePath = (treeRef: string, page = 1) =>
 const rawPath = (path: string, commit = MAIN) =>
   `${API}/raw/${path}?ref=${encodeURIComponent(commit)}`;
 
-/** The route that lists the repository's `branches` or `tags`, page `page`. */
-const refListPath = (lookup: "branches" | "tags", page = 1) =>
-  `${API}/${lookup}?page=${page}&limit=50`;
-
 /** The tree SHA the mock gives the folder at `dir`. */
 const shaOf = (dir: string) => `sha-${dir.replaceAll("/", "_")}`;
 
@@ -273,21 +269,6 @@ describe("GiteaScraperStrategy", () => {
     site.page(`${API}/git/commits/${sha}`, JSON.stringify({ sha: full }), json);
   }
 
-  /** Serves one page of the repository's `branches` or `tags` listing. */
-  function serveRefList(lookup: "branches" | "tags", names: string[], page = 1): void {
-    const entries = names.map((name) => ({
-      name,
-      commit: lookup === "branches" ? { id: commitOf(name) } : { sha: commitOf(name) },
-    }));
-    site.page(refListPath(lookup, page), JSON.stringify(entries), json);
-  }
-
-  /** Makes both listings empty, as of a repository with no branch or tag of the name asked for. */
-  function serveEmptyRefLists(): void {
-    serveRefList("branches", []);
-    serveRefList("tags", []);
-  }
-
   // Every repository below has a branch `main`, the default branch of the info answer.
   beforeEach(() => {
     serveBranch("main");
@@ -437,7 +418,6 @@ describe("GiteaScraperStrategy", () => {
 
     it("fails for a version that is not a ref, saying the version is used as the ref", async () => {
       site.notFound(`${API}/branches/nightly`).notFound(`${API}/tags/nightly`);
-      serveEmptyRefLists();
       serveInfo();
 
       const error = await discover({ version: "nightly" }).catch(
@@ -461,7 +441,6 @@ describe("GiteaScraperStrategy", () => {
         .notFound(`${API}/branches/deadbeef`)
         .notFound(`${API}/tags/deadbeef`)
         .notFound(`${API}/git/commits/deadbeef`);
-      serveEmptyRefLists();
       serveInfo();
 
       await expect(discover({ version: "deadbeef" })).rejects.toThrow(
@@ -473,105 +452,10 @@ describe("GiteaScraperStrategy", () => {
       site
         .notFound(`${API}/branches/nightly`)
         .notFound(`${API}/tags/nightly`)
-        .notFound(refListPath("branches"))
-        .notFound(refListPath("tags"))
         .notFound(API);
 
       await expect(discover({ version: "nightly" })).rejects.toThrow(
         /Repository "owner\/repo" not found or not accessible.*scraper\.gitea\.tokens/,
-      );
-    });
-  });
-
-  describe("a version in another letter case than the ref", () => {
-    // The server stores versions in lower case, while git refs are case-sensitive.
-    it("resolves a tag whose name has capitals and stores its pages under the real name", async () => {
-      site.notFound(`${API}/branches/rel-1.0`).notFound(`${API}/tags/rel-1.0`);
-      serveRefList("branches", ["main"]);
-      serveRefList("branches", [], 2);
-      serveRefList("tags", ["Rel-1.0", "Rel-0.9"]);
-      serveRefList("tags", [], 2);
-      serveRepo(["README.md"], commitOf("Rel-1.0"));
-
-      const result = await discover({ version: "rel-1.0" });
-
-      expect(result.links).toEqual([pageUrl("README.md", "Rel-1.0", "tag")]);
-      expect(site.wasRequested(treePath(commitOf("Rel-1.0")))).toBe(true);
-    });
-
-    it("resolves a branch with capitals and a slash", async () => {
-      site
-        .notFound(`${API}/branches/feature%2Fabc-1`)
-        .notFound(`${API}/tags/feature%2Fabc-1`);
-      serveRefList("branches", ["main", "Feature/ABC-1"]);
-      serveRefList("branches", [], 2);
-      serveRefList("tags", []);
-      serveRepo(["README.md"], commitOf("Feature/ABC-1"));
-
-      const result = await discover({ version: "feature/abc-1" });
-
-      expect(result.links).toEqual([pageUrl("README.md", "Feature/ABC-1")]);
-    });
-
-    it("follows the pages of the listing", async () => {
-      site.notFound(`${API}/branches/rel-1.0`).notFound(`${API}/tags/rel-1.0`);
-      serveRefList("branches", []);
-      serveRefList("tags", ["v1", "v2"]);
-      serveRefList("tags", ["Rel-1.0"], 2);
-      serveRefList("tags", [], 3);
-      serveRepo(["README.md"], commitOf("Rel-1.0"));
-
-      const result = await discover({ version: "rel-1.0" });
-
-      expect(result.links).toEqual([pageUrl("README.md", "Rel-1.0", "tag")]);
-    });
-
-    it("refreshes a stored page of the real name under the lower-case version", async () => {
-      site.notFound(`${API}/branches/rel-1.0`).notFound(`${API}/tags/rel-1.0`);
-      serveRefList("branches", []);
-      serveRefList("tags", ["Rel-1.0"]);
-      serveRefList("tags", [], 2);
-      serveRepo(["README.md"], commitOf("Rel-1.0"));
-      const url = pageUrl("README.md", "Rel-1.0", "tag");
-
-      const { events } = await scrape({
-        version: "rel-1.0",
-        isRefresh: true,
-        initialQueue: [{ url, depth: 1, pageId: 1, etag: '"v1"' }],
-      });
-
-      expect(events.map((event) => event.outcome)).not.toContain(PageOutcome.Absent);
-      expect(site.requestsTo(rawPath("README.md", commitOf("Rel-1.0")))).toHaveLength(1);
-    });
-
-    it("prefers a ref that matches exactly, without listing anything", async () => {
-      serveBranch("rel-1.0");
-      serveRepo(["README.md"], commitOf("rel-1.0"));
-
-      const result = await discover({ version: "rel-1.0" });
-
-      expect(result.links).toEqual([pageUrl("README.md", "rel-1.0")]);
-      expect(site.wasRequested(refListPath("branches"))).toBe(false);
-    });
-
-    it("fails, naming the candidates, when several refs differ only in letter case", async () => {
-      site.notFound(`${API}/branches/rel-1.0`).notFound(`${API}/tags/rel-1.0`);
-      serveRefList("branches", ["Rel-1.0"]);
-      serveRefList("branches", [], 2);
-      serveRefList("tags", ["REL-1.0"]);
-      serveRefList("tags", [], 2);
-
-      const error = await discover({ version: "rel-1.0" }).catch(
-        (caught: unknown) => caught,
-      );
-
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toMatch(/matches several refs in "owner\/repo"/);
-      expect((error as Error).message).toContain('branch "Rel-1.0"');
-      expect((error as Error).message).toContain('tag "REL-1.0"');
-      expect((error as Error).message).toMatch(/src\/<branch\|tag>\/<ref>/);
-      expect(site.requests.some((request) => request.path.includes("/git/trees/"))).toBe(
-        false,
       );
     });
   });
