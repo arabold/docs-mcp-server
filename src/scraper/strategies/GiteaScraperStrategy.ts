@@ -84,6 +84,18 @@ function commitShaOf(answer: RefAnswer): string | undefined {
   return typeof sha === "string" && sha ? sha : undefined;
 }
 
+/**
+ * The version with a leading `v` added, or removed when it has one: the other
+ * way a release tag is commonly spelled. Other letters stay as they are.
+ *
+ * @param ref The version as the scrape names it.
+ * @returns The other spelling, or undefined when removing the `v` leaves nothing.
+ */
+function withOtherLeadingV(ref: string): string | undefined {
+  const other = ref.startsWith("v") ? ref.slice(1) : `v${ref}`;
+  return other || undefined;
+}
+
 /** Where a start URL's path leads in the repository tree. */
 type LocatedPath =
   { type: "file"; path: string } | { type: "tree"; treeRef: string; prefix: string };
@@ -220,8 +232,9 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
  *
  * For a start URL it will:
  *
- * 1. Pick the ref: the one the URL names, else the scrape's version, else the
- *    repository's default branch, and read the commit it points at once
+ * 1. Pick the ref: the one the URL names, else the scrape's version (also
+ *    with a leading `v` added or removed), else the repository's default
+ *    branch, and read the commit it points at once
  * 2. Walk the repository tree through the API, folder by folder, and keep the
  *    files the shared repository file filter accepts
  * 3. Queue the host's web URL of each file, which is what the database stores
@@ -359,7 +372,10 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
   /**
    * Finds out whether the scrape's version names a branch, a tag or a commit,
    * and which commit it points at. The name is tried as a branch, then a tag,
-   * then a commit SHA.
+   * then a commit SHA. When none matches, the same name with a leading `v`
+   * added or removed is tried as a branch, then a tag: a version is a free
+   * label, so `11.0.0` finds the tag `v11.0.0` and the other way round. The
+   * ref that matched is the one the pages are stored under.
    *
    * @throws A {@link ScraperError} naming the ref when none of them matches.
    */
@@ -381,10 +397,21 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
         return { kind: "commit", ref, commitSha };
       }
     }
+    const other = withOtherLeadingV(ref);
+    if (other) {
+      for (const kind of ["branch", "tag"] as const) {
+        const commitSha = await this.lookupRef(target, kind, other, headers, signal);
+        if (commitSha) {
+          logger.debug(`Version "${ref}" matched the ${kind} "${other}"`);
+          return { kind, ref: other, commitSha };
+        }
+      }
+    }
+    const base = `${target.origin}/${target.owner}/${target.repo}`;
     return this.failUnknownRef(
       target,
       new ScraperError(
-        `Ref "${ref}" not found in "${target.owner}/${target.repo}": it is neither a branch, a tag nor a commit. The scrape's version is used as the git ref, so a version label that is not a ref needs a ${target.origin}/${target.owner}/${target.repo}/src/branch/<ref> URL instead.`,
+        `Ref "${ref}" not found in "${target.owner}/${target.repo}": it is neither a branch, a tag nor a commit${other ? `, and neither is "${other}"` : ""}. The scrape's version is used as the git ref, so a version label that is not a ref needs a ${base}/src/tag/<ref> or ${base}/src/branch/<ref> URL instead.`,
         false,
       ),
       headers,

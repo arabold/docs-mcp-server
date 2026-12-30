@@ -97,6 +97,10 @@ describe("Gitea scraping E2E", () => {
       "application/json",
     );
     site.notFound(`${API}/branches/${tag}`);
+    // A version is also tried with its leading `v` added or removed; no ref has that name.
+    const other = tag.startsWith("v") ? tag.slice(1) : `v${tag}`;
+    site.notFound(`${API}/branches/${other}`);
+    site.notFound(`${API}/tags/${other}`);
 
     const folders = new Map<string, Array<Record<string, string>>>([["", []]]);
     for (const path of Object.keys(files)) {
@@ -299,6 +303,26 @@ describe("Gitea scraping E2E", () => {
       pageUrl("docs/guide.md", "2.0.0"),
       pageUrl("docs/new.md", "2.0.0"),
     ]);
+  });
+
+  describe("a tag named with a leading v", () => {
+    it("is scraped and refreshed under the version without the v, keeping the tag's name in the URLs", async () => {
+      serveTag("v1.0.0", { "docs/guide.md": contentOf("docs/guide.md") });
+      const url = pageUrl("docs/guide.md", "v1.0.0");
+
+      const scraped = await h.scrape({ url: REPO_URL });
+      expect(scraped.status, scraped.errorMessage ?? undefined).toBe(
+        PipelineJobStatus.COMPLETED,
+      );
+      expect(await listedUrls()).toEqual([url]);
+
+      const refreshed = await h.refresh();
+      expect(refreshed.status, refreshed.errorMessage ?? undefined).toBe(
+        PipelineJobStatus.COMPLETED,
+      );
+      expect(h.outcomeOf(url)).toBe(PageOutcome.Unchanged);
+      expect(await listedUrls()).toEqual([url]);
+    });
   });
 
   describe("a private repository", () => {

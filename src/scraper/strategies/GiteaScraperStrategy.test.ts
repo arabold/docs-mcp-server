@@ -416,8 +416,105 @@ describe("GiteaScraperStrategy", () => {
       expect(site.requestsTo(`${API}/branches/main`)).toHaveLength(1);
     });
 
+    it("finds the tag v11.0.0 for the version 11.0.0 and stores the pages under the tag's name", async () => {
+      site.notFound(`${API}/branches/11.0.0`).notFound(`${API}/tags/11.0.0`);
+      serveTag("v11.0.0");
+      serveRepo(["README.md"], commitOf("v11.0.0"));
+
+      const result = await discover({ version: "11.0.0" });
+
+      expect(result.links).toEqual([pageUrl("README.md", "v11.0.0", "tag")]);
+      expect(site.requests.map((request) => request.path)).toEqual([
+        `${API}/branches/11.0.0`,
+        `${API}/tags/11.0.0`,
+        `${API}/branches/v11.0.0`,
+        `${API}/tags/v11.0.0`,
+        treePath(commitOf("v11.0.0")),
+      ]);
+    });
+
+    it("finds the tag 11.0.0 for the version v11.0.0", async () => {
+      site.notFound(`${API}/branches/v11.0.0`).notFound(`${API}/tags/v11.0.0`);
+      serveTag("11.0.0");
+      serveRepo(["README.md"], commitOf("11.0.0"));
+
+      const result = await discover({ version: "v11.0.0" });
+
+      expect(result.links).toEqual([pageUrl("README.md", "11.0.0", "tag")]);
+    });
+
+    it("finds a branch whose name differs from the version by its leading v", async () => {
+      site.notFound(`${API}/branches/2.x`).notFound(`${API}/tags/2.x`);
+      serveBranch("v2.x");
+      serveRepo(["README.md"], commitOf("v2.x"));
+
+      const result = await discover({ version: "2.x" });
+
+      expect(result.links).toEqual([pageUrl("README.md", "v2.x")]);
+    });
+
+    it("prefers the exact name, without asking for the other spelling", async () => {
+      serveTag("1.0.0");
+      serveRepo(["README.md"], commitOf("1.0.0"));
+
+      const result = await discover({ version: "1.0.0" });
+
+      expect(result.links).toEqual([pageUrl("README.md", "1.0.0", "tag")]);
+      expect(site.requests.map((request) => request.path)).not.toContain(
+        `${API}/tags/v1.0.0`,
+      );
+    });
+
+    it("changes only the leading v, keeping the letter case of the rest", async () => {
+      site.notFound(`${API}/branches/Rel-1.0`).notFound(`${API}/tags/Rel-1.0`);
+      site.notFound(`${API}/branches/vRel-1.0`).notFound(`${API}/tags/vRel-1.0`);
+      serveInfo();
+
+      await expect(discover({ version: "Rel-1.0" })).rejects.toThrow(
+        /Ref "Rel-1\.0" not found/,
+      );
+      expect(site.wasRequested(`${API}/tags/vRel-1.0`)).toBe(true);
+    });
+
+    it("refreshes a stored page of the tag's name under the other spelling of the version", async () => {
+      site.notFound(`${API}/branches/11.0.0`).notFound(`${API}/tags/11.0.0`);
+      serveTag("v11.0.0");
+      serveRepo(["README.md"], commitOf("v11.0.0"));
+      const url = pageUrl("README.md", "v11.0.0", "tag");
+
+      const { events } = await scrape({
+        version: "11.0.0",
+        isRefresh: true,
+        initialQueue: [{ url, depth: 1, pageId: 1, etag: '"v1"' }],
+      });
+
+      expect(events.map((event) => event.outcome)).not.toContain(PageOutcome.Absent);
+      expect(site.requestsTo(rawPath("README.md", commitOf("v11.0.0")))).toHaveLength(1);
+    });
+
+    it("fails for a version that matches neither spelling, suggesting a src/tag URL", async () => {
+      site.notFound(`${API}/branches/11.0.0`).notFound(`${API}/tags/11.0.0`);
+      site.notFound(`${API}/branches/v11.0.0`).notFound(`${API}/tags/v11.0.0`);
+      serveInfo();
+
+      const error = await discover({ version: "11.0.0" }).catch(
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(
+        /Ref "11\.0\.0" not found in "owner\/repo"/,
+      );
+      expect((error as Error).message).toContain('neither is "v11.0.0"');
+      expect((error as Error).message).toContain(`${REPO_URL}/src/tag/<ref>`);
+      expect(site.requests.some((request) => request.path.includes("/git/trees/"))).toBe(
+        false,
+      );
+    });
+
     it("fails for a version that is not a ref, saying the version is used as the ref", async () => {
       site.notFound(`${API}/branches/nightly`).notFound(`${API}/tags/nightly`);
+      site.notFound(`${API}/branches/vnightly`).notFound(`${API}/tags/vnightly`);
       serveInfo();
 
       const error = await discover({ version: "nightly" }).catch(
@@ -440,7 +537,9 @@ describe("GiteaScraperStrategy", () => {
       site
         .notFound(`${API}/branches/deadbeef`)
         .notFound(`${API}/tags/deadbeef`)
-        .notFound(`${API}/git/commits/deadbeef`);
+        .notFound(`${API}/git/commits/deadbeef`)
+        .notFound(`${API}/branches/vdeadbeef`)
+        .notFound(`${API}/tags/vdeadbeef`);
       serveInfo();
 
       await expect(discover({ version: "deadbeef" })).rejects.toThrow(
@@ -452,6 +551,8 @@ describe("GiteaScraperStrategy", () => {
       site
         .notFound(`${API}/branches/nightly`)
         .notFound(`${API}/tags/nightly`)
+        .notFound(`${API}/branches/vnightly`)
+        .notFound(`${API}/tags/vnightly`)
         .notFound(API);
 
       await expect(discover({ version: "nightly" })).rejects.toThrow(
