@@ -217,6 +217,16 @@ describe("HttpFetcher", () => {
           headers: { "last-modified": "Wed, 21 Oct 2015 07:28:00 GMT" },
           lastModified: "2015-10-21T07:28:00.000Z",
         },
+        {
+          label: "malformed Last-Modified is ignored instead of throwing RangeError",
+          headers: { "last-modified": "not-a-date" },
+          lastModified: undefined,
+        },
+        {
+          label: "blank Last-Modified is ignored",
+          headers: { "last-modified": "   " },
+          lastModified: undefined,
+        },
       ];
 
       for (const { label, headers, etag, lastModified } of cases) {
