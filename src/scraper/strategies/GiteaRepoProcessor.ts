@@ -127,7 +127,7 @@ export class GiteaRepoProcessor {
     try {
       rawContent = await this.httpFetcher.fetch(rawUrl, { signal, etag, headers });
     } catch (error) {
-      rethrowAsGiteaAuthError(error, `${target.owner}/${target.repo}`);
+      rethrowAsGiteaAuthError(error, `${target.owner}/${target.repo}`, target.origin);
       throw error;
     }
 

@@ -25,7 +25,7 @@ const config = {
   ...baseConfig,
   scraper: {
     ...baseConfig.scraper,
-    gitea: { hosts: [HOST] },
+    gitea: { hosts: [HOST], tokens: {} },
     // One attempt per request, so a request that fails fails the test at once.
     fetcher: { ...baseConfig.scraper.fetcher, maxRetries: 0 },
     security: {
@@ -478,7 +478,7 @@ describe("GiteaScraperStrategy", () => {
         .notFound(API);
 
       await expect(discover({ version: "nightly" })).rejects.toThrow(
-        /Repository "owner\/repo" not found or not accessible.*GITEA_TOKEN/,
+        /Repository "owner\/repo" not found or not accessible.*scraper\.gitea\.tokens/,
       );
     });
   });
@@ -700,7 +700,7 @@ describe("GiteaScraperStrategy", () => {
   });
 
   describe("errors", () => {
-    it("names the token variables when the repository info or its tree is not found", async () => {
+    it("points at scraper.gitea.tokens when the repository info or its tree is not found", async () => {
       const cases: Array<{ label: string; serve: () => void }> = [
         { label: "repository info", serve: () => site.notFound(API) },
         {
@@ -719,7 +719,7 @@ describe("GiteaScraperStrategy", () => {
         await expect
           .soft(discover(), label)
           .rejects.toThrow(
-            /Repository "owner\/repo" not found or not accessible.*GITEA_TOKEN or FORGEJO_TOKEN/,
+            /Repository "owner\/repo" not found or not accessible.*scraper\.gitea\.tokens/,
           );
       }
     });
@@ -835,11 +835,133 @@ describe("GiteaScraperStrategy", () => {
     expect(logged).not.toContain("test-token");
   });
 
+  describe("a token for each host", () => {
+    const OTHER = "other.example.org";
+    const OTHER_ORIGIN = `https://${OTHER}`;
+    const otherSite = mockSite(OTHER_ORIGIN);
+    const cdn = mockSite("https://cdn.example.org");
+    const perHost = (tokens: Record<string, string>, otherHosts: string[] = []) => ({
+      ...config,
+      scraper: {
+        ...config.scraper,
+        gitea: { hosts: [HOST, OTHER], tokens },
+        security: {
+          ...config.scraper.security,
+          network: {
+            ...config.scraper.security.network,
+            allowedHosts: [HOST, OTHER, ...otherHosts],
+          },
+        },
+      },
+    });
+
+    /** Serves the info, branch and root tree of a repository with one file on `target`. */
+    function serveMinimal(target: ReturnType<typeof mockSite>): void {
+      target.page(API, JSON.stringify({ default_branch: "main" }), json);
+      target.page(
+        `${API}/branches/main`,
+        JSON.stringify({ name: "main", commit: { id: MAIN } }),
+        json,
+      );
+      target.page(
+        treePath(MAIN),
+        JSON.stringify({ tree: [{ path: "README.md", type: "blob", sha: "b" }] }),
+        json,
+      );
+    }
+
+    /** Discovers `url` without an explicit header, so only a configured token applies. */
+    const discoverAt = (strategyConfig: typeof config, url: string) =>
+      new GiteaScraperStrategy(strategyConfig).processItem(
+        { url, depth: 0 },
+        options({ url, headers: {} }),
+      );
+
+    /** The Authorization header of every request a site saw. */
+    const authorizations = (target: ReturnType<typeof mockSite>) =>
+      target.requests.map((request) => request.headers.get("authorization"));
+
+    beforeEach(() => {
+      vi.stubEnv("GITEA_TEST_TOKEN", "host-secret");
+      vi.stubEnv("GITEA_TOKEN", "implicit-secret");
+      vi.stubEnv("FORGEJO_TOKEN", "implicit-secret");
+      serveMinimal(site);
+      serveMinimal(otherSite);
+    });
+
+    it("sends a host's token to that host only, and reads the other listed host anonymously", async () => {
+      const strategyConfig = perHost({ [HOST]: "GITEA_TEST_TOKEN" });
+
+      const first = await discoverAt(strategyConfig, REPO_URL);
+      const second = await discoverAt(strategyConfig, `${OTHER_ORIGIN}/owner/repo`);
+
+      expect(first.links).toEqual([`${REPO_URL}/src/branch/main/README.md`]);
+      expect(second.links).toEqual([
+        `${OTHER_ORIGIN}/owner/repo/src/branch/main/README.md`,
+      ]);
+      expect(authorizations(site)).toEqual(Array(3).fill("token host-secret"));
+      expect(authorizations(otherSite)).toEqual([null, null, null]);
+    });
+
+    it("gives each host the token its own variable holds", async () => {
+      vi.stubEnv("GITEA_OTHER_TOKEN", "other-secret");
+      const strategyConfig = perHost({
+        [HOST]: "GITEA_TEST_TOKEN",
+        [OTHER]: "GITEA_OTHER_TOKEN",
+      });
+
+      await discoverAt(strategyConfig, REPO_URL);
+      await discoverAt(strategyConfig, `${OTHER_ORIGIN}/owner/repo`);
+
+      expect(authorizations(site)).toEqual(Array(3).fill("token host-secret"));
+      expect(authorizations(otherSite)).toEqual(Array(3).fill("token other-secret"));
+    });
+
+    it("does not read GITEA_TOKEN or FORGEJO_TOKEN unless a host names them", async () => {
+      await discoverAt(perHost({}), REPO_URL);
+
+      expect(authorizations(site)).toEqual([null, null, null]);
+    });
+
+    it("scrapes anonymously, with one warning for the host, when the named variable is unset", async () => {
+      vi.stubEnv("GITEA_TEST_TOKEN", undefined);
+
+      const result = await discoverAt(perHost({ [HOST]: "GITEA_TEST_TOKEN" }), REPO_URL);
+
+      expect(result.links).toEqual([`${REPO_URL}/src/branch/main/README.md`]);
+      expect(authorizations(site)).toEqual([null, null, null]);
+      const warnings = vi
+        .mocked(logger.warn)
+        .mock.calls.map(String)
+        .filter((message) => message.includes("is not set"));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(HOST);
+      expect(warnings[0]).not.toContain("GITEA_TEST_TOKEN");
+    });
+
+    it("sends no token to another origin a file redirects to", async () => {
+      site.redirect(rawPath("README.md"), "https://cdn.example.org/blob/readme");
+      cdn.page("/blob/readme", "# Readme", { type: "text/plain" });
+      const strategyConfig = perHost({ [HOST]: "GITEA_TEST_TOKEN" }, ["cdn.example.org"]);
+
+      await new GiteaScraperStrategy(strategyConfig).processItem(
+        { url: pageUrl("README.md"), depth: 1 },
+        options({ headers: {} }),
+      );
+
+      expect(site.requestsTo(rawPath("README.md"))[0].headers.get("authorization")).toBe(
+        "token host-secret",
+      );
+      expect(cdn.requests).toHaveLength(1);
+      expect(cdn.requests[0].headers.get("authorization")).toBeNull();
+    });
+  });
+
   describe("over plain http:", () => {
     const HTTP_ORIGIN = `http://${HOST}`;
     const httpSite = mockSite(HTTP_ORIGIN);
 
-    it("never sends a token from the environment, and scrapes without it", async () => {
+    it("never sends the host's token, and scrapes without it", async () => {
       vi.stubEnv("GITEA_TOKEN", "env-token");
       onTestFinished(() => {
         vi.unstubAllEnvs();
@@ -856,7 +978,14 @@ describe("GiteaScraperStrategy", () => {
         json,
       );
 
-      const result = await new GiteaScraperStrategy(config).processItem(
+      const withToken = {
+        ...config,
+        scraper: {
+          ...config.scraper,
+          gitea: { hosts: [HOST], tokens: { [HOST]: "GITEA_TOKEN" } },
+        },
+      };
+      const result = await new GiteaScraperStrategy(withToken).processItem(
         { url: `${HTTP_ORIGIN}/owner/repo`, depth: 0 },
         options({ url: `${HTTP_ORIGIN}/owner/repo`, headers: {} }),
       );

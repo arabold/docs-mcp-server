@@ -70,7 +70,7 @@ describe("ScraperRegistry", () => {
     /** The default configuration, with these hosts listed. */
     const withGiteaHosts = (...hosts: string[]) => ({
       ...appConfig,
-      scraper: { ...appConfig.scraper, gitea: { hosts } },
+      scraper: { ...appConfig.scraper, gitea: { hosts, tokens: {} } },
     });
 
     it("selects the Gitea strategy for a repository URL on a listed host", () => {

@@ -185,7 +185,7 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
     parsed.searchParams.has("access_token")
   ) {
     throw new ScraperError(
-      `A Gitea repository URL must not contain credentials: ${shown}. Set the GITEA_TOKEN or FORGEJO_TOKEN environment variable instead.`,
+      `A Gitea repository URL must not contain credentials: ${shown}. Name the environment variable that holds the token in scraper.gitea.tokens instead.`,
       false,
     );
   }
@@ -227,8 +227,8 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
 /**
  * GiteaScraperStrategy indexes repositories on Gitea and Forgejo hosts (Codeberg
  * runs Forgejo) the way {@link GitHubScraperStrategy} indexes GitHub ones. Only
- * hosts the operator lists in `scraper.gitea.hosts` select it, so a token is
- * sent to those hosts alone.
+ * hosts the operator lists in `scraper.gitea.hosts` select it, and each host's
+ * token goes to that host alone.
  *
  * For a start URL it will:
  *
@@ -248,7 +248,7 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
  * - Handles `https://host/owner/repo` and clone URLs ending in `.git`
  * - Handles `/src/branch|tag|commit/<ref>[/<path>]` URLs, narrowing the scrape to a folder or one file
  * - Uses the scrape's version as the ref, so tags and branches (with slashes too) index as versions
- * - Reads `GITEA_TOKEN` or `FORGEJO_TOKEN` for private repositories
+ * - Reads the token of a private repository from the environment variable that `scraper.gitea.tokens` names for the host
  */
 export class GiteaScraperStrategy extends BaseScraperStrategy {
   private readonly httpFetcher: HttpFetcher;
@@ -276,7 +276,7 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
     try {
       return await this.httpFetcher.fetch(url, { signal, headers });
     } catch (error) {
-      rethrowAsGiteaAuthError(error, repository);
+      rethrowAsGiteaAuthError(error, repository, new URL(url).origin);
       throw error;
     }
   }
@@ -438,7 +438,7 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
     const repository = `${target.owner}/${target.repo}`;
     const info = await this.apiGet(giteaApiUrl(target), repository, headers, signal);
     if (info.status === FetchStatus.NOT_FOUND) {
-      throw giteaNotFoundError(repository);
+      throw giteaNotFoundError(repository, target.origin);
     }
     throw unknownRef;
   }
@@ -516,7 +516,7 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
     const repository = `${target.owner}/${target.repo}`;
     const info = await this.apiGet(giteaApiUrl(target), repository, headers, signal);
     if (info.status === FetchStatus.NOT_FOUND) {
-      throw giteaNotFoundError(repository);
+      throw giteaNotFoundError(repository, target.origin);
     }
     const data = this.parseJson<{ default_branch?: unknown }>(info, repository);
     const defaultBranch =
@@ -543,7 +543,11 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
     const parts = parseGiteaUrl(options.url);
     const { origin, owner, repo } = parts;
     const id: RepoId = { origin, owner, repo };
-    const headers = resolveGiteaAuth(options.headers, origin);
+    const headers = resolveGiteaAuth(
+      options.headers,
+      origin,
+      this.config.scraper.gitea.tokens,
+    );
     const subPath = trimSlashes(parts.path ?? "");
     this.treeRootDirectory = subPath ? `/${subPath}/` : undefined;
 
@@ -601,7 +605,7 @@ export class GiteaScraperStrategy extends BaseScraperStrategy {
       logger.debug(`Fetching repository tree: ${url}`);
       const raw = await this.apiGet(url, repository, headers, signal);
       if (raw.status === FetchStatus.NOT_FOUND) {
-        throw giteaNotFoundError(repository);
+        throw giteaNotFoundError(repository, target.origin);
       }
       const data = this.parseJson<GiteaTreeResponse>(raw, repository);
       entries.push(...(data.tree ?? []));

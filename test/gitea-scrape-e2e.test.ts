@@ -51,6 +51,7 @@ describe("Gitea scraping E2E", () => {
     version: VERSION,
     configure: (config) => {
       config.scraper.gitea.hosts = [HOST];
+      config.scraper.gitea.tokens = { [HOST]: "GITEA_TOKEN" };
     },
   });
 
@@ -316,6 +317,7 @@ describe("Gitea scraping E2E", () => {
       version: "rel-1.0",
       configure: (config) => {
         config.scraper.gitea.hosts = [HOST];
+        config.scraper.gitea.tokens = { [HOST]: "GITEA_TOKEN" };
       },
     });
 
@@ -342,7 +344,7 @@ describe("Gitea scraping E2E", () => {
   describe("a private repository", () => {
     const files = { "docs/guide.md": contentOf("docs/guide.md") };
 
-    it("sends the token from GITEA_TOKEN with every API and raw request", async () => {
+    it("sends the token of the variable that scraper.gitea.tokens names with every API and raw request", async () => {
       vi.stubEnv("GITEA_TOKEN", "test-token");
       serveInfo("test-token");
       serveTag("1.0.0", files, "test-token");
@@ -359,14 +361,18 @@ describe("Gitea scraping E2E", () => {
       }
     });
 
-    it("falls back to FORGEJO_TOKEN", async () => {
+    it("does not read FORGEJO_TOKEN when no host names it", async () => {
       vi.stubEnv("FORGEJO_TOKEN", "forgejo-token");
       serveInfo("forgejo-token");
       serveTag("1.0.0", files, "forgejo-token");
 
       const job = await h.scrape({ url: REPO_URL });
 
-      expect(job.status, job.errorMessage ?? undefined).toBe(PipelineJobStatus.COMPLETED);
+      expect(job.status).toBe(PipelineJobStatus.FAILED);
+      expect(site.requests.length).toBeGreaterThan(0);
+      for (const request of site.requests) {
+        expect.soft(request.headers.get("authorization"), request.path).toBeNull();
+      }
     });
 
     it("fails without a token, saying the repository is not found or not accessible", async () => {
@@ -377,7 +383,7 @@ describe("Gitea scraping E2E", () => {
 
       expect(job.status).toBe(PipelineJobStatus.FAILED);
       expect(job.errorMessage).toMatch(
-        /Repository "owner\/repo" not found or not accessible.*GITEA_TOKEN/,
+        /Repository "owner\/repo" not found or not accessible.*scraper\.gitea\.tokens/,
       );
       expect(await listedUrls()).toEqual([]);
     });
