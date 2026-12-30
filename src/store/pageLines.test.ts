@@ -24,6 +24,7 @@ describe("selectPageLines", () => {
       blocks: [{ startLine: 3, endLine: 5, text: "3: row 3\n4: row 4\n5: row 5" }],
       matchCount: null,
       nextLine: null,
+      cutLine: null,
     });
     expect(formatPageLines(selection)).toBe(
       "> Lines 3-5 of 10\n3: row 3\n4: row 4\n5: row 5",
@@ -226,11 +227,64 @@ describe("selectPageLines", () => {
     expect(formatPageLines(selection).length).toBeLessThanOrEqual(40);
   });
 
-  it("returns the first line even when it is longer than maxChars", () => {
-    const selection = selectPageLines(ROWS, { contextLines: 2, maxChars: 5 });
+  it("cuts a first line that is longer than maxChars and names the line to continue from", () => {
+    const text = `${"x".repeat(5000)}\nsecond\nthird`;
 
-    expect(selection.blocks).toEqual([{ startLine: 1, endLine: 1, text: "1: row 1" }]);
+    const selection = selectPageLines(text, { contextLines: 2, maxChars: 100 });
+
+    const formatted = formatPageLines(selection);
+    expect(formatted.length).toBe(100);
+    expect(formatted.startsWith("> Lines 1-1 of 3\n1: xxx")).toBe(true);
+    expect(selection.blocks.map((b) => [b.startLine, b.endLine])).toEqual([[1, 1]]);
+    expect(selection.cutLine).toBe(1);
     expect(selection.nextLine).toBe(2);
+  });
+
+  it("cuts a single-line minified script and reports no continuation", () => {
+    const minified = `!function(){${"a=1;".repeat(20000)}}();`;
+
+    const selection = selectPageLines(minified, { contextLines: 2, maxChars: 1000 });
+
+    expect(selection.totalLines).toBe(1);
+    expect(formatPageLines(selection).length).toBe(1000);
+    expect(selection.cutLine).toBe(1);
+    expect(selection.nextLine).toBeNull();
+  });
+
+  it("cuts the first line of a text search match and continues after it", () => {
+    const text = ["short", `needle ${"y".repeat(3000)}`, "needle again"].join("\n");
+
+    const selection = selectPageLines(text, {
+      contains: "needle",
+      contextLines: 0,
+      maxChars: 200,
+    });
+
+    expect(selection.matchCount).toBe(2);
+    expect(formatPageLines(selection).length).toBe(200);
+    expect(selection.cutLine).toBe(2);
+    expect(selection.nextLine).toBe(3);
+  });
+
+  it("does not cut a line that fits and does not cut a later line", () => {
+    const text = `ab\n${"z".repeat(500)}`;
+
+    const selection = selectPageLines(text, { contextLines: 2, maxChars: 60 });
+
+    expect(selection.cutLine).toBeNull();
+    expect(selection.blocks.map((b) => [b.startLine, b.endLine])).toEqual([[1, 1]]);
+    expect(selection.nextLine).toBe(2);
+  });
+
+  it("does not split a surrogate pair when it cuts", () => {
+    const text = "😀".repeat(100);
+
+    const selection = selectPageLines(text, { contextLines: 2, maxChars: 30 });
+
+    const body = formatPageLines(selection).split("\n")[1] ?? "";
+    expect(body.startsWith("1: ")).toBe(true);
+    expect(body).toMatch(/^1: (?:😀)+$/u);
+    expect(selection.cutLine).toBe(1);
   });
 
   it("counts the separator between blocks in the maxChars budget", () => {

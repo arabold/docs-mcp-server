@@ -156,6 +156,7 @@ describe("MCP tools", () => {
         blocks: [{ startLine: 3, endLine: 4, text: "3: const a = 1;\n4: const b = 2;" }],
         matchCount: null,
         nextLine: 5,
+        cutLine: null,
       },
     });
 
@@ -190,6 +191,7 @@ describe("MCP tools", () => {
         blocks: [{ startLine: 3, endLine: 4, text: "3: const a = 1;\n4: const b = 2;" }],
         matchCount: null,
         nextLine: 5,
+        cutLine: null,
       },
     });
 
@@ -223,6 +225,7 @@ describe("MCP tools", () => {
         blocks: [{ startLine: 1, endLine: 500, text: "1: hit" }],
         matchCount: 900,
         nextLine: 501,
+        cutLine: null,
       },
     });
 
@@ -256,6 +259,7 @@ describe("MCP tools", () => {
         ],
         matchCount: 2,
         nextLine: 11,
+        cutLine: null,
       },
     });
 
@@ -289,6 +293,7 @@ describe("MCP tools", () => {
         blocks: [],
         matchCount: 0,
         nextLine: null,
+        cutLine: null,
       },
     });
 
@@ -300,6 +305,38 @@ describe("MCP tools", () => {
 
     expect(text).toBe(
       "No lines contain missing in https://example.com/code.ts (10 lines).",
+    );
+  });
+
+  it("tells the agent that the first line was cut at maxChars", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/app.min.js",
+      title: "App",
+      contentType: "text/javascript",
+      content: "> Lines 1-1 of 3\n1: var a=1;",
+      startChunk: 0,
+      totalChunks: 4,
+      nextChunk: null,
+      lines: {
+        totalLines: 3,
+        blocks: [{ startLine: 1, endLine: 1, text: "1: var a=1;" }],
+        matchCount: null,
+        nextLine: 2,
+        cutLine: 1,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/app.min.js",
+      lineStart: 1,
+      maxChars: 40,
+    });
+
+    expect(text).toBe(
+      "> Source: https://example.com/app.min.js\n\n" +
+        "> Lines 1-1 of 3\n1: var a=1;\n\n" +
+        "> Showing lines 1-1 of 3. Line 1 is longer than maxChars and was cut. To continue, call read_page again with lineStart: 2.",
     );
   });
 
@@ -317,6 +354,7 @@ describe("MCP tools", () => {
         blocks: [],
         matchCount: null,
         nextLine: null,
+        cutLine: null,
       },
     });
 

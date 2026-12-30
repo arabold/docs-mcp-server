@@ -9,7 +9,7 @@
 - `read_page` takes `lineStart` and `lineEnd` (1-based, inclusive) and returns only those lines of the stored page, each prefixed with its line number.
 - `read_page` takes `contains`, a text matched without regard to case like the `contains` option of `list_pages`, and returns the lines that contain it with `contextLines` lines around them (default 2). Each block carries its line range, blocks are separated, and the response states how many lines matched. `lineStart` and `lineEnd` restrict the search to a range.
 - Line mode reads the page as `read_page` assembles it. For source code the line numbers are those of the original file; for other content they count lines of the page as stored.
-- `maxChars` bounds the response in whole lines. A response that stops early names the `lineStart` to continue from.
+- `maxChars` bounds the response in whole lines. A first line that is longer than `maxChars` is cut at `maxChars` and the response says so; one line can be a whole page, as in minified code. A response that stops early names the `lineStart` to continue from.
 - `startChunk` must be 0 in line mode. Without line options `read_page` answers as before.
 - The search text is a plain substring, so it needs no escaping and has no expression that can backtrack; the search has no match limit and the reported match count is the real total. Regular expressions can follow if someone needs them.
 - The options reach the store through `getPageContent`, so a coordinator started with `--server-url` receives only the selected text.

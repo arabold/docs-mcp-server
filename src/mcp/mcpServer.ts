@@ -164,7 +164,7 @@ function formatLineReadResponse(
   lines: PageLineSelection,
   request: LineReadRequest,
 ): string {
-  const { totalLines, blocks, matchCount, nextLine } = lines;
+  const { totalLines, blocks, matchCount, nextLine, cutLine } = lines;
   const firstLine = request.lineStart ?? 1;
 
   if (firstLine > totalLines) {
@@ -179,16 +179,20 @@ function formatLineReadResponse(
   if (!firstBlock || !lastBlock) {
     return `No lines selected in ${url} (${totalLines} lines).`;
   }
-  const showing = `> Showing lines ${firstBlock.startLine}-${lastBlock.endLine} of ${totalLines}.`;
   const continuation = nextLine !== null ? describeContinuation(request, nextLine) : "";
 
-  let notice = "";
+  const notes: string[] = [];
   if (request.contains !== undefined) {
-    const found = `${matchCount} matching lines in ${totalLines} lines.`;
-    notice = `\n\n> ${found}${continuation ? ` ${continuation}` : ""}`;
-  } else if (continuation) {
-    notice = `\n\n${showing} ${continuation}`;
+    notes.push(`${matchCount} matching lines in ${totalLines} lines.`);
+  } else if (continuation || cutLine !== null) {
+    notes.push(
+      `Showing lines ${firstBlock.startLine}-${lastBlock.endLine} of ${totalLines}.`,
+    );
   }
+  if (cutLine !== null)
+    notes.push(`Line ${cutLine} is longer than maxChars and was cut.`);
+  if (continuation) notes.push(continuation);
+  const notice = notes.length > 0 ? `\n\n> ${notes.join(" ")}` : "";
   return `> Source: ${url}\n\n${content}${notice}`;
 }
 
@@ -309,7 +313,7 @@ function createToolInputSchemas(config: AppConfig) {
         .optional()
         .default(30000)
         .describe(
-          "Maximum characters to return (default 30000). Only whole chunks (or, with line options, whole lines) are returned, so a single longer chunk or line is returned on its own.",
+          "Maximum characters to return (default 30000). Only whole chunks are returned, so a single longer chunk is returned on its own. With line options, whole lines are returned, and a first line longer than this is cut.",
         ),
       lineStart: z
         .number()

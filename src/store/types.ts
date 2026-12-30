@@ -622,7 +622,7 @@ export interface CompactResult {
 export interface PageContentOptions {
   /** Index of the first chunk to return (default 0). */
   startChunk?: number;
-  /** Maximum characters to return. Whole chunks only; a single longer chunk is returned on its own. */
+  /** Maximum characters to return. Whole chunks only; a single longer chunk is returned on its own. In line mode, whole lines only; a first line longer than this is cut. */
   maxChars?: number;
   /** First line to return, 1-based and inclusive. Setting any line option reads the page by line. */
   lineStart?: number;
@@ -646,6 +646,8 @@ export interface PageLineSelection {
   matchCount: number | null;
   /** First line not returned because `maxChars` was reached, or null when nothing was cut. */
   nextLine: number | null;
+  /** The line that was longer than `maxChars` and was cut, or null. Only the first line of a read can be cut. */
+  cutLine: number | null;
 }
 
 /**

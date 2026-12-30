@@ -53,7 +53,7 @@ When `contains` is given, `read_page` SHALL return the lines that contain that t
 - **THEN** the call SHALL be rejected
 
 ### Requirement: Line mode budget and continuation
-In line mode, `maxChars` SHALL bound the text of the response on whole lines. The first line of a response SHALL always be returned, even when it is longer than `maxChars`. When lines were left out because of `maxChars`, the response SHALL name the line number to pass as `lineStart` to continue, and SHALL say to keep the same `contains` text and, when the caller set them, the same `contextLines` and `lineEnd`.
+In line mode, `maxChars` SHALL bound the text of the response on whole lines. When lines were left out because of `maxChars`, the response SHALL name the line number to pass as `lineStart` to continue, and SHALL say to keep the same `contains` text and, when the caller set them, the same `contextLines` and `lineEnd`.
 
 #### Scenario: Response cut at the budget
 - **WHEN** a range does not fit in `maxChars`
@@ -63,9 +63,12 @@ In line mode, `maxChars` SHALL bound the text of the response on whole lines. Th
 - **WHEN** a cut response answers a call that set `lineEnd`, or `contains` with `contextLines`
 - **THEN** the continuation SHALL name those options with their values next to the `lineStart` to continue from
 
+### Requirement: Cut a first line longer than the budget
+The first line of a line mode response SHALL always be returned. When it alone is longer than `maxChars`, it SHALL be cut so that the text of the response stays within `maxChars`, and the response SHALL say that the line was cut. A cut line SHALL NOT be continued inside the line.
+
 #### Scenario: First line longer than the budget
-- **WHEN** the first requested line is longer than `maxChars`
-- **THEN** the response SHALL contain that line
+- **WHEN** the first requested line is longer than `maxChars`, as in a minified script of one line
+- **THEN** the response SHALL contain that line cut within `maxChars` and SHALL say that it was cut, and SHALL name the next line as the `lineStart` to continue from when one follows
 
 ### Requirement: Chunk mode unchanged
 Without `lineStart`, `lineEnd` and `contains`, `read_page` SHALL answer exactly as before these options existed: a window of whole chunks, continued with `startChunk`. A `startChunk` above 0 together with a line option SHALL be rejected, naming both parameters. `startChunk` 0 SHALL be accepted with a line option.

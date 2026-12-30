@@ -19,7 +19,7 @@ export interface SelectPageLinesOptions {
   contains?: string;
   /** Lines of context before and after each match. */
   contextLines: number;
-  /** Budget for the formatted text. Whole lines only; the first line is always returned. */
+  /** Budget for the formatted text. Whole lines only; the first line is always returned, cut at the budget when it is longer. */
   maxChars?: number;
 }
 
@@ -102,13 +102,28 @@ function buildWindows(
 }
 
 /**
+ * Cuts a numbered line to `limit` characters. The line number stays whole, and
+ * a surrogate pair is not split.
+ *
+ * @param numbered The line as `<number>: <text>`.
+ * @param line The line number.
+ * @param limit Characters available for the numbered line.
+ */
+function cutNumberedLine(numbered: string, line: number, limit: number): string {
+  const cut = numbered.slice(0, Math.max(`${line}: `.length, limit));
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+/**
  * Selects numbered lines of a page: a line range, or the lines containing a
  * text with their context.
  *
  * Lines are 1-based and numbered as they appear in `text`. `lineStart` past the
  * last line yields no blocks, and `lineEnd` past the last line is clamped.
- * The formatted text of the result stays within `maxChars` unless its first
- * line alone is longer. This function has no I/O and throws nothing.
+ * The formatted text of the result stays within `maxChars`. The first line is
+ * always returned: when it alone is longer than the budget it is cut, and
+ * `cutLine` names it. This function has no I/O and throws nothing.
  *
  * @param text The page text.
  * @param options The range, the search text, the context and the budget.
@@ -143,25 +158,29 @@ export function selectPageLines(
   const blocks: PageLineSelection["blocks"] = [];
   let used = 0;
   let nextLine: number | null = null;
+  let cutLine: number | null = null;
 
   for (const window of windows) {
     const separatorLength = blocks.length > 0 ? BLOCK_SEPARATOR.length : 0;
     const body: string[] = [];
     let bodyLength = 0;
     for (let line = window.start; line <= window.end; line++) {
-      const numbered = `${line}: ${lines[line - 1]}`;
-      const nextBodyLength = bodyLength + (body.length > 0 ? 1 : 0) + numbered.length;
-      const formattedLength =
-        used +
-        separatorLength +
-        blockHeader(window.start, line, headerTotal).length +
-        1 +
-        nextBodyLength;
-      // The first line is always included so every call makes progress.
+      let numbered = `${line}: ${lines[line - 1]}`;
+      const headerLength = blockHeader(window.start, line, headerTotal).length;
+      let nextBodyLength = bodyLength + (body.length > 0 ? 1 : 0) + numbered.length;
+      const formattedLength = used + separatorLength + headerLength + 1 + nextBodyLength;
+      // The first line is always included so every call makes progress. A
+      // first line that is longer than the budget is cut, as one line can be
+      // the whole page (minified code).
       const isFirstLine = blocks.length === 0 && body.length === 0;
       if (!isFirstLine && formattedLength > maxChars) {
         nextLine = line;
         break;
+      }
+      if (isFirstLine && formattedLength > maxChars) {
+        numbered = cutNumberedLine(numbered, line, maxChars - headerLength - 1);
+        nextBodyLength = numbered.length;
+        cutLine = line;
       }
       body.push(numbered);
       bodyLength = nextBodyLength;
@@ -178,7 +197,7 @@ export function selectPageLines(
     if (nextLine !== null) break;
   }
 
-  return { totalLines, blocks, matchCount, nextLine };
+  return { totalLines, blocks, matchCount, nextLine, cutLine };
 }
 
 /**

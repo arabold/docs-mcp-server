@@ -935,6 +935,26 @@ describe("DocumentManagementService", () => {
       expect(result.lines).toMatchObject({ totalLines: 6, matchCount: 1 });
     });
 
+    it("cuts a minified script that is one line at maxChars in line mode", async () => {
+      const minified = `!function(){${"a=1;".repeat(2000)}}();`;
+      await addPageToRead(
+        "https://x.dev/app.min.js",
+        [minified.slice(0, 3000), minified.slice(3000)],
+        "text/javascript",
+      );
+
+      const result = await docService.getPageContent(library, "1.0.0", "/app.min.js", {
+        lineStart: 1,
+        maxChars: 500,
+      });
+
+      expect(result.content.length).toBe(500);
+      expect(result.content.startsWith("> Lines 1-1 of 1\n1: !function(){a=1;")).toBe(
+        true,
+      );
+      expect(result.lines).toMatchObject({ totalLines: 1, cutLine: 1, nextLine: null });
+    });
+
     it("answers a read without line options as before, with no line selection", async () => {
       await addPageToRead("https://x.dev/long", [
         "a".repeat(10),

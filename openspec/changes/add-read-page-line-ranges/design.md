@@ -42,7 +42,7 @@ A line matches when its lower-cased text includes the lower-cased `contains` tex
 
 ### `maxChars` budgets the formatted text
 
-The budget counts the text the caller receives, including block headers and separators. Whole lines are added until the next one would exceed it, and the first line is always included so every call makes progress, the rule chunk mode uses. A block that is cut ends at its last returned line, and its header says so. `nextLine` is the first line left out. The continuation hint repeats the options the caller set (`contains`, `contextLines`, `lineEnd`) next to the new `lineStart`, so following it literally keeps the selection. Continuing with `lineStart: nextLine` clips the context of a match near the cut: the lines after the cut that were only context of a returned match are not repeated. They are context, and the next call returns every match from `nextLine` on.
+The budget counts the text the caller receives, including block headers and separators. Whole lines are added until the next one would exceed it. The first line is always included so every call makes progress, the rule chunk mode uses. When that first line alone is longer than the budget, it is cut so that the block fits `maxChars`, and the selection names it in `cutLine`. All chunks of a page are joined before the text is split into lines, so without the cut a minified script, which is often a single line, would come back whole whatever `maxChars` says. There is no way to continue inside a line: the next call starts at the line after the cut one. A block that is cut ends at its last returned line, and its header says so. `nextLine` is the first line left out. The continuation hint repeats the options the caller set (`contains`, `contextLines`, `lineEnd`) next to the new `lineStart`, so following it literally keeps the selection. Continuing with `lineStart: nextLine` clips the context of a match near the cut: the lines after the cut that were only context of a returned match are not repeated. They are context, and the next call returns every match from `nextLine` on.
 
 ### A range in text search mode restricts the search and the output
 
@@ -100,6 +100,8 @@ interface PageLineSelection {
   matchCount: number | null;
   /** First line not returned because of `maxChars`, or null. */
   nextLine: number | null;
+  /** The first line, when it was longer than `maxChars` and was cut; otherwise null. */
+  cutLine: number | null;
 }
 // PageContentResult gains: lines?: PageLineSelection
 // PageContentOptions gains: lineStart?, lineEnd?, contains?: string, contextLines?
@@ -126,6 +128,6 @@ Error contract:
 Formatting and constraints:
 
 - A returned line is `<number>: <text>`, numbers unpadded. A block starts with `> Lines <start>-<end>`, followed by ` of <total>` for a range; blocks are separated by a line `---`. Overlapping and adjacent windows merge.
-- The MCP response is `> Source: <url>`, the formatted lines, then a notice: the match count and, when cut, the continuation call for a text search; `> Showing lines <a>-<b> of <total>` and the continuation call for a cut range. No match, and `lineStart` past the end, get a one-line message.
+- The MCP response is `> Source: <url>`, the formatted lines, then a notice: the match count a note that line N was cut, and, when cut, the continuation call for a text search; `> Showing lines <a>-<b> of <total>` and the continuation call for a cut range. No match, and `lineStart` past the end, get a one-line message.
 - A page without a trailing newline and one with it have the same line count.
 - Without line options neither the store result nor the MCP text changes.
