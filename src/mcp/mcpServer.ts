@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { PipelineJobStatus } from "../pipeline/types";
-import { MAX_CONTEXT_LINES, MAX_PATTERN_LENGTH } from "../store/pageLines";
+import { MAX_CONTEXT_LINES } from "../store/pageLines";
 import { libraryNamesMatch, type PageLineSelection } from "../store/types";
 import {
   extractHostname,
@@ -125,7 +125,7 @@ function decodeUriVariable(value: string | string[]): string {
 interface LineReadRequest {
   lineStart?: number;
   lineEnd?: number;
-  pattern?: string;
+  contains?: string;
   contextLines?: number;
 }
 
@@ -137,7 +137,7 @@ interface LineReadRequest {
  */
 function describeContinuation(request: LineReadRequest, nextLine: number): string {
   const parts: string[] = [];
-  if (request.pattern !== undefined) parts.push("the same pattern");
+  if (request.contains !== undefined) parts.push("the same contains text");
   if (request.contextLines !== undefined) {
     parts.push(`contextLines: ${request.contextLines}`);
   }
@@ -164,14 +164,14 @@ function formatLineReadResponse(
   lines: PageLineSelection,
   request: LineReadRequest,
 ): string {
-  const { totalLines, blocks, matchCount, matchLimitReached, nextLine } = lines;
+  const { totalLines, blocks, matchCount, nextLine } = lines;
   const firstLine = request.lineStart ?? 1;
 
   if (firstLine > totalLines) {
     return `lineStart ${firstLine} is past the end of ${url}, which has ${totalLines} lines.`;
   }
-  if (request.pattern !== undefined && matchCount === 0) {
-    return `No lines match ${request.pattern} in ${url} (${totalLines} lines).`;
+  if (request.contains !== undefined && matchCount === 0) {
+    return `No lines contain ${request.contains} in ${url} (${totalLines} lines).`;
   }
 
   const firstBlock = blocks[0];
@@ -183,10 +183,8 @@ function formatLineReadResponse(
   const continuation = nextLine !== null ? describeContinuation(request, nextLine) : "";
 
   let notice = "";
-  if (request.pattern !== undefined) {
-    const found = matchLimitReached
-      ? `The first ${matchCount} matching lines of ${totalLines} lines (the search stops there, more lines may match).`
-      : `${matchCount} matching lines in ${totalLines} lines.`;
+  if (request.contains !== undefined) {
+    const found = `${matchCount} matching lines in ${totalLines} lines.`;
     notice = `\n\n> ${found}${continuation ? ` ${continuation}` : ""}`;
   } else if (continuation) {
     notice = `\n\n${showing} ${continuation}`;
@@ -327,13 +325,12 @@ function createToolInputSchemas(config: AppConfig) {
         .min(1)
         .optional()
         .describe("Last line to return, inclusive (default: the last line)."),
-      pattern: z
+      contains: z
         .string()
         .min(1)
-        .max(MAX_PATTERN_LENGTH)
         .optional()
         .describe(
-          "Case-insensitive JavaScript regular expression, tested against each line. Returns the matching lines with context. Combine with lineStart and lineEnd to search a range.",
+          "Only return lines that contain this text, ignoring case, with context. Combine with lineStart and lineEnd to search a range.",
         ),
       contextLines: z
         .number()
@@ -341,7 +338,7 @@ function createToolInputSchemas(config: AppConfig) {
         .min(0)
         .max(MAX_CONTEXT_LINES)
         .optional()
-        .describe("Lines of context around each match (default 2). Only with pattern."),
+        .describe("Lines of context around each match (default 2). Only with contains."),
     }),
     listPages: z.object({
       library: z.string().trim().describe("Library name."),
@@ -661,7 +658,7 @@ ${r.content}\n`,
       description:
         "Read the full content of an indexed documentation page, for example a URL returned by `search_docs` or `list_pages`. " +
         "Long pages are returned in parts; the response says how to continue. " +
-        "To read part of a page, set `lineStart` and `lineEnd`, or set `pattern` to get only the matching lines with context; lines are numbered. " +
+        "To read part of a page, set `lineStart` and `lineEnd`, or set `contains` to get only the lines that contain a text, with context; lines are numbered. " +
         "For source code the line numbers are those of the original file; for other content they count lines of the page as stored.",
       inputSchema: schemas.readPage,
       annotations: {
@@ -678,7 +675,7 @@ ${r.content}\n`,
       maxChars,
       lineStart,
       lineEnd,
-      pattern,
+      contains,
       contextLines,
     }) => {
       telemetry.track(TelemetryEvent.TOOL_USED, {
@@ -697,7 +694,7 @@ ${r.content}\n`,
           maxChars,
           lineStart,
           lineEnd,
-          pattern,
+          contains,
           contextLines,
         });
 
@@ -706,7 +703,7 @@ ${r.content}\n`,
             formatLineReadResponse(result.url, result.content, result.lines, {
               lineStart,
               lineEnd,
-              pattern,
+              contains,
               contextLines,
             }),
           );

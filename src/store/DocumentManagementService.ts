@@ -31,12 +31,7 @@ import {
   StoreError,
   VersionNotFoundInStoreError,
 } from "./errors";
-import {
-  compilePagePattern,
-  DEFAULT_CONTEXT_LINES,
-  formatPageLines,
-  selectPageLines,
-} from "./pageLines";
+import { DEFAULT_CONTEXT_LINES, formatPageLines, selectPageLines } from "./pageLines";
 import type {
   ActivityHistory,
   CompactResult,
@@ -1028,7 +1023,7 @@ export class DocumentManagementService {
    * so the content never ends inside a code block; `nextChunk` tells the caller
    * where to continue.
    *
-   * With `lineStart`, `lineEnd` or `pattern`, the page is read by line instead:
+   * With `lineStart`, `lineEnd` or `contains`, the page is read by line instead:
    * all chunks are assembled once, and `content` holds the numbered lines that
    * were selected, with the selection itself in `lines`.
    *
@@ -1036,11 +1031,10 @@ export class DocumentManagementService {
    * @param version Version or version range, resolved like `findBestVersion`.
    * @param pathOrUrl Page URL or path.
    * @param options `startChunk` to continue reading, `maxChars` to bound the size;
-   *   `lineStart`, `lineEnd`, `pattern` and `contextLines` to read by line.
+   *   `lineStart`, `lineEnd`, `contains` and `contextLines` to read by line.
    * @returns The assembled window and its position within the page.
    * @throws PageNotFoundInStoreError when no page matches, with similar pages as suggestions.
    * @throws AmbiguousPageInStoreError when a path matches more than one page.
-   * @throws SyntaxError when `pattern` is not a valid regular expression.
    */
   async getPageContent(
     library: string,
@@ -1057,13 +1051,12 @@ export class DocumentManagementService {
     if (
       options.lineStart !== undefined ||
       options.lineEnd !== undefined ||
-      options.pattern !== undefined
+      options.contains !== undefined
     ) {
       const lines = selectPageLines(strategy.assembleContent(chunks), {
         lineStart: options.lineStart,
         lineEnd: options.lineEnd,
-        pattern:
-          options.pattern === undefined ? undefined : compilePagePattern(options.pattern),
+        contains: options.contains,
         contextLines: options.contextLines ?? DEFAULT_CONTEXT_LINES,
         maxChars: options.maxChars,
       });

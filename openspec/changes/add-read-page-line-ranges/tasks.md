@@ -2,7 +2,7 @@
 
 ## 1. Implementation
 
-- [x] 1.1 Select numbered lines by range or by pattern with context, merge overlapping windows, bound the output by `maxChars` and the matches by a fixed cap
+- [x] 1.1 Select numbered lines by range or by a contained text with context, merge overlapping windows and bound the output by `maxChars`
 - [x] 1.2 Add the line options and the line selection to the page content types
 - [x] 1.3 Read a page by line in `getPageContent` from the assembled chunks of the page
 - [x] 1.4 Accept and bound the options in the tRPC input schema
@@ -11,12 +11,12 @@
 
 ## 2. Tests
 
-- [x] 2.1 Line selection: range, clamped end, start past the end, context, merged windows, restricted range, case, budget with several blocks, match cap with and without the budget, `\r\n`
+- [x] 2.1 Line selection: range, clamped end, start past the end, context, merged windows, restricted range, case, text with regular expression characters, more than 500 matches, budget with several blocks, continuation, `\r\n`
 - [x] 2.2 `getPageContent`: source page, `lineEnd` alone, Markdown page, unchanged result without line options
-- [x] 2.3 Router: bounds, invalid expression, valid options reach the service
-- [x] 2.4 `ReadPageTool`: invalid expression, `startChunk` with a line option, `contextLines` without a pattern
-- [x] 2.5 MCP responses: range with continuation, `lineEnd` passed on and repeated in the continuation, pattern blocks, match cap wording, no match, start past the end, no line options sent by default
-- [x] 2.6 E2E: an indexed source file read by range and by pattern returns the file's own lines
+- [x] 2.3 Router: bounds, valid options reach the service
+- [x] 2.4 `ReadPageTool`: `startChunk` with a line option, `contextLines` without `contains`
+- [x] 2.5 MCP responses: range with continuation, `lineEnd` passed on and repeated in the continuation, text search blocks, a match count above 500, no match, start past the end, no line options sent by default
+- [x] 2.6 E2E: an indexed source file read by range and by contained text returns the file's own lines
 
 ## 3. Documentation
 

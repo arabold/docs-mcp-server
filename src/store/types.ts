@@ -628,9 +628,9 @@ export interface PageContentOptions {
   lineStart?: number;
   /** Last line to return, inclusive (default: the last line). */
   lineEnd?: number;
-  /** Regular expression, matched case-insensitively against each line. Returns the matching lines with context. */
-  pattern?: string;
-  /** Lines of context around each match (default 2). Only with `pattern`. */
+  /** Text to look for, matched case-insensitively against each line. Returns the matching lines with context. */
+  contains?: string;
+  /** Lines of context around each match (default 2). Only with `contains`. */
   contextLines?: number;
 }
 
@@ -640,12 +640,10 @@ export interface PageContentOptions {
 export interface PageLineSelection {
   /** Number of lines of the page. */
   totalLines: number;
-  /** Selected line blocks in page order; one block for a range, one per merged match window for a pattern. */
+  /** Selected line blocks in page order; one block for a range, one per merged match window for a text search. */
   blocks: Array<{ startLine: number; endLine: number; text: string }>;
-  /** Number of lines that matched `pattern` within the range, or null without a pattern. */
+  /** Number of lines that contain `contains` within the range, or null without a text search. */
   matchCount: number | null;
-  /** True when the search stopped at the match limit with further matches left, so `matchCount` is a lower bound. */
-  matchLimitReached: boolean;
   /** First line not returned because `maxChars` was reached, or null when nothing was cut. */
   nextLine: number | null;
 }

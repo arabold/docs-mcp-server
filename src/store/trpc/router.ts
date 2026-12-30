@@ -11,7 +11,7 @@ import {
   LibraryBusyError,
   LibraryNotFoundInStoreError,
 } from "../errors";
-import { MAX_CONTEXT_LINES, MAX_PATTERN_LENGTH } from "../pageLines";
+import { MAX_CONTEXT_LINES } from "../pageLines";
 import type {
   DbVersionWithLibrary,
   EmbeddingConfigInfo,
@@ -39,16 +39,6 @@ function toRenameError(error: unknown): unknown {
   return code && error instanceof Error
     ? new TRPCError({ code, message: error.message, cause: error })
     : error;
-}
-
-/** Whether `source` compiles as a regular expression. */
-function isValidRegExp(source: string): boolean {
-  try {
-    new RegExp(source, "i");
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // Context carries the document management API
@@ -154,12 +144,7 @@ export function createDataRouter(trpc: unknown) {
               maxChars: z.number().positive().optional(),
               lineStart: z.number().int().min(1).optional(),
               lineEnd: z.number().int().min(1).optional(),
-              pattern: z
-                .string()
-                .min(1)
-                .max(MAX_PATTERN_LENGTH)
-                .refine(isValidRegExp, "pattern is not a valid regular expression")
-                .optional(),
+              contains: z.string().min(1).optional(),
               contextLines: z.number().int().min(0).max(MAX_CONTEXT_LINES).optional(),
             })
             .refine(
@@ -170,16 +155,16 @@ export function createDataRouter(trpc: unknown) {
               "lineEnd must not be less than lineStart",
             )
             .refine(
-              (options) => options.contextLines === undefined || options.pattern,
-              "contextLines requires pattern",
+              (options) => options.contextLines === undefined || options.contains,
+              "contextLines requires contains",
             )
             .refine(
               (options) =>
                 !options.startChunk ||
                 (options.lineStart === undefined &&
                   options.lineEnd === undefined &&
-                  options.pattern === undefined),
-              "startChunk cannot be combined with lineStart, lineEnd or pattern",
+                  options.contains === undefined),
+              "startChunk cannot be combined with lineStart, lineEnd or contains",
             )
             .optional(),
         }),

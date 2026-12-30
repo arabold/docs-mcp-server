@@ -899,7 +899,6 @@ describe("DocumentManagementService", () => {
         lines: {
           totalLines: 4,
           matchCount: null,
-          matchLimitReached: false,
           nextLine: null,
         },
       });
@@ -928,7 +927,7 @@ describe("DocumentManagementService", () => {
       ]);
 
       const result = await docService.getPageContent(library, "1.0.0", "/guide", {
-        pattern: "NEEDLE",
+        contains: "NEEDLE",
         contextLines: 1,
       });
 

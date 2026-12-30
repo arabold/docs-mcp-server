@@ -141,10 +141,9 @@ describe("dataRouter", () => {
     const cases: [label: string, options: Record<string, unknown>][] = [
       ["lineStart 0", { lineStart: 0 }],
       ["lineEnd below lineStart", { lineStart: 5, lineEnd: 4 }],
-      ["a 201-character pattern", { pattern: "a".repeat(201) }],
-      ["contextLines 21", { pattern: "a", contextLines: 21 }],
-      ["an invalid regular expression", { pattern: "(" }],
-      ["contextLines without a pattern", { contextLines: 1 }],
+      ["an empty contains", { contains: "" }],
+      ["contextLines 21", { contains: "a", contextLines: 21 }],
+      ["contextLines without contains", { contextLines: 1 }],
       ["startChunk with a line option", { startChunk: 1, lineStart: 1 }],
     ];
 
@@ -160,7 +159,7 @@ describe("dataRouter", () => {
       library: "router-test-lib",
       version: "1.0.0",
       pathOrUrl: "/page1",
-      options: { pattern: "SWITCHES", contextLines: 0, maxChars: 500 },
+      options: { contains: "SWITCHES", contextLines: 0, maxChars: 500 },
     });
 
     expect(result.content).toBe("> Lines 3-3\n3: Beta content about switches");

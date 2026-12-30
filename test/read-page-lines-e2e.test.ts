@@ -2,7 +2,7 @@
  * End-to-end tests for reading a stored page by line with `read_page`.
  *
  * A real source file is indexed through the pipeline into the store, then read
- * back by line range and by pattern. Source code chunks join back to the
+ * back by line range and by a text the lines contain. Source code chunks join back to the
  * original text, so the line numbers returned are the file's own.
  */
 
@@ -55,7 +55,7 @@ describe("read_page by line E2E", () => {
     }
   });
 
-  it("returns the file's own line numbers for the lines that match a pattern", async () => {
+  it("returns the file's own line numbers for the lines that contain a text", async () => {
     const fileLines = await indexFixture();
     const expected = fileLines.flatMap((line, index) =>
       line.includes("TODO(review)") ? [index + 1] : [],
@@ -63,7 +63,7 @@ describe("read_page by line E2E", () => {
     expect(expected.length).toBeGreaterThan(1);
 
     const result = await h.docService.getPageContent("lines-lib", "1.0.0", FIXTURE_URL, {
-      pattern: "todo\\(review\\)",
+      contains: "todo(review)",
       contextLines: 0,
     });
 

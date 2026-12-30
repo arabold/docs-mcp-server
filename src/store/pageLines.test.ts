@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  compilePagePattern,
-  formatPageLines,
-  MAX_PATTERN_MATCHES,
-  selectPageLines,
-} from "./pageLines";
+import { formatPageLines, selectPageLines } from "./pageLines";
 
 /** Ten lines, `row 1` to `row 10`, with a final newline. */
 const ROWS = `${Array.from({ length: 10 }, (_, i) => `row ${i + 1}`).join("\n")}\n`;
@@ -28,7 +23,6 @@ describe("selectPageLines", () => {
       totalLines: 10,
       blocks: [{ startLine: 3, endLine: 5, text: "3: row 3\n4: row 4\n5: row 5" }],
       matchCount: null,
-      matchLimitReached: false,
       nextLine: null,
     });
     expect(formatPageLines(selection)).toBe(
@@ -58,7 +52,7 @@ describe("selectPageLines", () => {
 
   it("returns the matching line with two lines of context by default", () => {
     const selection = selectPageLines(ROWS, {
-      pattern: compilePagePattern("^row 5$"),
+      contains: "row 5",
       contextLines: 2,
     });
 
@@ -75,7 +69,7 @@ describe("selectPageLines", () => {
 
   it("returns only the matching lines with contextLines 0", () => {
     const selection = selectPageLines(linesWithMatches(10, [2, 8]), {
-      pattern: compilePagePattern("^hit"),
+      contains: "hit",
       contextLines: 0,
     });
 
@@ -90,11 +84,11 @@ describe("selectPageLines", () => {
 
   it("merges overlapping and adjacent windows into one block with one header", () => {
     const overlapping = selectPageLines(linesWithMatches(10, [3, 5]), {
-      pattern: compilePagePattern("^hit"),
+      contains: "hit",
       contextLines: 1,
     });
     const adjacent = selectPageLines(linesWithMatches(10, [3, 6]), {
-      pattern: compilePagePattern("^hit"),
+      contains: "hit",
       contextLines: 1,
     });
 
@@ -110,7 +104,7 @@ describe("selectPageLines", () => {
 
   it("finds nothing outside the range a pattern is restricted to", () => {
     const selection = selectPageLines(linesWithMatches(10, [2, 8]), {
-      pattern: compilePagePattern("^hit"),
+      contains: "hit",
       lineStart: 5,
       lineEnd: 9,
       contextLines: 1,
@@ -124,12 +118,102 @@ describe("selectPageLines", () => {
 
   it("matches case-insensitively", () => {
     const selection = selectPageLines("alpha\nERROR here\nomega", {
-      pattern: compilePagePattern("error"),
+      contains: "error",
       contextLines: 0,
     });
 
     expect(selection.matchCount).toBe(1);
     expect(selection.blocks[0]?.text).toBe("2: ERROR here");
+  });
+
+  it("matches the search text in any case, in either direction", () => {
+    const text = "Alpha\nuseState()\nomega";
+
+    const lower = selectPageLines(text, { contains: "usestate", contextLines: 0 });
+    const upper = selectPageLines(text, { contains: "ALPHA", contextLines: 0 });
+
+    expect(lower.blocks.map((b) => b.startLine)).toEqual([2]);
+    expect(upper.blocks.map((b) => b.startLine)).toEqual([1]);
+  });
+
+  it("finds code with regular expression characters literally", () => {
+    const text = [
+      "const items = [];",
+      "foo(bar);",
+      "items[0] = 1;",
+      "a|b",
+      "price $5.00",
+      "axb",
+      "foo bar",
+    ].join("\n");
+    const find = (contains: string) =>
+      selectPageLines(text, { contains, contextLines: 0 }).blocks.map((b) => b.startLine);
+
+    expect(find("foo(bar)")).toEqual([2]);
+    expect(find("items[0]")).toEqual([3]);
+    expect(find("a|b")).toEqual([4]);
+    expect(find("$5.00")).toEqual([5]);
+    expect(find("a.b")).toEqual([]);
+    expect(find("foo.*bar")).toEqual([]);
+  });
+
+  it("counts every matching line, however many there are", () => {
+    const text = Array.from({ length: 1200 }, () => "hit").join("\n");
+
+    const selection = selectPageLines(text, { contains: "hit", contextLines: 0 });
+
+    expect(selection.matchCount).toBe(1200);
+    expect(selection.nextLine).toBeNull();
+    expect(selection.blocks).toHaveLength(1);
+    expect(selection.blocks[0]?.endLine).toBe(1200);
+  });
+
+  it("continues a text search from nextLine without repeating or skipping a match", () => {
+    const text = Array.from({ length: 300 }, (_, i) => `hit ${i + 1}`).join("\n");
+    const found: number[] = [];
+
+    let lineStart: number | undefined;
+    for (let call = 0; call < 100; call++) {
+      const selection = selectPageLines(text, {
+        contains: "hit",
+        contextLines: 0,
+        lineStart,
+        maxChars: 400,
+      });
+      for (const block of selection.blocks) {
+        for (let line = block.startLine; line <= block.endLine; line++) found.push(line);
+      }
+      if (selection.nextLine === null) break;
+      lineStart = selection.nextLine;
+    }
+
+    expect(found).toEqual(Array.from({ length: 300 }, (_, i) => i + 1));
+  });
+
+  it("keeps contextLines and lineEnd when continuing a text search", () => {
+    const text = linesWithMatches(40, [5, 15, 25, 35]);
+
+    const first = selectPageLines(text, {
+      contains: "hit",
+      contextLines: 1,
+      lineEnd: 30,
+      maxChars: 60,
+    });
+    const second = selectPageLines(text, {
+      contains: "hit",
+      contextLines: 1,
+      lineEnd: 30,
+      lineStart: first.nextLine ?? 1,
+    });
+
+    expect(first.blocks.map((b) => [b.startLine, b.endLine])).toEqual([[4, 6]]);
+    expect(first.nextLine).toBe(14);
+    expect(second.matchCount).toBe(2);
+    expect(second.blocks.map((b) => [b.startLine, b.endLine])).toEqual([
+      [14, 16],
+      [24, 26],
+    ]);
+    expect(second.nextLine).toBeNull();
   });
 
   it("cuts at a whole line within maxChars and names the line to continue from", () => {
@@ -149,41 +233,11 @@ describe("selectPageLines", () => {
     expect(selection.nextLine).toBe(2);
   });
 
-  it("stops after the match cap and names the line after the last block", () => {
-    const text = Array.from({ length: MAX_PATTERN_MATCHES + 100 }, () => "hit").join(
-      "\n",
-    );
-
-    const selection = selectPageLines(text, {
-      pattern: compilePagePattern("hit"),
-      contextLines: 0,
-    });
-
-    expect(selection.matchCount).toBe(MAX_PATTERN_MATCHES);
-    expect(selection.matchLimitReached).toBe(true);
-    expect(selection.blocks).toHaveLength(1);
-    expect(selection.blocks[0]?.endLine).toBe(MAX_PATTERN_MATCHES);
-    expect(selection.nextLine).toBe(MAX_PATTERN_MATCHES + 1);
-  });
-
-  it("reports no continuation when the matches are exactly at the cap", () => {
-    const text = Array.from({ length: MAX_PATTERN_MATCHES }, () => "hit").join("\n");
-
-    const selection = selectPageLines(text, {
-      pattern: compilePagePattern("hit"),
-      contextLines: 0,
-    });
-
-    expect(selection.matchCount).toBe(MAX_PATTERN_MATCHES);
-    expect(selection.matchLimitReached).toBe(false);
-    expect(selection.nextLine).toBeNull();
-  });
-
   it("counts the separator between blocks in the maxChars budget", () => {
     const text = linesWithMatches(12, [2, 9]);
 
     const selection = selectPageLines(text, {
-      pattern: compilePagePattern("^hit"),
+      contains: "hit",
       contextLines: 1,
       maxChars: 80,
     });
@@ -197,33 +251,11 @@ describe("selectPageLines", () => {
     expect(formatPageLines(selection).length).toBeLessThanOrEqual(80);
   });
 
-  it("continues at the budget line when the match cap and the budget both apply", () => {
-    const text = Array.from({ length: MAX_PATTERN_MATCHES + 100 }, () => "hit").join(
-      "\n",
-    );
-
-    const selection = selectPageLines(text, {
-      pattern: compilePagePattern("hit"),
-      contextLines: 0,
-      maxChars: 1000,
-    });
-
-    const lastLine = selection.blocks[selection.blocks.length - 1]?.endLine ?? 0;
-    expect(lastLine).toBeGreaterThan(50);
-    expect(lastLine).toBeLessThan(MAX_PATTERN_MATCHES);
-    expect(selection.matchLimitReached).toBe(true);
-    expect(selection.nextLine).toBe(lastLine + 1);
-    expect(formatPageLines(selection).length).toBeLessThanOrEqual(1000);
-  });
-
   it("keeps line numbers right for \\r\\n text and leaves the \\r in the line", () => {
     const text = "a\r\nb\r\nc\r\n";
 
     const range = selectPageLines(text, { lineStart: 2, lineEnd: 2, contextLines: 2 });
-    const match = selectPageLines(text, {
-      pattern: compilePagePattern("^c$"),
-      contextLines: 0,
-    });
+    const match = selectPageLines(text, { contains: "c", contextLines: 0 });
 
     expect(range.totalLines).toBe(3);
     expect(range.blocks).toEqual([{ startLine: 2, endLine: 2, text: "2: b\r" }]);

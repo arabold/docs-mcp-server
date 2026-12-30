@@ -1,4 +1,4 @@
-import { MAX_CONTEXT_LINES, MAX_PATTERN_LENGTH } from "../store/pageLines";
+import { MAX_CONTEXT_LINES } from "../store/pageLines";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import type { PageContentResult } from "../store/types";
 import { ValidationError } from "./errors";
@@ -13,9 +13,9 @@ export interface ReadPageToolOptions {
   lineStart?: number;
   /** Last line to return, inclusive. Reads the page by line. */
   lineEnd?: number;
-  /** Case-insensitive regular expression; returns the matching lines with context. */
-  pattern?: string;
-  /** Lines of context around each match (default 2). Only with `pattern`. */
+  /** Text to look for, matched case-insensitively; returns the matching lines with context. */
+  contains?: string;
+  /** Lines of context around each match (default 2). Only with `contains`. */
   contextLines?: number;
 }
 
@@ -41,7 +41,7 @@ function cleanPageInput(input: string): string {
 /**
  * Tool for reading a stored documentation page without scraping it again.
  * Long pages are read in windows of whole chunks, continued with `startChunk`,
- * or by line: a line range, or the lines matching a pattern with their context.
+ * or by line: a line range, or the lines containing a text with their context.
  */
 export class ReadPageTool {
   private docService: IDocumentManagement;
@@ -59,7 +59,7 @@ export class ReadPageTool {
       maxChars,
       lineStart,
       lineEnd,
-      pattern,
+      contains,
       contextLines,
     } = options;
 
@@ -99,18 +99,18 @@ export class ReadPageTool {
       maxChars,
       lineStart,
       lineEnd,
-      pattern,
+      contains,
       contextLines,
     });
   }
 
   /**
    * Checks the line options against each other and against `startChunk`.
-   * @throws {ValidationError} When an option is out of range, the pattern is not a
-   *   regular expression, or `startChunk` is combined with a line option.
+   * @throws {ValidationError} When an option is out of range, or `startChunk` is
+   *   combined with a line option.
    */
   private validateLineOptions(options: ReadPageToolOptions): void {
-    const { startChunk, lineStart, lineEnd, pattern, contextLines } = options;
+    const { startChunk, lineStart, lineEnd, contains, contextLines } = options;
     const fail = (message: string): never => {
       throw new ValidationError(message, this.constructor.name);
     };
@@ -124,17 +124,8 @@ export class ReadPageTool {
     if (lineStart !== undefined && lineEnd !== undefined && lineEnd < lineStart) {
       fail("lineEnd must not be less than lineStart.");
     }
-    if (pattern !== undefined) {
-      if (typeof pattern !== "string" || pattern.length < 1) {
-        fail("pattern must be a non-empty string if provided.");
-      } else if (pattern.length > MAX_PATTERN_LENGTH) {
-        fail(`pattern must be at most ${MAX_PATTERN_LENGTH} characters.`);
-      }
-      try {
-        new RegExp(pattern, "i");
-      } catch {
-        fail(`pattern is not a valid regular expression: ${pattern}`);
-      }
+    if (contains !== undefined && (typeof contains !== "string" || contains.length < 1)) {
+      fail("contains must be a non-empty string if provided.");
     }
     if (contextLines !== undefined) {
       if (
@@ -144,15 +135,15 @@ export class ReadPageTool {
       ) {
         fail(`contextLines must be an integer from 0 to ${MAX_CONTEXT_LINES}.`);
       }
-      if (pattern === undefined) {
-        fail("contextLines can only be used together with pattern.");
+      if (contains === undefined) {
+        fail("contextLines can only be used together with contains.");
       }
     }
 
     const lineMode =
-      lineStart !== undefined || lineEnd !== undefined || pattern !== undefined;
+      lineStart !== undefined || lineEnd !== undefined || contains !== undefined;
     if (lineMode && startChunk !== undefined && startChunk > 0) {
-      fail("startChunk cannot be combined with lineStart, lineEnd or pattern.");
+      fail("startChunk cannot be combined with lineStart, lineEnd or contains.");
     }
   }
 }

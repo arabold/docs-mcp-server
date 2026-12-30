@@ -3,29 +3,11 @@ import type { PageLineSelection } from "./types";
 /** Lines of context around each match when the caller sets none. */
 export const DEFAULT_CONTEXT_LINES = 2;
 
-/** Matching lines collected before the search stops. */
-export const MAX_PATTERN_MATCHES = 500;
-
-/** Longest `pattern` accepted, in characters. */
-export const MAX_PATTERN_LENGTH = 200;
-
 /** Most `contextLines` accepted. */
 export const MAX_CONTEXT_LINES = 20;
 
-/** Separates two blocks of a pattern selection in the formatted text. */
+/** Separates two blocks of a text search selection in the formatted text. */
 const BLOCK_SEPARATOR = "\n---\n";
-
-/**
- * Compiles a caller's pattern for {@link selectPageLines}: case-insensitive, and
- * without the global or sticky flag, so testing a line never depends on the last one.
- *
- * @param source The regular expression source.
- * @returns The compiled expression.
- * @throws {SyntaxError} When `source` is not a valid regular expression.
- */
-export function compilePagePattern(source: string): RegExp {
-  return new RegExp(source, "i");
-}
 
 /** Options for {@link selectPageLines}. */
 export interface SelectPageLinesOptions {
@@ -33,8 +15,8 @@ export interface SelectPageLinesOptions {
   lineStart?: number;
   /** Last line to read, inclusive (default: the last line). */
   lineEnd?: number;
-  /** Selects matching lines with their context instead of the whole range. Tested on each line alone. */
-  pattern?: RegExp;
+  /** Selects the lines that contain this text, with their context, instead of the whole range. Compared without regard to case. */
+  contains?: string;
   /** Lines of context before and after each match. */
   contextLines: number;
   /** Budget for the formatted text. Whole lines only; the first line is always returned. */
@@ -62,7 +44,7 @@ function splitLines(text: string): string[] {
  *
  * @param startLine First line of the block.
  * @param endLine Last line of the block.
- * @param totalLines Line count of the page for a range block; null for a pattern block.
+ * @param totalLines Line count of the page for a range block; null for a text search block.
  */
 function blockHeader(
   startLine: number,
@@ -75,27 +57,22 @@ function blockHeader(
 }
 
 /**
- * Finds the lines of `lines` between `start` and `end` that match `pattern`.
- * Stops after {@link MAX_PATTERN_MATCHES} matches when more follow.
+ * Finds the lines of `lines` between `start` and `end` that contain `needle`.
  *
- * @returns The matching line numbers, and whether further matches were left out.
+ * @param needle The search text, already lower-cased.
+ * @returns The numbers of the matching lines.
  */
 function findMatches(
   lines: string[],
   start: number,
   end: number,
-  pattern: RegExp,
-): { matchLines: number[]; capped: boolean } {
+  needle: string,
+): number[] {
   const matchLines: number[] = [];
   for (let line = start; line <= end; line++) {
-    // A trailing \r is not part of the line for matching, so `$` works on CRLF text.
-    const text = lines[line - 1].replace(/\r$/, "");
-    pattern.lastIndex = 0;
-    if (!pattern.test(text)) continue;
-    if (matchLines.length === MAX_PATTERN_MATCHES) return { matchLines, capped: true };
-    matchLines.push(line);
+    if (lines[line - 1].toLowerCase().includes(needle)) matchLines.push(line);
   }
-  return { matchLines, capped: false };
+  return matchLines;
 }
 
 /**
@@ -125,8 +102,8 @@ function buildWindows(
 }
 
 /**
- * Selects numbered lines of a page: a line range, or the lines matching a
- * pattern with their context.
+ * Selects numbered lines of a page: a line range, or the lines containing a
+ * text with their context.
  *
  * Lines are 1-based and numbered as they appear in `text`. `lineStart` past the
  * last line yields no blocks, and `lineEnd` past the last line is clamped.
@@ -134,7 +111,7 @@ function buildWindows(
  * line alone is longer. This function has no I/O and throws nothing.
  *
  * @param text The page text.
- * @param options The range, the pattern, the context and the budget.
+ * @param options The range, the search text, the context and the budget.
  * @returns The selected blocks, the line count and where to continue.
  */
 export function selectPageLines(
@@ -145,32 +122,27 @@ export function selectPageLines(
   const totalLines = lines.length;
   const start = options.lineStart ?? 1;
   const end = Math.min(options.lineEnd ?? totalLines, totalLines);
-  const { pattern } = options;
+  const needle = options.contains?.toLowerCase();
 
   let windows: LineWindow[] = [];
   let matchCount: number | null = null;
-  let matchLimitReached = false;
-  let searchNextLine: number | null = null;
   if (start <= end) {
-    if (pattern) {
-      const { matchLines, capped } = findMatches(lines, start, end, pattern);
+    if (needle !== undefined) {
+      const matchLines = findMatches(lines, start, end, needle);
       matchCount = matchLines.length;
-      matchLimitReached = capped;
       windows = buildWindows(matchLines, options.contextLines, start, end);
-      const last = windows[windows.length - 1];
-      if (capped && last && last.end < end) searchNextLine = last.end + 1;
     } else {
       windows = [{ start, end }];
     }
-  } else if (pattern) {
+  } else if (needle !== undefined) {
     matchCount = 0;
   }
 
   const maxChars = options.maxChars ?? Number.POSITIVE_INFINITY;
-  const headerTotal = pattern ? null : totalLines;
+  const headerTotal = needle !== undefined ? null : totalLines;
   const blocks: PageLineSelection["blocks"] = [];
   let used = 0;
-  let budgetNextLine: number | null = null;
+  let nextLine: number | null = null;
 
   for (const window of windows) {
     const separatorLength = blocks.length > 0 ? BLOCK_SEPARATOR.length : 0;
@@ -188,7 +160,7 @@ export function selectPageLines(
       // The first line is always included so every call makes progress.
       const isFirstLine = blocks.length === 0 && body.length === 0;
       if (!isFirstLine && formattedLength > maxChars) {
-        budgetNextLine = line;
+        nextLine = line;
         break;
       }
       body.push(numbered);
@@ -203,25 +175,16 @@ export function selectPageLines(
         bodyLength;
       blocks.push({ startLine: window.start, endLine, text: body.join("\n") });
     }
-    if (budgetNextLine !== null) break;
+    if (nextLine !== null) break;
   }
 
-  const continuation = [budgetNextLine, searchNextLine].filter(
-    (line): line is number => line !== null,
-  );
-  return {
-    totalLines,
-    blocks,
-    matchCount,
-    matchLimitReached,
-    nextLine: continuation.length > 0 ? Math.min(...continuation) : null,
-  };
+  return { totalLines, blocks, matchCount, nextLine };
 }
 
 /**
  * Formats a line selection as text: each block under a `> Lines` header, with
  * every line prefixed by its number. A range block names the page's line count;
- * blocks of a pattern selection are separated by `---`.
+ * blocks of a text search selection are separated by `---`.
  *
  * @param selection The selection returned by {@link selectPageLines}.
  * @returns The text, empty when the selection has no blocks.

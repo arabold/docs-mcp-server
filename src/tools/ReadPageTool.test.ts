@@ -59,23 +59,11 @@ describe("ReadPageTool", () => {
     expect(mockDocService.getPageContent).not.toHaveBeenCalled();
   });
 
-  it("rejects an invalid regular expression and names the pattern", async () => {
-    const read = tool.execute({
-      library: "react",
-      pathOrUrl: "/docs",
-      pattern: "(unclosed",
-    });
-
-    await expect(read).rejects.toThrow(ValidationError);
-    await expect(read).rejects.toThrow("(unclosed");
-    expect(mockDocService.getPageContent).not.toHaveBeenCalled();
-  });
-
   it("rejects a startChunk above 0 together with a line option and names both", async () => {
     const cases: Array<{ label: string; input: Partial<ReadPageToolOptions> }> = [
       { label: "lineStart", input: { lineStart: 1 } },
       { label: "lineEnd", input: { lineEnd: 5 } },
-      { label: "pattern", input: { pattern: "hook" } },
+      { label: "contains", input: { contains: "hook" } },
     ];
 
     for (const { label, input } of cases) {
@@ -84,7 +72,7 @@ describe("ReadPageTool", () => {
           tool.execute({ library: "react", pathOrUrl: "/docs", startChunk: 2, ...input }),
           label,
         )
-        .rejects.toThrow(/startChunk.*(lineStart|pattern)/);
+        .rejects.toThrow(/startChunk.*(lineStart|contains)/);
     }
     expect(mockDocService.getPageContent).not.toHaveBeenCalled();
   });
@@ -100,16 +88,15 @@ describe("ReadPageTool", () => {
     expect(mockDocService.getPageContent).toHaveBeenCalledOnce();
   });
 
-  it("rejects contextLines without a pattern and out-of-range line options", async () => {
+  it("rejects contextLines without contains and out-of-range line options", async () => {
     const cases: Array<{ label: string; input: Partial<ReadPageToolOptions> }> = [
-      { label: "contextLines without pattern", input: { contextLines: 2 } },
-      { label: "contextLines 21", input: { pattern: "a", contextLines: 21 } },
-      { label: "negative contextLines", input: { pattern: "a", contextLines: -1 } },
+      { label: "contextLines without contains", input: { contextLines: 2 } },
+      { label: "contextLines 21", input: { contains: "a", contextLines: 21 } },
+      { label: "negative contextLines", input: { contains: "a", contextLines: -1 } },
       { label: "lineStart 0", input: { lineStart: 0 } },
       { label: "fractional lineEnd", input: { lineEnd: 2.5 } },
       { label: "lineEnd below lineStart", input: { lineStart: 5, lineEnd: 4 } },
-      { label: "empty pattern", input: { pattern: "" } },
-      { label: "201-character pattern", input: { pattern: "a".repeat(201) } },
+      { label: "empty contains", input: { contains: "" } },
     ];
 
     for (const { label, input } of cases) {
@@ -119,7 +106,7 @@ describe("ReadPageTool", () => {
     }
     await expect(
       tool.execute({ library: "react", pathOrUrl: "/docs", contextLines: 2 }),
-    ).rejects.toThrow(/contextLines.*pattern/);
+    ).rejects.toThrow(/contextLines.*contains/);
     expect(mockDocService.getPageContent).not.toHaveBeenCalled();
   });
 
@@ -129,7 +116,7 @@ describe("ReadPageTool", () => {
       pathOrUrl: "/docs",
       lineStart: 10,
       lineEnd: 20,
-      pattern: "use[A-Z]",
+      contains: "use(foo)[0]|x",
       contextLines: 1,
       maxChars: 500,
     });
@@ -143,7 +130,7 @@ describe("ReadPageTool", () => {
         maxChars: 500,
         lineStart: 10,
         lineEnd: 20,
-        pattern: "use[A-Z]",
+        contains: "use(foo)[0]|x",
         contextLines: 1,
       },
     );

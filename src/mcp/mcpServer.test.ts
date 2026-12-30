@@ -155,7 +155,6 @@ describe("MCP tools", () => {
         totalLines: 10,
         blocks: [{ startLine: 3, endLine: 4, text: "3: const a = 1;\n4: const b = 2;" }],
         matchCount: null,
-        matchLimitReached: false,
         nextLine: 5,
       },
     });
@@ -190,7 +189,6 @@ describe("MCP tools", () => {
         totalLines: 10,
         blocks: [{ startLine: 3, endLine: 4, text: "3: const a = 1;\n4: const b = 2;" }],
         matchCount: null,
-        matchLimitReached: false,
         nextLine: 5,
       },
     });
@@ -211,7 +209,7 @@ describe("MCP tools", () => {
     );
   });
 
-  it("words the match count as a lower bound when the search stopped at the cap", async () => {
+  it("states the real match count when more matches follow a cut response", async () => {
     vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
       url: "https://example.com/code.ts",
       title: "Code",
@@ -223,8 +221,7 @@ describe("MCP tools", () => {
       lines: {
         totalLines: 900,
         blocks: [{ startLine: 1, endLine: 500, text: "1: hit" }],
-        matchCount: 500,
-        matchLimitReached: true,
+        matchCount: 900,
         nextLine: 501,
       },
     });
@@ -232,18 +229,17 @@ describe("MCP tools", () => {
     const text = await callTool("read_page", {
       library: "lib",
       pathOrUrl: "/code.ts",
-      pattern: "hit",
+      contains: "hit",
       lineEnd: 900,
     });
 
     expect(text).toContain(
-      "> The first 500 matching lines of 900 lines (the search stops there, more lines may match). " +
-        "To continue, call read_page again with the same pattern, lineEnd: 900 and lineStart: 501.",
+      "> 900 matching lines in 900 lines. " +
+        "To continue, call read_page again with the same contains text, lineEnd: 900 and lineStart: 501.",
     );
-    expect(text).not.toContain("500 matching lines in");
   });
 
-  it("shows block headers, separators and the match count for a pattern", async () => {
+  it("shows block headers, separators and the match count for a text search", async () => {
     vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
       url: "https://example.com/code.ts",
       title: "Code",
@@ -259,7 +255,6 @@ describe("MCP tools", () => {
           { startLine: 9, endLine: 10, text: "9: TODO\n10: c" },
         ],
         matchCount: 2,
-        matchLimitReached: false,
         nextLine: 11,
       },
     });
@@ -267,20 +262,20 @@ describe("MCP tools", () => {
     const text = await callTool("read_page", {
       library: "lib",
       pathOrUrl: "/code.ts",
-      pattern: "todo",
+      contains: "todo",
       contextLines: 1,
     });
 
     expect(mockTools.readPage.execute).toHaveBeenCalledWith(
-      expect.objectContaining({ pattern: "todo", contextLines: 1 }),
+      expect.objectContaining({ contains: "todo", contextLines: 1 }),
     );
     expect(text).toContain("> Lines 2-4\n2: a\n3: TODO\n4: b\n---\n> Lines 9-10\n");
     expect(text).toContain(
-      "> 2 matching lines in 12 lines. To continue, call read_page again with the same pattern, contextLines: 1 and lineStart: 11.",
+      "> 2 matching lines in 12 lines. To continue, call read_page again with the same contains text, contextLines: 1 and lineStart: 11.",
     );
   });
 
-  it("says when no line matches the pattern", async () => {
+  it("says when no line contains the text", async () => {
     vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
       url: "https://example.com/code.ts",
       title: "Code",
@@ -293,7 +288,6 @@ describe("MCP tools", () => {
         totalLines: 10,
         blocks: [],
         matchCount: 0,
-        matchLimitReached: false,
         nextLine: null,
       },
     });
@@ -301,11 +295,11 @@ describe("MCP tools", () => {
     const text = await callTool("read_page", {
       library: "lib",
       pathOrUrl: "/code.ts",
-      pattern: "missing",
+      contains: "missing",
     });
 
     expect(text).toBe(
-      "No lines match missing in https://example.com/code.ts (10 lines).",
+      "No lines contain missing in https://example.com/code.ts (10 lines).",
     );
   });
 
@@ -322,7 +316,6 @@ describe("MCP tools", () => {
         totalLines: 10,
         blocks: [],
         matchCount: null,
-        matchLimitReached: false,
         nextLine: null,
       },
     });
@@ -346,7 +339,7 @@ describe("MCP tools", () => {
     ];
     expect(sent.lineStart).toBeUndefined();
     expect(sent.lineEnd).toBeUndefined();
-    expect(sent.pattern).toBeUndefined();
+    expect(sent.contains).toBeUndefined();
     expect(sent.contextLines).toBeUndefined();
     expect(text).toBe("> Source: https://example.com\n\n# Test");
   });
