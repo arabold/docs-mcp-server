@@ -200,29 +200,24 @@ const GITEA_HOST_PATTERN =
 /**
  * Hosts whose repositories are scraped as Gitea or Forgejo repositories. Each
  * entry is a host name with an optional port and no scheme, path or user info.
- * An environment variable may list several, separated by commas, or hold a
- * JSON array. Entries are lower-cased, since host names compare
- * case-insensitively.
+ * Like the other lists, an environment variable may hold a JSON array; it may
+ * also list several hosts separated by commas. Entries are lower-cased, since
+ * host names compare case-insensitively.
  */
 const giteaHostsSchema = z
   .union([z.array(z.string()), z.string()])
   .transform((value, ctx) => {
-    let entries: string[];
-    if (Array.isArray(value)) {
-      entries = value;
-    } else if (value.trim().startsWith("[")) {
-      try {
-        const parsed: unknown = yaml.parse(value);
-        entries = Array.isArray(parsed) ? parsed.map((item) => String(item)) : [value];
-      } catch {
-        entries = [value];
-      }
-    } else {
-      entries = [value];
+    let values: string[];
+    try {
+      values = envStringArray.parse(value);
+    } catch {
+      // Text that YAML cannot read, such as `*.example.org`, is one entry, which
+      // the host check below judges. `envStringArray` itself is unchanged.
+      values = Array.isArray(value) ? value : [value];
     }
 
     const hosts: string[] = [];
-    for (const entry of entries.flatMap((item) => item.split(","))) {
+    for (const entry of values.flatMap((item) => item.split(","))) {
       const host = entry.trim();
       if (host === "") {
         continue;

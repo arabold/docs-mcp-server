@@ -391,6 +391,15 @@ describe("loadConfig", () => {
       ]);
     });
 
+    it("rejects a value that YAML cannot read as a host entry, naming the setting", () => {
+      for (const value of ['["a.example",', "*.example.org"]) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", value);
+        expect
+          .soft(() => loadWithoutFile(), value)
+          .toThrow(/scraper\.gitea\.hosts entry/);
+      }
+    });
+
     it("rejects a value with a scheme, path or user info, naming the setting", () => {
       const invalid = [
         "https://git.example.org",
