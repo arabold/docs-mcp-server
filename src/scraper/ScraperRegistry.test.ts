@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../utils/config";
 import { ScraperError } from "../utils/errors";
 import { ScraperRegistry } from "./ScraperRegistry";
@@ -91,6 +91,84 @@ describe("ScraperRegistry", () => {
 
       for (const url of urls) {
         expect.soft(registry.getStrategy(url), url).toBeInstanceOf(GiteaScraperStrategy);
+      }
+    });
+
+    it("leaves the other pages of a listed host to the web strategy", () => {
+      const registry = new ScraperRegistry(withGiteaHosts("git.example.org"));
+      const urls = [
+        "https://git.example.org/owner/repo/wiki",
+        "https://git.example.org/owner/repo/wiki/Home",
+        "https://git.example.org/owner/repo/issues",
+        "https://git.example.org/owner/repo/issues/3",
+        "https://git.example.org/owner/repo/pulls",
+        "https://git.example.org/owner/repo/releases",
+        "https://git.example.org/owner/repo/src/branch",
+        "https://git.example.org/owner/repo/src/other/main",
+        "https://git.example.org/owner",
+        "https://git.example.org/explore",
+        "https://git.example.org/",
+      ];
+
+      for (const url of urls) {
+        expect.soft(registry.getStrategy(url), url).toBeInstanceOf(WebScraperStrategy);
+      }
+    });
+
+    it("leaves the pages under a name Gitea reserves for its own routes to the web strategy", () => {
+      const registry = new ScraperRegistry(withGiteaHosts("git.example.org"));
+      const reserved = [
+        "explore",
+        "user",
+        "api",
+        "admin",
+        "org",
+        "repo",
+        "-",
+        "assets",
+        "avatars",
+        "login",
+        "notifications",
+        "issues",
+        "pulls",
+        "milestones",
+      ];
+
+      for (const name of reserved) {
+        for (const url of [
+          `https://git.example.org/${name}/owner`,
+          `https://git.example.org/${name.toUpperCase()}/owner/repo`,
+          `https://git.example.org/${name}/owner/repo/src/branch/main`,
+        ]) {
+          expect.soft(registry.getStrategy(url), url).toBeInstanceOf(WebScraperStrategy);
+        }
+      }
+      expect(
+        registry.getStrategy("https://git.example.org/explorer/repo"),
+      ).toBeInstanceOf(GiteaScraperStrategy);
+    });
+
+    it("refuses a URL with credentials, whatever its path, instead of passing it to the web strategy", async () => {
+      const registry = new ScraperRegistry(withGiteaHosts("git.example.org"));
+      const urls = [
+        "https://user:secret-value@git.example.org/owner/repo",
+        "https://secret-value@git.example.org/owner/repo/wiki",
+        "https://git.example.org/owner/repo?token=secret-value",
+        "https://git.example.org/owner/repo/issues?access_token=secret-value",
+        "https://git.example.org/explore?token=secret-value",
+      ];
+
+      for (const url of urls) {
+        const strategy = registry.getStrategy(url);
+        expect.soft(strategy, url).toBeInstanceOf(GiteaScraperStrategy);
+        const error = await strategy
+          .scrape({ url, library: "lib", version: "" }, vi.fn())
+          .catch((caught: unknown) => caught);
+        expect.soft(error, url).toBeInstanceOf(ScraperError);
+        expect
+          .soft((error as Error).message, url)
+          .toMatch(/must not contain credentials/);
+        expect.soft((error as Error).message, url).not.toContain("secret-value");
       }
     });
 

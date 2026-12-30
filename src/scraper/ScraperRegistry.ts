@@ -57,8 +57,10 @@ export class ScraperRegistry {
       return new GitHubScraperStrategy(this.config);
     }
 
-    // Only hosts the operator listed: a Gitea host cannot be told from a
-    // website by its URL, and its token must not reach any other host.
+    // Only hosts the operator listed, and only the URL forms the strategy
+    // reads: a Gitea host cannot be told from a website by its URL, its token
+    // must not reach any other host, and its other pages (wiki, issues) are
+    // web pages.
     if (isGiteaRepositoryUrl(url, this.config.scraper.gitea.hosts)) {
       logger.debug(`Using strategy "GiteaScraperStrategy" for URL: ${url}`);
       return new GiteaScraperStrategy(this.config);

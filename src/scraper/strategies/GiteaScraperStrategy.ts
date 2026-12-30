@@ -138,9 +138,51 @@ export function isListedGiteaHost(url: URL, hosts: readonly string[]): boolean {
 }
 
 /**
- * Tells whether a URL names a repository on a listed Gitea or Forgejo host:
- * an `http:` or `https:` URL whose host is listed and whose path names at
- * least `/<owner>/<repo>`.
+ * First path segments that Gitea and Forgejo reserve for their own pages. No
+ * user or organization can have one of these names, so `/explore/repos` is not
+ * a repository.
+ */
+const RESERVED_FIRST_SEGMENTS: ReadonlySet<string> = new Set([
+  "-",
+  "admin",
+  "api",
+  "assets",
+  "avatars",
+  "explore",
+  "issues",
+  "login",
+  "milestones",
+  "notifications",
+  "org",
+  "pulls",
+  "repo",
+  "user",
+]);
+
+/**
+ * Tells whether a URL carries credentials: user info, or a `token` or
+ * `access_token` query parameter, which Gitea accepts a token in.
+ */
+function hasCredentials(parsed: URL): boolean {
+  return Boolean(
+    parsed.username ||
+      parsed.password ||
+      parsed.searchParams.has("token") ||
+      parsed.searchParams.has("access_token"),
+  );
+}
+
+/**
+ * Tells whether {@link GiteaScraperStrategy} should handle a URL: an `http:`
+ * or `https:` URL on a listed host that names a repository or one of its refs,
+ * in a form {@link parseGiteaUrl} accepts. Every other URL on a listed host
+ * (a wiki, the issues, an owner's page, or a page under a name Gitea reserves
+ * for its own routes, such as `/explore/repos`) is an ordinary web page, which
+ * the web strategy scrapes.
+ *
+ * A URL that carries credentials is selected too, whatever its path, so the
+ * strategy refuses it: it must not reach the web strategy, which would store
+ * the token in the library's source URL.
  *
  * @param url The URL to check.
  * @param hosts The configured host names.
@@ -155,7 +197,15 @@ export function isGiteaRepositoryUrl(url: string, hosts: readonly string[]): boo
     if (!isListedGiteaHost(parsed, hosts)) {
       return false;
     }
-    return parsed.pathname.split("/").filter(Boolean).length >= 2;
+    if (hasCredentials(parsed)) {
+      return true;
+    }
+    const [first = ""] = parsed.pathname.split("/").filter(Boolean);
+    if (RESERVED_FIRST_SEGMENTS.has(safeDecode(first).toLowerCase())) {
+      return false;
+    }
+    parseGiteaUrl(url);
+    return true;
   } catch {
     return false;
   }
@@ -178,12 +228,7 @@ export function parseGiteaUrl(url: string): GiteaUrlParts {
   // The URL is stored as the source of the library, so a token in it would be
   // stored too, in the user info or in the query Gitea accepts a token in.
   const shown = `${parsed.origin}${parsed.pathname}`;
-  if (
-    parsed.username ||
-    parsed.password ||
-    parsed.searchParams.has("token") ||
-    parsed.searchParams.has("access_token")
-  ) {
+  if (hasCredentials(parsed)) {
     throw new ScraperError(
       `A Gitea repository URL must not contain credentials: ${shown}. Name the environment variable that holds the token in scraper.gitea.tokens instead.`,
       false,
