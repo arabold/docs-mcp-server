@@ -499,7 +499,24 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     try {
       if (isLlmsTxtUrl(url)) {
         logger.debug(`Skipping llms.txt meta-file: ${url}`);
-        return { url, links: [], status: FetchStatus.SUCCESS };
+        if (this.isRequestedRoot(item, options)) {
+          const scopeAnchor = new URL(this.pendingLlmsTxtProbe?.url ?? url);
+          scopeAnchor.pathname = scopeAnchor.pathname.replace(/\/[^/]*$/, "/");
+          scopeAnchor.search = "";
+          scopeAnchor.hash = "";
+          this.canonicalBaseUrl = scopeAnchor;
+        }
+        const llmsTxtQueueItems = await this.consumePendingLlmsTxtQueueItems(
+          item,
+          options,
+        );
+        return {
+          url,
+          links: [],
+          queueItems: llmsTxtQueueItems,
+          isContainer: true,
+          status: FetchStatus.SUCCESS,
+        };
       }
 
       // Log when processing with ETag for conditional requests
