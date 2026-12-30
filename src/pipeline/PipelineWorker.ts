@@ -174,6 +174,11 @@ export class PipelineWorker {
     }
 
     try {
+      // An append job keeps what earlier jobs stored, so an empty page competes
+      // with the stored representation of its identity instead of clearing it —
+      // the same reason {@link PipelineWorker.storeResult} marks its writes.
+      const isAdditionalRepresentation =
+        job.scraperOptions.clean === false || emptyPage.isAdditionalRepresentation;
       // A redirect can move a refreshed page to a different URL, in which case
       // `pageId` names the old one and the by-URL cleanup would not reach it.
       // The store retires it as part of the same transaction that decides
@@ -190,7 +195,7 @@ export class PipelineWorker {
           contentType: emptyPage.contentType,
           etag: emptyPage.etag,
           lastModified: emptyPage.lastModified,
-          isAdditionalRepresentation: emptyPage.isAdditionalRepresentation,
+          isAdditionalRepresentation,
         },
         progress.pageId,
       );
@@ -247,6 +252,14 @@ export class PipelineWorker {
     if (!progress.result) return;
 
     try {
+      // An append job keeps what earlier jobs stored, so a page it reaches again
+      // competes with its stored representation rather than being the new state
+      // of the page: without this, an HTML fetch would replace the Markdown a
+      // previous job stored under the same identity.
+      const result =
+        job.scraperOptions.clean === false
+          ? { ...progress.result, isAdditionalRepresentation: true }
+          : progress.result;
       // The old row is retired inside the store's write transaction rather than
       // here. Deleting it first would hide it from the precedence check, so a
       // refresh that re-fetches both representations of one page would keep
@@ -254,7 +267,7 @@ export class PipelineWorker {
       await this.store.addScrapeResultByVersionId(
         job.versionId,
         progress.depth,
-        progress.result,
+        result,
         progress.pageId,
       );
       logger.debug(`[${job.id}] Stored processed content: ${progress.currentUrl}`);

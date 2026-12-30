@@ -80,9 +80,12 @@ import { VectorIndex } from "./VectorIndex";
  * offering nothing better. A `.md` URL answered as `text/plain` counts as
  * Markdown — see `WebScraperStrategy.asMarkdownRepresentation`.
  *
- * Only applies between representations seen in the same crawl. A first write
- * for an identity always lands, so a later crawl's answer supersedes an earlier
- * crawl's rather than being blocked by it.
+ * Only applies between representations seen in the same crawl, and between the
+ * write of a page an appending job reaches and the representation an earlier
+ * job stored for it: appending keeps what is there, so it must not downgrade a
+ * stored Markdown page to HTML. A first write for an identity in a job that
+ * replaces the version always lands, so a later crawl's answer supersedes an
+ * earlier crawl's rather than being blocked by it.
  */
 function losesToStoredRepresentation(
   stored: PageIdRow | undefined,

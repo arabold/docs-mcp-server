@@ -184,6 +184,12 @@ function createToolInputSchemas(config: AppConfig) {
             "indexed folder and below. Rules in parent folders, global excludes, and " +
             ".git/info/exclude are not applied. Defaults to true.",
         ),
+      clean: z
+        .boolean()
+        .optional()
+        .describe(
+          "Clear the version's existing pages before indexing. Set false to add this source's pages to what the version already holds; the pages another job stored stay, and their Markdown representations win over an HTML copy of the same page. Defaults to true.",
+        ),
     }),
     refreshVersion: z.object({
       library: z.string().trim().describe("Library name."),
@@ -374,7 +380,7 @@ function createMcpServerInstance(
       "scrape_docs",
       {
         description:
-          "Scrape and index documentation from a URL for a library. Use this tool to index a new library or a new version. Scraping a library version that already exists is rejected unless `replace` is true; use refresh_version to update an existing version in place. Unless `excludePatterns` is set, built-in default exclude patterns skip changelogs, licenses, and test, build, archive and non-English locale folders below the URL; any `excludePatterns` value, even an empty one, replaces them. The job runs in the background: check get_job_info, which warns when the job stored no documents.",
+          "Scrape and index documentation from a URL for a library. Use this tool to index a new library or a new version. Scraping a library version that already exists is rejected unless `replace` is true; use refresh_version to update an existing version in place. Set `clean` to false to add this source's pages to what the version already holds instead of clearing it, which also lets the job write into an existing version. Unless `excludePatterns` is set, built-in default exclude patterns skip changelogs, licenses, and test, build, archive and non-English locale folders below the URL; any `excludePatterns` value, even an empty one, replaces them. The job runs in the background: check get_job_info, which warns when the job stored no documents.",
         inputSchema: schemas.scrapeDocs,
         annotations: {
           title: "Scrape New Library Documentation",
@@ -395,6 +401,7 @@ function createMcpServerInstance(
         includePatterns,
         excludePatterns,
         respectGitignore,
+        clean,
       }) => {
         // Track MCP tool usage
         telemetry.track(TelemetryEvent.TOOL_USED, {
@@ -428,6 +435,7 @@ function createMcpServerInstance(
               includePatterns,
               excludePatterns,
               respectGitignore,
+              clean,
             },
           });
 

@@ -256,6 +256,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
   const [followRedirects, setFollowRedirects] = useState(true);
   const [ignoreErrors, setIgnoreErrors] = useState(true);
   const [respectGitignore, setRespectGitignore] = useState(true);
+  const [append, setAppend] = useState(false);
 
   // Reset to blank/basic defaults every time the drawer is (re)opened.
   useEffect(() => {
@@ -274,6 +275,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     setFollowRedirects(true);
     setIgnoreErrors(true);
     setRespectGitignore(true);
+    setAppend(false);
   }, [open, library, version]);
 
   // Overlay stored scraper options once they resolve, for "edit" mode.
@@ -406,6 +408,8 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
           // It only applies to local sources, so it is not stored for others.
           respectGitignore: isLocalFile && respectGitignore,
           headers: rowsToHeaders(headers),
+          // Left unset otherwise, so the server's default (a clean job) applies.
+          clean: append ? false : undefined,
         },
       });
       // Close before refreshing the lists, so the refreshed list (which now holds
@@ -439,6 +443,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
     excludePatterns,
     preserveHashes,
     respectGitignore,
+    append,
     isLocalFile,
     headers,
     utils,
@@ -475,7 +480,7 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
         </>
       }
     >
-      {mode === "edit" ? (
+      {mode === "edit" && !append ? (
         <div className="note note--warn">
           <Icon name="i-refresh" size="sm" />
           <span>
@@ -709,6 +714,19 @@ function DrawerForm({ open, mode, library, version, onClose }: DrawerFormProps) 
               onChange={(e) => setRespectGitignore(e.target.checked)}
             />
           ) : null}
+          <Checkbox
+            label="Append to the existing version"
+            hint={
+              <>
+                Keep the pages this version already holds and add the ones this run finds,
+                instead of clearing them first. Lets one version take several sources — a
+                website plus a folder or a GitHub repo. Pages already stored as Markdown
+                stay Markdown.
+              </>
+            }
+            checked={append}
+            onChange={(e) => setAppend(e.target.checked)}
+          />
         </div>
       </details>
     </Drawer>

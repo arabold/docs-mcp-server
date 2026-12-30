@@ -71,6 +71,38 @@ describe("Markdown variant identity E2E", () => {
     },
   );
 
+  it("keeps a page stored as Markdown when an append job reaches it as HTML", async () => {
+    // An append job adds to what the version already holds, so a page it reaches
+    // again competes with the stored representation of that identity instead of
+    // replacing it. Here the second job only ever sees the HTML twin, and the
+    // Markdown the first job stored is still the better representation of the
+    // page.
+    site
+      .page("/", hubPage(["/guide", "/guide.md"]))
+      .page("/guide.md", GUIDE_MARKDOWN, { type: "text/markdown" })
+      .page("/guide", leafPage("Guide", "HTML body."));
+    expect((await h.scrape()).status).toBe(PipelineJobStatus.COMPLETED);
+    expect(await h.contentOf(GUIDE)).toContain("Markdown body.");
+
+    // A second source for the same version, reaching the page as HTML only.
+    site.page("/appendix/", hubPage([GUIDE]));
+    const append = await h.scrape({
+      url: site.url("/appendix/"),
+      clean: false,
+      scope: "hostname",
+    });
+
+    expect(append.status).toBe(PipelineJobStatus.COMPLETED);
+    // The append job added its own page and kept the ones already stored...
+    expect(await h.storedUrls()).toEqual(
+      ["/", "/appendix", "/guide"].map((path) => site.url(path)),
+    );
+    // ...including the content of a page another job stored as Markdown.
+    const content = await h.contentOf(GUIDE);
+    expect(content).toContain("Markdown body.");
+    expect(content).not.toContain("HTML body.");
+  });
+
   it("keeps a .md URL that serves HTML under its own identity", async () => {
     // A server ignoring the extension must not have its response folded onto a
     // canonical URL it does not serve.
