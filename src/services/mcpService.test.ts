@@ -47,7 +47,7 @@ vi.mock("../telemetry", () => ({
 const config = {
   app: { readOnly: false },
   scraper: { maxPages: 100, maxDepth: 3 },
-  server: { name: "docs-mcp-server", heartbeatMs: 30_000 },
+  server: { name: "docs-mcp-server", disabledTools: [], heartbeatMs: 30_000 },
 } as unknown as AppConfig;
 
 const RESOURCE_METADATA_URL =

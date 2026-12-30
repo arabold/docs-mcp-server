@@ -75,6 +75,48 @@ const patternsSchema = z.union([z.string(), z.array(z.string())]).transform((val
 });
 
 /**
+ * Tools this server can register. `server.disabledTools` names a subset of
+ * these; anything else is rejected at startup.
+ */
+const TOOL_NAMES = [
+  "scrape_docs",
+  "refresh_version",
+  "search_docs",
+  "read_page",
+  "list_pages",
+  "list_libraries",
+  "find_version",
+  "list_jobs",
+  "get_job_info",
+  "cancel_job",
+  "remove_docs",
+  "fetch_url",
+] as const;
+
+type ToolName = (typeof TOOL_NAMES)[number];
+
+/**
+ * Rejects `server.disabledTools` entries that name no tool. Checked when the
+ * server starts rather than in the config schema, because the loader falls
+ * back to the defaults when the schema rejects a value, which would quietly
+ * register the tool again.
+ * @param config The application configuration.
+ * @throws {Error} If an entry names no tool this server can register.
+ */
+function validateDisabledTools(config: AppConfig): void {
+  const unknown = config.server.disabledTools.filter(
+    (name) => !TOOL_NAMES.includes(name as ToolName),
+  );
+  if (unknown.length > 0) {
+    const listed = unknown.map((name) => `"${name}"`).join(", ");
+    throw new Error(
+      `server.disabledTools names unknown tool${unknown.length === 1 ? "" : "s"}: ` +
+        `${listed}. Known tools: ${TOOL_NAMES.join(", ")}.`,
+    );
+  }
+}
+
+/**
  * Resolves the instructions text advertised to MCP clients during initialization.
  * `createMcpServerFactory()` calls this once at startup, so the instructions file
  * is read a single time rather than for every client session.
@@ -95,7 +137,7 @@ export function resolveServerInstructions(config: AppConfig): string {
     return instructions;
   }
   if (filePath === undefined) {
-    return buildDefaultInstructions(config.app.readOnly);
+    return buildDefaultInstructions(config.app.readOnly, config.server.disabledTools);
   }
   try {
     return fs.readFileSync(filePath, "utf8");
@@ -328,6 +370,7 @@ export function createMcpServerFactory(
   tools: McpServerTools,
   config: AppConfig,
 ): () => McpServer {
+  validateDisabledTools(config);
   const instructions = resolveServerInstructions(config);
   const schemas = createToolInputSchemas(config);
   return () => createMcpServerInstance(tools, config, instructions, schemas);
@@ -349,6 +392,8 @@ function createMcpServerInstance(
   schemas: ToolInputSchemas,
 ): McpServer {
   const readOnly = config.app.readOnly;
+  const disabledTools = new Set(config.server.disabledTools);
+  const isToolEnabled = (name: ToolName) => !disabledTools.has(name);
   const { name, title } = config.server;
   const server = new McpServer(
     {
@@ -370,540 +415,552 @@ function createMcpServerInstance(
   // Only register write/job tools if not in read-only mode
   if (!readOnly) {
     // Scrape docs tool - suppress deep inference issues
-    server.registerTool(
-      "scrape_docs",
-      {
-        description:
-          "Scrape and index documentation from a URL for a library. Use this tool to index a new library or a new version. Scraping a library version that already exists is rejected unless `replace` is true; use refresh_version to update an existing version in place. Unless `excludePatterns` is set, built-in default exclude patterns skip changelogs, licenses, and test, build, archive and non-English locale folders below the URL; any `excludePatterns` value, even an empty one, replaces them. The job runs in the background: check get_job_info, which warns when the job stored no documents.",
-        inputSchema: schemas.scrapeDocs,
-        annotations: {
-          title: "Scrape New Library Documentation",
-          destructiveHint: true, // replaces existing docs
-          openWorldHint: true, // requires internet access
+    if (isToolEnabled("scrape_docs"))
+      server.registerTool(
+        "scrape_docs",
+        {
+          description:
+            "Scrape and index documentation from a URL for a library. Use this tool to index a new library or a new version. Scraping a library version that already exists is rejected unless `replace` is true; use refresh_version to update an existing version in place. Unless `excludePatterns` is set, built-in default exclude patterns skip changelogs, licenses, and test, build, archive and non-English locale folders below the URL; any `excludePatterns` value, even an empty one, replaces them. The job runs in the background: check get_job_info, which warns when the job stored no documents.",
+          inputSchema: schemas.scrapeDocs,
+          annotations: {
+            title: "Scrape New Library Documentation",
+            destructiveHint: true, // replaces existing docs
+            openWorldHint: true, // requires internet access
+          },
         },
-      },
-      async ({
-        url,
-        library,
-        version,
-        maxPages,
-        maxDepth,
-        scope,
-        followRedirects,
-        replace,
-        preserveHashes,
-        includePatterns,
-        excludePatterns,
-        respectGitignore,
-      }) => {
-        // Track MCP tool usage
-        telemetry.track(TelemetryEvent.TOOL_USED, {
-          tool: "scrape_docs",
-          context: "mcp_server",
+        async ({
+          url,
           library,
           version,
-          url: extractHostname(url), // Host only, never the full URL
-          urlProtocol: extractProtocol(url),
           maxPages,
           maxDepth,
           scope,
+          followRedirects,
+          replace,
+          preserveHashes,
+          includePatterns,
+          excludePatterns,
           respectGitignore,
-        });
-
-        try {
-          // Execute scrape tool without waiting and without progress callback
-          const result = await tools.scrape.execute({
-            url,
+        }) => {
+          // Track MCP tool usage
+          telemetry.track(TelemetryEvent.TOOL_USED, {
+            tool: "scrape_docs",
+            context: "mcp_server",
             library,
             version,
-            replace,
-            waitForCompletion: false, // Don't wait for completion
-            // onProgress: undefined, // Explicitly undefined or omitted
-            options: {
-              maxPages,
-              maxDepth,
-              scope,
-              followRedirects,
-              preserveHashes,
-              includePatterns,
-              excludePatterns,
-              respectGitignore,
-            },
+            url: extractHostname(url), // Host only, never the full URL
+            urlProtocol: extractProtocol(url),
+            maxPages,
+            maxDepth,
+            scope,
+            respectGitignore,
           });
 
-          // Check the type of result
-          if ("jobId" in result) {
-            // If we got a jobId back, report that
-            return createResponse(`🚀 Scraping job started with ID: ${result.jobId}.`);
+          try {
+            // Execute scrape tool without waiting and without progress callback
+            const result = await tools.scrape.execute({
+              url,
+              library,
+              version,
+              replace,
+              waitForCompletion: false, // Don't wait for completion
+              // onProgress: undefined, // Explicitly undefined or omitted
+              options: {
+                maxPages,
+                maxDepth,
+                scope,
+                followRedirects,
+                preserveHashes,
+                includePatterns,
+                excludePatterns,
+                respectGitignore,
+              },
+            });
+
+            // Check the type of result
+            if ("jobId" in result) {
+              // If we got a jobId back, report that
+              return createResponse(`🚀 Scraping job started with ID: ${result.jobId}.`);
+            }
+            // This case shouldn't happen if waitForCompletion is false, but handle defensively
+            return createResponse(
+              `Scraping finished immediately (unexpectedly) with ${result.pagesScraped} pages.`,
+            );
+          } catch (error) {
+            // Handle errors during job *enqueueing* or initial setup
+            return createError(error);
           }
-          // This case shouldn't happen if waitForCompletion is false, but handle defensively
-          return createResponse(
-            `Scraping finished immediately (unexpectedly) with ${result.pagesScraped} pages.`,
-          );
-        } catch (error) {
-          // Handle errors during job *enqueueing* or initial setup
-          return createError(error);
-        }
-      },
-    );
+        },
+      );
 
     // Refresh version tool - suppress deep inference issues
-    server.registerTool(
-      "refresh_version",
-      {
-        description:
-          "Re-scrape a previously indexed library version, updating only changed pages.",
-        inputSchema: schemas.refreshVersion,
-        annotations: {
-          title: "Refresh Library Version",
-          destructiveHint: false, // Only updates changed content
-          openWorldHint: true, // requires internet access
+    if (isToolEnabled("refresh_version"))
+      server.registerTool(
+        "refresh_version",
+        {
+          description:
+            "Re-scrape a previously indexed library version, updating only changed pages.",
+          inputSchema: schemas.refreshVersion,
+          annotations: {
+            title: "Refresh Library Version",
+            destructiveHint: false, // Only updates changed content
+            openWorldHint: true, // requires internet access
+          },
         },
-      },
-      async ({ library, version }) => {
-        // Track MCP tool usage
-        telemetry.track(TelemetryEvent.TOOL_USED, {
-          tool: "refresh_version",
-          context: "mcp_server",
-          library,
-          version,
-        });
-
-        try {
-          // Execute refresh tool without waiting
-          const result = await tools.refresh.execute({
+        async ({ library, version }) => {
+          // Track MCP tool usage
+          telemetry.track(TelemetryEvent.TOOL_USED, {
+            tool: "refresh_version",
+            context: "mcp_server",
             library,
             version,
-            waitForCompletion: false, // Don't wait for completion
           });
 
-          // Check the type of result
-          if ("jobId" in result) {
-            // If we got a jobId back, report that
-            return createResponse(`🔄 Refresh job started with ID: ${result.jobId}.`);
+          try {
+            // Execute refresh tool without waiting
+            const result = await tools.refresh.execute({
+              library,
+              version,
+              waitForCompletion: false, // Don't wait for completion
+            });
+
+            // Check the type of result
+            if ("jobId" in result) {
+              // If we got a jobId back, report that
+              return createResponse(`🔄 Refresh job started with ID: ${result.jobId}.`);
+            }
+            // This case shouldn't happen if waitForCompletion is false, but handle defensively
+            return createResponse(
+              `Refresh finished immediately (unexpectedly) with ${result.pagesRefreshed} pages.`,
+            );
+          } catch (error) {
+            // Handle errors during job enqueueing or initial setup
+            return createError(error);
           }
-          // This case shouldn't happen if waitForCompletion is false, but handle defensively
-          return createResponse(
-            `Refresh finished immediately (unexpectedly) with ${result.pagesRefreshed} pages.`,
-          );
-        } catch (error) {
-          // Handle errors during job enqueueing or initial setup
-          return createError(error);
-        }
-      },
-    );
+        },
+      );
   }
 
   // Search docs tool
-  server.registerTool(
-    "search_docs",
-    {
-      description:
-        "Search up-to-date documentation for a library or package. Examples:\n\n" +
-        '- {library: "react", query: "hooks lifecycle"} -> matches latest version of React\n' +
-        '- {library: "react", version: "18.0.0", query: "hooks lifecycle"} -> matches React 18.0.0 or earlier\n' +
-        '- {library: "typescript", version: "5.x", query: "ReturnType example"} -> any TypeScript 5.x.x version\n' +
-        '- {library: "typescript", version: "5.2.x", query: "ReturnType example"} -> any TypeScript 5.2.x version',
-      inputSchema: schemas.searchDocs,
-      annotations: {
-        title: "Search Library Documentation",
-        readOnlyHint: true,
-        destructiveHint: false,
+  if (isToolEnabled("search_docs"))
+    server.registerTool(
+      "search_docs",
+      {
+        description:
+          "Search up-to-date documentation for a library or package. Examples:\n\n" +
+          '- {library: "react", query: "hooks lifecycle"} -> matches latest version of React\n' +
+          '- {library: "react", version: "18.0.0", query: "hooks lifecycle"} -> matches React 18.0.0 or earlier\n' +
+          '- {library: "typescript", version: "5.x", query: "ReturnType example"} -> any TypeScript 5.x.x version\n' +
+          '- {library: "typescript", version: "5.2.x", query: "ReturnType example"} -> any TypeScript 5.2.x version',
+        inputSchema: schemas.searchDocs,
+        annotations: {
+          title: "Search Library Documentation",
+          readOnlyHint: true,
+          destructiveHint: false,
+        },
       },
-    },
-    async ({ library, version, query, limit }) => {
-      // Track MCP tool usage
-      telemetry.track(TelemetryEvent.TOOL_USED, {
-        tool: "search_docs",
-        context: "mcp_server",
-        library,
-        version,
-        queryLength: query.length, // Never the query itself
-        limit,
-      });
-
-      try {
-        const result = await tools.search.execute({
+      async ({ library, version, query, limit }) => {
+        // Track MCP tool usage
+        telemetry.track(TelemetryEvent.TOOL_USED, {
+          tool: "search_docs",
+          context: "mcp_server",
           library,
           version,
-          query,
+          queryLength: query.length, // Never the query itself
           limit,
-          exactMatch: false, // Always false for MCP interface
         });
 
-        const formattedResults = result.results.map(
-          (r: { url: string; content: string }, i: number) => `
+        try {
+          const result = await tools.search.execute({
+            library,
+            version,
+            query,
+            limit,
+            exactMatch: false, // Always false for MCP interface
+          });
+
+          const formattedResults = result.results.map(
+            (r: { url: string; content: string }, i: number) => `
 ------------------------------------------------------------
 Result ${i + 1}: ${r.url}
 
 ${r.content}\n`,
-        );
-
-        if (formattedResults.length === 0) {
-          return createResponse(
-            `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
           );
+
+          if (formattedResults.length === 0) {
+            return createResponse(
+              `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
+            );
+          }
+          return createResponse(formattedResults.join(""));
+        } catch (error) {
+          return createError(error);
         }
-        return createResponse(formattedResults.join(""));
-      } catch (error) {
-        return createError(error);
-      }
-    },
-  );
+      },
+    );
 
   // Read page tool
-  server.registerTool(
-    "read_page",
-    {
-      description:
-        "Read the full content of an indexed documentation page, for example a URL returned by `search_docs` or `list_pages`. " +
-        "Long pages are returned in parts; the response says how to continue.",
-      inputSchema: schemas.readPage,
-      annotations: {
-        title: "Read Documentation Page",
-        readOnlyHint: true,
-        destructiveHint: false,
+  if (isToolEnabled("read_page"))
+    server.registerTool(
+      "read_page",
+      {
+        description:
+          "Read the full content of an indexed documentation page, for example a URL returned by `search_docs` or `list_pages`. " +
+          "Long pages are returned in parts; the response says how to continue.",
+        inputSchema: schemas.readPage,
+        annotations: {
+          title: "Read Documentation Page",
+          readOnlyHint: true,
+          destructiveHint: false,
+        },
       },
-    },
-    async ({ library, pathOrUrl, version, startChunk, maxChars }) => {
-      telemetry.track(TelemetryEvent.TOOL_USED, {
-        tool: "read_page",
-        context: "mcp_server",
-        library,
-        version,
-      });
-
-      try {
-        const result = await tools.readPage.execute({
+      async ({ library, pathOrUrl, version, startChunk, maxChars }) => {
+        telemetry.track(TelemetryEvent.TOOL_USED, {
+          tool: "read_page",
+          context: "mcp_server",
           library,
-          pathOrUrl,
           version,
-          startChunk,
-          maxChars,
         });
 
-        if (result.startChunk >= result.totalChunks && result.totalChunks > 0) {
-          return createResponse(
-            `startChunk ${result.startChunk} is past the end of ${result.url}, which has ${result.totalChunks} chunks.`,
-          );
+        try {
+          const result = await tools.readPage.execute({
+            library,
+            pathOrUrl,
+            version,
+            startChunk,
+            maxChars,
+          });
+
+          if (result.startChunk >= result.totalChunks && result.totalChunks > 0) {
+            return createResponse(
+              `startChunk ${result.startChunk} is past the end of ${result.url}, which has ${result.totalChunks} chunks.`,
+            );
+          }
+
+          const end = result.nextChunk ?? result.totalChunks;
+          const notice =
+            result.nextChunk !== null
+              ? `\n\n> Showing chunks ${result.startChunk + 1}-${end} of ${result.totalChunks}. ` +
+                `To continue, call read_page again with startChunk: ${result.nextChunk}.`
+              : "";
+
+          return createResponse(`> Source: ${result.url}\n\n${result.content}${notice}`);
+        } catch (error) {
+          return createError(error);
         }
-
-        const end = result.nextChunk ?? result.totalChunks;
-        const notice =
-          result.nextChunk !== null
-            ? `\n\n> Showing chunks ${result.startChunk + 1}-${end} of ${result.totalChunks}. ` +
-              `To continue, call read_page again with startChunk: ${result.nextChunk}.`
-            : "";
-
-        return createResponse(`> Source: ${result.url}\n\n${result.content}${notice}`);
-      } catch (error) {
-        return createError(error);
-      }
-    },
-  );
+      },
+    );
 
   // List pages tool
-  server.registerTool(
-    "list_pages",
-    {
-      description:
-        "List the indexed pages of a library version, with an optional URL filter and pagination.",
-      inputSchema: schemas.listPages,
-      annotations: {
-        title: "List Library Pages",
-        readOnlyHint: true,
-        destructiveHint: false,
+  if (isToolEnabled("list_pages"))
+    server.registerTool(
+      "list_pages",
+      {
+        description:
+          "List the indexed pages of a library version, with an optional URL filter and pagination.",
+        inputSchema: schemas.listPages,
+        annotations: {
+          title: "List Library Pages",
+          readOnlyHint: true,
+          destructiveHint: false,
+        },
       },
-    },
-    async ({ library, version, contains, limit, offset }) => {
-      telemetry.track(TelemetryEvent.TOOL_USED, {
-        tool: "list_pages",
-        context: "mcp_server",
-        library,
-        version,
-        limit,
-        offset,
-      });
-
-      try {
-        const result = await tools.listPages.execute({
+      async ({ library, version, contains, limit, offset }) => {
+        telemetry.track(TelemetryEvent.TOOL_USED, {
+          tool: "list_pages",
+          context: "mcp_server",
           library,
           version,
-          contains,
           limit,
           offset,
         });
 
-        if (result.pages.length === 0) {
-          return createResponse(
-            `No pages found for '${library}'${result.version ? `@${result.version}` : ""}${contains ? ` with URLs containing '${contains}'` : ""}.`,
-          );
+        try {
+          const result = await tools.listPages.execute({
+            library,
+            version,
+            contains,
+            limit,
+            offset,
+          });
+
+          if (result.pages.length === 0) {
+            return createResponse(
+              `No pages found for '${library}'${result.version ? `@${result.version}` : ""}${contains ? ` with URLs containing '${contains}'` : ""}.`,
+            );
+          }
+
+          const lines = result.pages.map((p) => {
+            const safeTitle = escapeMarkdownLinkText(p.title || p.url);
+            return `- [${safeTitle}](<${p.url}>)${p.depth !== null ? ` (depth: ${p.depth})` : ""}`;
+          });
+
+          let responseText = `Indexed pages for ${result.library}${result.version ? `@${result.version}` : ""} (${result.total} total pages, showing ${result.offset + 1}-${result.offset + result.pages.length}):\n\n${lines.join("\n")}`;
+
+          if (result.hasMore) {
+            responseText += `\n\nUse offset: ${result.offset + result.pages.length} to see the next batch of pages.`;
+          }
+
+          return createResponse(responseText);
+        } catch (error) {
+          return createError(error);
         }
-
-        const lines = result.pages.map((p) => {
-          const safeTitle = escapeMarkdownLinkText(p.title || p.url);
-          return `- [${safeTitle}](<${p.url}>)${p.depth !== null ? ` (depth: ${p.depth})` : ""}`;
-        });
-
-        let responseText = `Indexed pages for ${result.library}${result.version ? `@${result.version}` : ""} (${result.total} total pages, showing ${result.offset + 1}-${result.offset + result.pages.length}):\n\n${lines.join("\n")}`;
-
-        if (result.hasMore) {
-          responseText += `\n\nUse offset: ${result.offset + result.pages.length} to see the next batch of pages.`;
-        }
-
-        return createResponse(responseText);
-      } catch (error) {
-        return createError(error);
-      }
-    },
-  );
+      },
+    );
 
   // List libraries tool
-  server.registerTool(
-    "list_libraries",
-    {
-      description:
-        "List all indexed libraries and their versions. Use this to find the correct library name.",
-      inputSchema: schemas.listLibraries,
-      annotations: {
-        title: "List Libraries",
-        readOnlyHint: true,
-        destructiveHint: false,
+  if (isToolEnabled("list_libraries"))
+    server.registerTool(
+      "list_libraries",
+      {
+        description:
+          "List all indexed libraries and their versions. Use this to find the correct library name.",
+        inputSchema: schemas.listLibraries,
+        annotations: {
+          title: "List Libraries",
+          readOnlyHint: true,
+          destructiveHint: false,
+        },
       },
-    },
-    async () => {
-      // Track MCP tool usage
-      telemetry.track(TelemetryEvent.TOOL_USED, {
-        tool: "list_libraries",
-        context: "mcp_server",
-      });
+      async () => {
+        // Track MCP tool usage
+        telemetry.track(TelemetryEvent.TOOL_USED, {
+          tool: "list_libraries",
+          context: "mcp_server",
+        });
 
-      try {
-        const result = await tools.listLibraries.execute();
-        if (result.libraries.length === 0) {
-          return createResponse("No libraries indexed yet.");
+        try {
+          const result = await tools.listLibraries.execute();
+          if (result.libraries.length === 0) {
+            return createResponse("No libraries indexed yet.");
+          }
+
+          return createResponse(
+            `Indexed libraries:\n\n${result.libraries.map((lib: { name: string }) => `- ${lib.name}`).join("\n")}`,
+          );
+        } catch (error) {
+          return createError(error);
         }
-
-        return createResponse(
-          `Indexed libraries:\n\n${result.libraries.map((lib: { name: string }) => `- ${lib.name}`).join("\n")}`,
-        );
-      } catch (error) {
-        return createError(error);
-      }
-    },
-  );
+      },
+    );
 
   // Find version tool
-  server.registerTool(
-    "find_version",
-    {
-      description:
-        "Find the best matching version for a library. Use to identify available or closest versions.",
-      inputSchema: schemas.findVersion,
-      annotations: {
-        title: "Find Library Version",
-        readOnlyHint: true,
-        destructiveHint: false,
+  if (isToolEnabled("find_version"))
+    server.registerTool(
+      "find_version",
+      {
+        description:
+          "Find the best matching version for a library. Use to identify available or closest versions.",
+        inputSchema: schemas.findVersion,
+        annotations: {
+          title: "Find Library Version",
+          readOnlyHint: true,
+          destructiveHint: false,
+        },
       },
-    },
-    async ({ library, targetVersion }) => {
-      // Track MCP tool usage
-      telemetry.track(TelemetryEvent.TOOL_USED, {
-        tool: "find_version",
-        context: "mcp_server",
-        library,
-        targetVersion,
-      });
-
-      try {
-        const result = await tools.findVersion.execute({
+      async ({ library, targetVersion }) => {
+        // Track MCP tool usage
+        telemetry.track(TelemetryEvent.TOOL_USED, {
+          tool: "find_version",
+          context: "mcp_server",
           library,
           targetVersion,
         });
 
-        // Tool now returns a structured object with message
-        return createResponse(result.message);
-      } catch (error) {
-        return createError(error);
-      }
-    },
-  );
+        try {
+          const result = await tools.findVersion.execute({
+            library,
+            targetVersion,
+          });
+
+          // Tool now returns a structured object with message
+          return createResponse(result.message);
+        } catch (error) {
+          return createError(error);
+        }
+      },
+    );
 
   // Job and write tools - only available when not in read-only mode
   if (!readOnly) {
     // List jobs tool - suppress deep inference issues
-    server.registerTool(
-      "list_jobs",
-      {
-        description: "List all indexing jobs. Optionally filter by status.",
-        inputSchema: schemas.listJobs,
-        annotations: {
-          title: "List Indexing Jobs",
-          readOnlyHint: true,
-          destructiveHint: false,
+    if (isToolEnabled("list_jobs"))
+      server.registerTool(
+        "list_jobs",
+        {
+          description: "List all indexing jobs. Optionally filter by status.",
+          inputSchema: schemas.listJobs,
+          annotations: {
+            title: "List Indexing Jobs",
+            readOnlyHint: true,
+            destructiveHint: false,
+          },
         },
-      },
-      async ({ status }) => {
-        // Track MCP tool usage
-        telemetry.track(TelemetryEvent.TOOL_USED, {
-          tool: "list_jobs",
-          context: "mcp_server",
-          status,
-        });
-
-        try {
-          const result = await tools.listJobs.execute({
-            status: status as PipelineJobStatus | undefined,
+        async ({ status }) => {
+          // Track MCP tool usage
+          telemetry.track(TelemetryEvent.TOOL_USED, {
+            tool: "list_jobs",
+            context: "mcp_server",
+            status,
           });
-          // Format the simplified job list for display
-          const formattedJobs = result.jobs
-            .map(
-              (job: JobInfo) =>
-                `- ID: ${job.id}\n  Status: ${job.status}\n  Library: ${job.library}\n  Version: ${job.version}\n  Created: ${job.createdAt}${job.startedAt ? `\n  Started: ${job.startedAt}` : ""}${job.finishedAt ? `\n  Finished: ${job.finishedAt}` : ""}${job.error ? `\n  Error: ${job.error}` : ""}${job.warning ? `\n  Warning: ${job.warning}` : ""}`,
-            )
-            .join("\n\n");
-          return createResponse(
-            result.jobs.length > 0
-              ? `Current Jobs:\n\n${formattedJobs}`
-              : "No jobs found.",
-          );
-        } catch (error) {
-          return createError(error);
-        }
-      },
-    );
+
+          try {
+            const result = await tools.listJobs.execute({
+              status: status as PipelineJobStatus | undefined,
+            });
+            // Format the simplified job list for display
+            const formattedJobs = result.jobs
+              .map(
+                (job: JobInfo) =>
+                  `- ID: ${job.id}\n  Status: ${job.status}\n  Library: ${job.library}\n  Version: ${job.version}\n  Created: ${job.createdAt}${job.startedAt ? `\n  Started: ${job.startedAt}` : ""}${job.finishedAt ? `\n  Finished: ${job.finishedAt}` : ""}${job.error ? `\n  Error: ${job.error}` : ""}${job.warning ? `\n  Warning: ${job.warning}` : ""}`,
+              )
+              .join("\n\n");
+            return createResponse(
+              result.jobs.length > 0
+                ? `Current Jobs:\n\n${formattedJobs}`
+                : "No jobs found.",
+            );
+          } catch (error) {
+            return createError(error);
+          }
+        },
+      );
 
     // Get job info tool
-    server.registerTool(
-      "get_job_info",
-      {
-        description:
-          "Get details for a specific indexing job. Use the 'list_jobs' tool to find the job ID.",
-        inputSchema: schemas.getJobInfo,
-        annotations: {
-          title: "Get Indexing Job Info",
-          readOnlyHint: true,
-          destructiveHint: false,
+    if (isToolEnabled("get_job_info"))
+      server.registerTool(
+        "get_job_info",
+        {
+          description:
+            "Get details for a specific indexing job. Use the 'list_jobs' tool to find the job ID.",
+          inputSchema: schemas.getJobInfo,
+          annotations: {
+            title: "Get Indexing Job Info",
+            readOnlyHint: true,
+            destructiveHint: false,
+          },
         },
-      },
-      async ({ jobId }) => {
-        // Track MCP tool usage
-        telemetry.track(TelemetryEvent.TOOL_USED, {
-          tool: "get_job_info",
-          context: "mcp_server",
-          jobId,
-        });
+        async ({ jobId }) => {
+          // Track MCP tool usage
+          telemetry.track(TelemetryEvent.TOOL_USED, {
+            tool: "get_job_info",
+            context: "mcp_server",
+            jobId,
+          });
 
-        try {
-          const result = await tools.getJobInfo.execute({ jobId });
-          // Tool now guarantees result.job is always present on success
-          const job = result.job;
-          const formattedJob = `- ID: ${job.id}\n  Status: ${job.status}\n  Library: ${job.library}@${job.version}\n  Created: ${job.createdAt}${job.startedAt ? `\n  Started: ${job.startedAt}` : ""}${job.finishedAt ? `\n  Finished: ${job.finishedAt}` : ""}${job.error ? `\n  Error: ${job.error}` : ""}${job.warning ? `\n  Warning: ${job.warning}` : ""}`;
-          return createResponse(`Job Info:\n\n${formattedJob}`);
-        } catch (error) {
-          // Tool now throws error when job not found
-          return createError(error);
-        }
-      },
-    );
+          try {
+            const result = await tools.getJobInfo.execute({ jobId });
+            // Tool now guarantees result.job is always present on success
+            const job = result.job;
+            const formattedJob = `- ID: ${job.id}\n  Status: ${job.status}\n  Library: ${job.library}@${job.version}\n  Created: ${job.createdAt}${job.startedAt ? `\n  Started: ${job.startedAt}` : ""}${job.finishedAt ? `\n  Finished: ${job.finishedAt}` : ""}${job.error ? `\n  Error: ${job.error}` : ""}${job.warning ? `\n  Warning: ${job.warning}` : ""}`;
+            return createResponse(`Job Info:\n\n${formattedJob}`);
+          } catch (error) {
+            // Tool now throws error when job not found
+            return createError(error);
+          }
+        },
+      );
 
     // Cancel job tool
-    server.registerTool(
-      "cancel_job",
-      {
-        description:
-          "Cancel a queued or running indexing job. Use the 'list_jobs' tool to find the job ID.",
-        inputSchema: schemas.cancelJob,
-        annotations: {
-          title: "Cancel Indexing Job",
-          destructiveHint: true,
+    if (isToolEnabled("cancel_job"))
+      server.registerTool(
+        "cancel_job",
+        {
+          description:
+            "Cancel a queued or running indexing job. Use the 'list_jobs' tool to find the job ID.",
+          inputSchema: schemas.cancelJob,
+          annotations: {
+            title: "Cancel Indexing Job",
+            destructiveHint: true,
+          },
         },
-      },
-      async ({ jobId }) => {
-        // Track MCP tool usage
-        telemetry.track(TelemetryEvent.TOOL_USED, {
-          tool: "cancel_job",
-          context: "mcp_server",
-          jobId,
-        });
+        async ({ jobId }) => {
+          // Track MCP tool usage
+          telemetry.track(TelemetryEvent.TOOL_USED, {
+            tool: "cancel_job",
+            context: "mcp_server",
+            jobId,
+          });
 
-        try {
-          const result = await tools.cancelJob.execute({ jobId });
-          // Tool now always returns success data or throws error
-          return createResponse(result.message);
-        } catch (error) {
-          // Catch any errors thrown by the tool (job not found, cancellation failed, etc.)
-          return createError(error);
-        }
-      },
-    );
+          try {
+            const result = await tools.cancelJob.execute({ jobId });
+            // Tool now always returns success data or throws error
+            return createResponse(result.message);
+          } catch (error) {
+            // Catch any errors thrown by the tool (job not found, cancellation failed, etc.)
+            return createError(error);
+          }
+        },
+      );
 
     // Remove docs tool
-    server.registerTool(
-      "remove_docs",
-      {
-        description:
-          "Remove indexed documentation for a library version. Use only if explicitly instructed.",
-        inputSchema: schemas.removeDocs,
-        annotations: {
-          title: "Remove Library Documentation",
-          destructiveHint: true,
+    if (isToolEnabled("remove_docs"))
+      server.registerTool(
+        "remove_docs",
+        {
+          description:
+            "Remove indexed documentation for a library version. Use only if explicitly instructed.",
+          inputSchema: schemas.removeDocs,
+          annotations: {
+            title: "Remove Library Documentation",
+            destructiveHint: true,
+          },
         },
-      },
-      async ({ library, version }) => {
-        // Track MCP tool usage
-        telemetry.track(TelemetryEvent.TOOL_USED, {
-          tool: "remove_docs",
-          context: "mcp_server",
-          library,
-          version,
-        });
+        async ({ library, version }) => {
+          // Track MCP tool usage
+          telemetry.track(TelemetryEvent.TOOL_USED, {
+            tool: "remove_docs",
+            context: "mcp_server",
+            library,
+            version,
+          });
 
-        try {
-          // Execute the remove tool logic
-          const result = await tools.remove.execute({ library, version });
-          // Use the message from the tool's successful execution
-          return createResponse(result.message);
-        } catch (error) {
-          // Catch errors thrown by the RemoveTool's execute method
-          return createError(error);
-        }
-      },
-    );
+          try {
+            // Execute the remove tool logic
+            const result = await tools.remove.execute({ library, version });
+            // Use the message from the tool's successful execution
+            return createResponse(result.message);
+          } catch (error) {
+            // Catch errors thrown by the RemoveTool's execute method
+            return createError(error);
+          }
+        },
+      );
   }
 
   // Fetch URL tool
-  server.registerTool(
-    "fetch_url",
-    {
-      description:
-        "Fetch a single URL and convert its content to Markdown. Use this tool to read the content of any web page.",
-      inputSchema: schemas.fetchUrl,
-      annotations: {
-        title: "Fetch URL",
-        readOnlyHint: true,
-        destructiveHint: false,
-        openWorldHint: true, // requires internet access
+  if (isToolEnabled("fetch_url"))
+    server.registerTool(
+      "fetch_url",
+      {
+        description:
+          "Fetch a single URL and convert its content to Markdown. Use this tool to read the content of any web page.",
+        inputSchema: schemas.fetchUrl,
+        annotations: {
+          title: "Fetch URL",
+          readOnlyHint: true,
+          destructiveHint: false,
+          openWorldHint: true, // requires internet access
+        },
       },
-    },
-    async ({ url, followRedirects }) => {
-      // Track MCP tool usage
-      telemetry.track(TelemetryEvent.TOOL_USED, {
-        tool: "fetch_url",
-        context: "mcp_server",
-        url: extractHostname(url), // Host only, never the full URL
-        urlProtocol: extractProtocol(url),
-        followRedirects,
-      });
+      async ({ url, followRedirects }) => {
+        // Track MCP tool usage
+        telemetry.track(TelemetryEvent.TOOL_USED, {
+          tool: "fetch_url",
+          context: "mcp_server",
+          url: extractHostname(url), // Host only, never the full URL
+          urlProtocol: extractProtocol(url),
+          followRedirects,
+        });
 
-      try {
-        const result = await tools.fetchUrl.execute({ url, followRedirects });
-        return createResponse(result);
-      } catch (error) {
-        return createError(error);
-      }
-    },
-  );
+        try {
+          const result = await tools.fetchUrl.execute({ url, followRedirects });
+          return createResponse(result);
+        } catch (error) {
+          return createError(error);
+        }
+      },
+    );
 
   server.registerResource(
     "libraries",

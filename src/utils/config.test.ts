@@ -174,6 +174,15 @@ describe("loadConfig", () => {
         cli: ["serverInstructionsFile", "/from/cli.md"],
       },
       {
+        setting: "server.disabledTools",
+        file: ["fetch_url"],
+        env: [
+          "DOCS_MCP_SERVER_DISABLED_TOOLS",
+          '["fetch_url", "list_jobs"]',
+          ["fetch_url", "list_jobs"],
+        ],
+      },
+      {
         setting: "server.heartbeatMs",
         file: 15000,
         env: ["DOCS_MCP_SERVER_HEARTBEAT_MS", "20000", 20000],
@@ -231,6 +240,7 @@ describe("loadConfig", () => {
       ["DOCS_MCP_SERVER_TITLE", "server.title", undefined],
       ["DOCS_MCP_SERVER_INSTRUCTIONS", "server.instructions", undefined],
       ["DOCS_MCP_SERVER_INSTRUCTIONS_FILE", "server.instructionsFile", undefined],
+      ["DOCS_MCP_SERVER_DISABLED_TOOLS", "server.disabledTools", []],
     ];
 
     for (const [name, setting, expected] of cases) {
@@ -253,6 +263,7 @@ describe("loadConfig", () => {
       ["server.title", undefined],
       ["server.instructions", undefined],
       ["server.instructionsFile", undefined],
+      ["server.disabledTools", []],
       ["server.publicOrigin", undefined],
       ["server.allowedOrigins", []],
       ["assembly.maxParentChainDepth", 10],
