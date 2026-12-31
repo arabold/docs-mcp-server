@@ -405,6 +405,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     urls: string[],
     item: QueueItem,
     options: ScraperOptions,
+    { checkScope = false }: { checkScope?: boolean } = {},
   ): Promise<boolean> {
     if (urls.some((url) => this.isRequestedRoot({ ...item, url }, options))) {
       return false;
@@ -414,7 +415,25 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     const judge = async (): Promise<LinkRejection | null> => {
       let rejection: LinkRejection | null = null;
       for (const url of urls) {
-        rejection = await this.getExclusion(url, options, context);
+        let scopeRejection = checkScope
+          ? this.getScopeRejection(url, options, context)
+          : null;
+        if (scopeRejection?.check === "scope" && this.redirectedStartUrl !== undefined) {
+          try {
+            if (
+              isInScope(
+                this.redirectedStartUrl,
+                new URL(url),
+                options.scope ?? "subpages",
+              )
+            ) {
+              scopeRejection = null;
+            }
+          } catch {
+            // Keep the scope rejection for unparseable URLs
+          }
+        }
+        rejection = scopeRejection ?? (await this.getExclusion(url, options, context));
         if (!rejection) {
           return null;
         }
@@ -812,7 +831,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
       if (
         !this.isRequestedRoot(item, options) &&
         !storedUrls.includes(item.url) &&
-        (await this.isStoredPageExcluded(storedUrls, item, options))
+        (await this.isStoredPageExcluded(storedUrls, item, options, { checkScope: true }))
       ) {
         throwIfCrawlAborted();
         logger.debug(`Redirect target excluded by the scrape options: ${finalUrl}`);
