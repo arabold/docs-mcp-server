@@ -511,6 +511,29 @@ describe("WebScraperStrategy", () => {
       expect(siblingwiseWarnings()).toEqual([]);
     });
 
+    it("keeps redirected child pages inside redirectedStartUrl scope while excluding out-of-scope redirects", async () => {
+      site
+        .redirect("/docs", "/en/docs")
+        .page("/en/docs", html("Docs", ["/docs/a", "/docs/b", "/docs/c", "/docs/jump"]))
+        .redirect("/docs/a", "/en/docs/a")
+        .page("/en/docs/a", html("A"))
+        .redirect("/docs/b", "/en/docs/b")
+        .page("/en/docs/b", html("B"))
+        .redirect("/docs/c", "/en/docs/c")
+        .page("/en/docs/c", html("C"))
+        .redirect("/docs/jump", "/outside/page")
+        .page("/outside/page", html("Outside"));
+
+      const events = await crawl({ url: `${ROOT}docs`, scope: "subpages" });
+
+      expect(storedUrls(events)).toEqual([
+        `${ROOT}en/docs`,
+        `${ROOT}en/docs/a`,
+        `${ROOT}en/docs/b`,
+        `${ROOT}en/docs/c`,
+      ]);
+    });
+
     it("resolves relative links against the URL the start page redirected to", async () => {
       // learn.microsoft.com answers its section URLs this way.
       const start = "/en-us/azure/bot-service";

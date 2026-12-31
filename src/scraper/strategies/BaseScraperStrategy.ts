@@ -415,9 +415,25 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
     const judge = async (): Promise<LinkRejection | null> => {
       let rejection: LinkRejection | null = null;
       for (const url of urls) {
-        rejection =
-          (checkScope ? this.getScopeRejection(url, options, context) : null) ??
-          (await this.getExclusion(url, options, context));
+        let scopeRejection = checkScope
+          ? this.getScopeRejection(url, options, context)
+          : null;
+        if (scopeRejection?.check === "scope" && this.redirectedStartUrl !== undefined) {
+          try {
+            if (
+              isInScope(
+                this.redirectedStartUrl,
+                new URL(url),
+                options.scope ?? "subpages",
+              )
+            ) {
+              scopeRejection = null;
+            }
+          } catch {
+            // Keep the scope rejection for unparseable URLs
+          }
+        }
+        rejection = scopeRejection ?? (await this.getExclusion(url, options, context));
         if (!rejection) {
           return null;
         }
