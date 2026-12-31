@@ -24,6 +24,18 @@ import { GitHubWikiProcessor } from "./GitHubWikiProcessor";
 import { resolveGitHubAuth } from "./github-auth";
 import { isIndexableRepositoryFile } from "./repositoryFiles";
 
+/**
+ * Tells whether a URL is on GitHub. Accepts the exact host or a true subdomain
+ * only: a substring test would also admit github.com.evil.example and
+ * notgithub.com.
+ *
+ * @param url The URL to check.
+ * @returns True when the URL's host is GitHub.
+ */
+function isGitHubHost(url: URL): boolean {
+  return url.hostname === "github.com" || url.hostname.endsWith(".github.com");
+}
+
 /** Removes leading and trailing slashes from a repository path. */
 function trimSlashes(value: string): string {
   return value.replace(/^\/+|\/+$/g, "");
@@ -402,13 +414,12 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
 
     // Delegate to wiki processor for wiki URLs
     // Use precise pattern matching: /owner/repo/wiki or /owner/repo/wiki/
-    try {
-      const parsedUrl = new URL(item.url);
-      if (/^\/[^/]+\/[^/]+\/wiki($|\/)/.test(parsedUrl.pathname)) {
-        return await this.wikiProcessor.process(item, options, headers, signal);
-      }
-    } catch {
-      // If URL parsing fails, fall through to other handlers
+    const itemUrl = URL.canParse(item.url) ? new URL(item.url) : null;
+    if (itemUrl && /^\/[^/]+\/[^/]+\/wiki($|\/)/.test(itemUrl.pathname)) {
+      // A refresh of a version with several sources also brings the wiki pages
+      // of other sites here. The headers are meant for GitHub only.
+      const wikiHeaders = isGitHubHost(itemUrl) ? headers : {};
+      return await this.wikiProcessor.process(item, options, wikiHeaders, signal);
     }
 
     // For the main repository URL (depth 0), perform discovery
@@ -503,10 +514,9 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
     signal?: AbortSignal,
   ): Promise<ScrapeSummary> {
     const url = new URL(options.url);
-    // Exact host or a true subdomain only: a substring test would also admit
-    // github.com.evil.example and notgithub.com, and this gate decides whether
-    // GitHub auth headers are attached to the scrape's requests.
-    if (url.hostname !== "github.com" && !url.hostname.endsWith(".github.com")) {
+    // This gate decides whether GitHub auth headers are attached to the
+    // scrape's requests.
+    if (!isGitHubHost(url)) {
       throw new Error("URL must be a GitHub URL");
     }
 
