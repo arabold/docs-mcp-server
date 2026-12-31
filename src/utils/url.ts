@@ -201,6 +201,17 @@ export function stripMarkdownExtension(url: string): string {
 }
 
 /**
+ * Escapes the characters of a file path that a URL reads as syntax, so a file
+ * below `C#/` keeps its whole path. Leaves the other characters to the URL class.
+ *
+ * @param filePath The path of a file or folder, not yet percent-encoded.
+ * @returns The path with `%`, `#` and `?` percent-encoded.
+ */
+export function escapeFilePath(filePath: string): string {
+  return filePath.replace(/[%#?]/g, (char) => encodeURIComponent(char));
+}
+
+/**
  * Returns a URL without the user name and password it may carry, for logs and messages.
  *
  * @param url - The URL to show.

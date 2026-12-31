@@ -54,7 +54,7 @@ describe("GitHub scraping E2E", () => {
       { type: "application/json" },
     );
     for (const path of paths) {
-      raw.page(`/owner/repo/${branch}/${path}`, `# ${path}\n\nThe text of ${path}.`, {
+      raw.page(`/owner/repo/${branch}/${encodeURI(path)}`, `# ${path}\n\nThe text of ${path}.`, {
         type: "text/plain",
       });
     }
@@ -221,7 +221,7 @@ describe("GitHub scraping E2E", () => {
     const job = await h.scrape({ url: REPO_URL });
 
     expect(job.status, job.errorMessage ?? undefined).toBe(PipelineJobStatus.COMPLETED);
-    expect(await listedUrls()).toEqual([`${REPO_URL}/blob/main/docs/100%.md`]);
+    expect(await listedUrls()).toEqual([`${REPO_URL}/blob/main/docs/100%25.md`]);
   });
 
   it("deletes a stored file that a new exclude pattern matches by its repository path", async () => {

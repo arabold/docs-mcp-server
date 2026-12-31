@@ -1,4 +1,5 @@
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
+import { escapeFilePath } from "../../utils/url";
 
 /** Text-based file extensions recognized for git repository scraping. */
 const TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -250,6 +251,8 @@ export function isIndexableRepositoryFile(filePath: string): boolean {
     hasDocumentExtension ||
     hasCompoundExtension ||
     isCommonTextFile ||
-    MimeTypeUtils.detectMimeTypeFromPath(filePath)?.startsWith("text/") === true
+    MimeTypeUtils.detectMimeTypeFromPath(escapeFilePath(filePath))?.startsWith(
+      "text/",
+    ) === true
   );
 }

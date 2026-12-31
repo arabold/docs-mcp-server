@@ -6,7 +6,7 @@ import { type ArchiveAdapter, getArchiveAdapter } from "../../utils/archive";
 import type { AppConfig } from "../../utils/config";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
-import type { UrlNormalizerOptions } from "../../utils/url";
+import { escapeFilePath, type UrlNormalizerOptions } from "../../utils/url";
 import { FileFetcher } from "../fetcher";
 import { FetchStatus, type RawContent } from "../fetcher/types";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
@@ -40,7 +40,7 @@ function compareCodePoints(a: string, b: string): number {
 function toFileUrl(filePath: string): string {
   // Constructed with the URL class for proper encoding, then forced to an
   // empty host so the URL always reads `file:///...`.
-  const url = new URL(`file://${filePath.replace(/\\/g, "/")}`);
+  const url = new URL(`file://${escapeFilePath(filePath.replace(/\\/g, "/"))}`);
   if (url.hostname !== "") {
     url.pathname = `/${url.hostname}${url.pathname}`;
     url.hostname = "";
@@ -526,7 +526,8 @@ export class LocalFileStrategy extends BaseScraperStrategy {
 
       // Detect mime type based on inner filename using MimeTypeUtils for consistent detection
       const mimeType =
-        MimeTypeUtils.detectMimeTypeFromPath(innerPath) || "application/octet-stream";
+        MimeTypeUtils.detectMimeTypeFromPath(escapeFilePath(innerPath)) ||
+        "application/octet-stream";
 
       const rawContent: RawContent = {
         source: item.url,

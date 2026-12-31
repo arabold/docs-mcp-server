@@ -2,6 +2,7 @@ import type { ProgressCallback } from "../../types";
 import type { AppConfig } from "../../utils/config";
 import { ChallengeError, HttpStatusError, ScraperError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
+import { escapeFilePath } from "../../utils/url";
 import { HttpFetcher } from "../fetcher";
 import { FetchStatus } from "../fetcher/types";
 import type {
@@ -457,7 +458,7 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
       // These are user-friendly, clickable URLs that work outside the system
       const fileUrls = fileItems.map(
         (treeItem) =>
-          `https://github.com/${owner}/${repo}/blob/${resolvedBranch}/${treeItem.path}`,
+          `https://github.com/${owner}/${repo}/blob/${resolvedBranch}/${escapeFilePath(treeItem.path)}`,
       );
 
       discoveredLinks.push(...fileUrls);
