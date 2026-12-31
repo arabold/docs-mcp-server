@@ -209,6 +209,14 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     return MimeTypeUtils.isMarkdown(mimeType) || mimeType === "text/plain";
   }
 
+  private hasNonEmptyBody(rawContent: RawContent): boolean {
+    const body =
+      typeof rawContent.content === "string"
+        ? rawContent.content
+        : rawContent.content.toString("utf-8");
+    return body.trim().length > 0;
+  }
+
   private isMarkdownUrl(url: string): boolean {
     // Pathname only, for the reason `canProcessDiscoveredLink` documents: given a
     // whole URL the detector reads the host's suffix as an extension, and `.md`
@@ -301,7 +309,8 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       const markdownContent = await this.fetcher.fetch(markdownVariantUrl, fetchOptions);
       if (
         markdownContent.status === FetchStatus.SUCCESS &&
-        this.isAcceptableMarkdownVariant(markdownContent)
+        this.isAcceptableMarkdownVariant(markdownContent) &&
+        this.hasNonEmptyBody(markdownContent)
       ) {
         logger.debug(
           `llms.txt Markdown URL preference succeeded: ${item.url} -> ${markdownVariantUrl}`,
