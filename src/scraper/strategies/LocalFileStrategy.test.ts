@@ -1,6 +1,8 @@
+import { Readable } from "node:stream";
 import { vol } from "memfs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProgressCallback } from "../../types";
+import * as archiveUtils from "../../utils/archive";
 import { loadConfig } from "../../utils/config";
 import { FetchStatus } from "../fetcher/types";
 import {
@@ -9,7 +11,7 @@ import {
   type ScraperOptions,
   type ScraperProgressEvent,
 } from "../types";
-import { LocalFileStrategy } from "./LocalFileStrategy";
+import { isUnsafeArchivePath, LocalFileStrategy } from "./LocalFileStrategy";
 
 /**
  * Progress events that produced stored content.
@@ -577,6 +579,77 @@ describe("LocalFileStrategy", () => {
     expect(storedCalls(progressCallback).map(([event]) => event.currentUrl)).toEqual([
       "file:///docs/index.html",
       "file:///docs/sub/index.html",
+    ]);
+  });
+
+  it("blocks Zip-Slip traversal segments while indexing archive entries with '..' in names", async () => {
+    expect(isUnsafeArchivePath("a..b.md")).toBe(false);
+    expect(isUnsafeArchivePath("v1..v2/notes.md")).toBe(false);
+    expect(isUnsafeArchivePath("../escape.md")).toBe(true);
+    expect(isUnsafeArchivePath("sub/../../escape.md")).toBe(true);
+    expect(isUnsafeArchivePath("sub\\..\\escape.md")).toBe(true);
+    expect(isUnsafeArchivePath("C:\\escape.md")).toBe(true);
+
+    const entries: Record<string, string> = {
+      "ok.md": "# Ok\n\nNormal entry.",
+      "a..b.md": "# Dots\n\nFilename with consecutive dots.",
+      "v1..v2/notes.md": "# Range\n\nDirectory with consecutive dots.",
+      "../escape.md": "# Escape\n\nMust be skipped.",
+    };
+
+    vol.fromJSON({ "/arch/dots.zip": "PK\x03\x04" }, "/");
+
+    const adapterSpy = vi
+      .spyOn(archiveUtils, "getArchiveAdapter")
+      .mockImplementation(async (filePath: string) => {
+        if (filePath !== "/arch/dots.zip") {
+          return null;
+        }
+        return {
+          async *listEntries() {
+            for (const [entryPath, body] of Object.entries(entries)) {
+              yield { path: entryPath, type: "file" as const, size: body.length };
+            }
+          },
+          async getContent(entryPath: string) {
+            const body = entries[entryPath];
+            if (body === undefined) {
+              throw new Error(`Missing entry: ${entryPath}`);
+            }
+            return Buffer.from(body, "utf-8");
+          },
+          async getStream(entryPath: string) {
+            const body = entries[entryPath];
+            if (body === undefined) {
+              throw new Error(`Missing entry: ${entryPath}`);
+            }
+            return Readable.from([Buffer.from(body, "utf-8")]);
+          },
+          async close() {},
+        };
+      });
+
+    const strategy = new LocalFileStrategy(appConfig);
+    const progressCallback = vi.fn<ProgressCallback<ScraperProgressEvent>>();
+    try {
+      await strategy.scrape(
+        {
+          url: "file:///arch/dots.zip",
+          library: "dots",
+          version: "1.0",
+          maxPages: 10,
+          maxDepth: 2,
+        },
+        progressCallback,
+      );
+    } finally {
+      adapterSpy.mockRestore();
+    }
+
+    expect(storedCalls(progressCallback).map(([event]) => event.currentUrl)).toEqual([
+      "file:///arch/dots.zip/ok.md",
+      "file:///arch/dots.zip/a..b.md",
+      "file:///arch/dots.zip/v1..v2/notes.md",
     ]);
   });
 });

@@ -511,6 +511,29 @@ describe("WebScraperStrategy", () => {
       expect(siblingwiseWarnings()).toEqual([]);
     });
 
+    it("keeps redirected child pages inside redirectedStartUrl scope while excluding out-of-scope redirects", async () => {
+      site
+        .redirect("/docs", "/en/docs")
+        .page("/en/docs", html("Docs", ["/docs/a", "/docs/b", "/docs/c", "/docs/jump"]))
+        .redirect("/docs/a", "/en/docs/a")
+        .page("/en/docs/a", html("A"))
+        .redirect("/docs/b", "/en/docs/b")
+        .page("/en/docs/b", html("B"))
+        .redirect("/docs/c", "/en/docs/c")
+        .page("/en/docs/c", html("C"))
+        .redirect("/docs/jump", "/outside/page")
+        .page("/outside/page", html("Outside"));
+
+      const events = await crawl({ url: `${ROOT}docs`, scope: "subpages" });
+
+      expect(storedUrls(events)).toEqual([
+        `${ROOT}en/docs`,
+        `${ROOT}en/docs/a`,
+        `${ROOT}en/docs/b`,
+        `${ROOT}en/docs/c`,
+      ]);
+    });
+
     it("resolves relative links against the URL the start page redirected to", async () => {
       // learn.microsoft.com answers its section URLs this way.
       const start = "/en-us/azure/bot-service";
@@ -658,6 +681,37 @@ describe("WebScraperStrategy", () => {
       expect(pages()).toEqual(["/docs/", "/docs/page"]);
     });
 
+    it("seeds parsed index links when llms.txt itself is the start URL", async () => {
+      site
+        .page("/llms.txt", llmsTxt(`${ROOT}alpha.html`, `${ROOT}beta.md`), MARKDOWN)
+        .notFound("/alpha.html.md")
+        .page("/alpha.html", html("Alpha"))
+        .page("/beta.md", "# Beta\n\nBody.", MARKDOWN);
+
+      const events = await crawl({ url: `${ROOT}llms.txt`, maxDepth: 0 });
+
+      expect(storedUrls(events)).toEqual([`${ROOT}alpha.html`, `${ROOT}beta`]);
+      const llmsEvent = events.find((event) => event.currentUrl === `${ROOT}llms.txt`);
+      expect(llmsEvent?.outcome).toBe(PageOutcome.Empty);
+      expect(llmsEvent?.emptyPage).toBeUndefined();
+    });
+
+    it("anchors subpages scope to the parent directory when a nested llms.txt is the start URL", async () => {
+      site
+        .page(
+          "/docs/llms.txt",
+          llmsTxt(`${ROOT}docs/guide`, `${ROOT}outside/page`),
+          MARKDOWN,
+        )
+        .notFound("/docs/guide/index.html.md")
+        .page("/docs/guide", html("Guide"))
+        .page("/outside/page", html("Outside"));
+
+      const events = await crawl({ url: `${ROOT}docs/llms.txt`, maxDepth: 0 });
+
+      expect(storedUrls(events)).toEqual([`${ROOT}docs/guide`]);
+    });
+
     it("never follows a link to an llms-*.txt companion, from a page or from llms.txt", async () => {
       site
         .page(
@@ -718,6 +772,37 @@ describe("WebScraperStrategy", () => {
           .soft(pages(), label)
           .toEqual(["/", "/docs/page.html.md", "/docs/page.html"]);
         expect.soft(storedUrls(events), label).toEqual([ROOT, `${ROOT}docs/page.html`]);
+        endCase(label);
+      }
+    });
+
+    it("falls back to the page when its Markdown variant has an empty or whitespace-only body", async () => {
+      const cases = [
+        { label: "empty text/plain variant", body: "", type: "text/plain" },
+        {
+          label: "whitespace-only text/markdown variant",
+          body: "   \n\t  ",
+          type: "text/markdown",
+        },
+      ];
+
+      for (const { label, body, type } of cases) {
+        site
+          .page("/", html("Root"))
+          .page("/llms.txt", llmsTxt(`${ROOT}docs/guide`), MARKDOWN)
+          .page("/docs/guide/index.html.md", body, { type })
+          .page("/docs/guide", html("Guide"));
+
+        const events = await crawl({ maxDepth: 0 });
+
+        expect
+          .soft(pages(), label)
+          .toEqual(["/", "/docs/guide/index.html.md", "/docs/guide"]);
+        expect.soft(eventFor(events, `${ROOT}docs/guide`)?.result, label).toMatchObject({
+          url: `${ROOT}docs/guide`,
+          contentUrl: undefined,
+          title: "Guide",
+        });
         endCase(label);
       }
     });
@@ -808,6 +893,57 @@ describe("WebScraperStrategy", () => {
       const events = await crawl({ maxDepth: 0 });
 
       expect(storedUrls(events)).toEqual([ROOT, `${ROOT}guide`]);
+    });
+
+    it("stops llms.txt discovery at the first HTTP 429 without probing later candidates", async () => {
+      site
+        .page("/docs/page.html", html("Page"))
+        .respond(
+          "/docs/llms.txt",
+          () =>
+            new Response("Too Many Requests", {
+              status: 429,
+              headers: { "retry-after": "1000" },
+            }),
+        )
+        .page("/llms.txt", llmsTxt(`${ROOT}docs/other.html`), MARKDOWN);
+
+      const strategy = new WebScraperStrategy(config);
+      const probe = await strategy.probeLlmsTxt(
+        `${ROOT}docs/page.html`,
+        `${ROOT}docs/page.html`,
+        opts({ url: `${ROOT}docs/page.html`, maxPages: 1, maxDepth: 0 }),
+      );
+
+      expect(probe).toBeNull();
+      expect(probes()).toEqual(["/docs/llms.txt"]);
+    });
+
+    it("does not retry or fall back to a browser on HTTP 429 during llms.txt discovery", async () => {
+      const retryConfig: AppConfig = {
+        ...config,
+        scraper: {
+          ...config.scraper,
+          fetcher: { ...config.scraper.fetcher, maxRetries: 3 },
+        },
+      };
+      site.respond(
+        "/llms.txt",
+        () =>
+          new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "1000" },
+          }),
+      );
+      const strategy = new WebScraperStrategy(retryConfig);
+      const probe = await strategy.probeLlmsTxt(
+        `${ROOT}docs/page.html`,
+        `${ROOT}docs/page.html`,
+        opts({ url: `${ROOT}docs/page.html`, maxPages: 1, maxDepth: 0 }),
+      );
+
+      expect(probe).toBeNull();
+      expect(probes()).toEqual(["/docs/llms.txt", "/llms.txt"]);
     });
   });
 

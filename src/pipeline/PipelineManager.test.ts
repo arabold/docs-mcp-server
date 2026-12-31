@@ -241,6 +241,14 @@ describe("PipelineManager", () => {
     } = {},
   ): Promise<number> {
     const versionId = await store.ensureVersion({ library, version });
+    if (seed.options !== null) {
+      await store.storeScraperOptions(versionId, {
+        ...scrapeOptions(library, version),
+        ...seed.options,
+      });
+    }
+    // The scrape cleared the version before it stored the pages
+    await store.removeAllDocumentsByVersionId(versionId);
     for (const page of seed.pages ?? []) {
       await store.addEmptyPage(library, version, page.depth, {
         url: page.url,
@@ -250,12 +258,6 @@ describe("PipelineManager", () => {
         contentType: "text/html",
         etag: page.etag,
         lastModified: null,
-      });
-    }
-    if (seed.options !== null) {
-      await store.storeScraperOptions(versionId, {
-        ...scrapeOptions(library, version),
-        ...seed.options,
       });
     }
     await store.updateVersionStatus(versionId, status);
@@ -1145,7 +1147,7 @@ describe("PipelineManager", () => {
       );
     });
 
-    it("rejects a version without pages, naming the library as it is stored", async () => {
+    it("rejects an empty version without a stored source, using its stored name", async () => {
       const cases = [
         { stored: "libA", requested: "libA", version: "1.0", message: "libA@1.0" },
         { stored: "libB", requested: "libB", version: undefined, message: "libB@latest" },
@@ -1153,7 +1155,9 @@ describe("PipelineManager", () => {
       ];
 
       for (const { stored, requested, version, message } of cases) {
-        await seedVersion(stored, version ?? "", VersionStatus.COMPLETED);
+        await seedVersion(stored, version ?? "", VersionStatus.COMPLETED, {
+          options: null,
+        });
 
         await expect
           .soft(manager.enqueueRefreshJob(requested, version), message)
@@ -1161,7 +1165,24 @@ describe("PipelineManager", () => {
       }
     });
 
-    it("re-scrapes a failed or queued version from scratch with its stored options", async () => {
+    it.each([
+      VersionStatus.FAILED,
+      VersionStatus.CANCELLED,
+      VersionStatus.RUNNING,
+      VersionStatus.QUEUED,
+    ])("re-checks every stored page of a %s version without its ETag", async (status) => {
+      await seedVersion("libA", "1.0", status, { pages, options: { maxDepth: 2 } });
+
+      const jobId = await manager.enqueueRefreshJob("libA", "1.0");
+
+      const options = (await manager.getJob(jobId))?.scraperOptions;
+      expect(options).toMatchObject({ url: SOURCE_URL, isRefresh: true, maxDepth: 2 });
+      expect(options?.initialQueue?.map(({ url, etag }) => ({ url, etag }))).toEqual(
+        expect.arrayContaining(pages.map(({ url }) => ({ url, etag: null }))),
+      );
+    });
+
+    it("scrapes a failed or queued version without pages from scratch with its stored options", async () => {
       // A distinct library per case, so no case finds another's job.
       const cases = [
         { library: "libA", status: VersionStatus.FAILED },
@@ -1169,7 +1190,7 @@ describe("PipelineManager", () => {
       ];
 
       for (const { library, status } of cases) {
-        await seedVersion(library, "1.0", status, { pages, options: { maxDepth: 2 } });
+        await seedVersion(library, "1.0", status, { options: { maxDepth: 2 } });
 
         const jobId = await manager.enqueueRefreshJob(library, "1.0");
 
@@ -1189,8 +1210,8 @@ describe("PipelineManager", () => {
       expect(await manager.getJobs()).toEqual([]);
     });
 
-    it("rejects re-scraping a version without stored options", async () => {
-      await seedVersion("libA", "1.0", VersionStatus.FAILED, { options: null });
+    it("rejects refreshing an incomplete version without stored options", async () => {
+      await seedVersion("libA", "1.0", VersionStatus.FAILED, { pages, options: null });
 
       await expect(manager.enqueueRefreshJob("libA", "1.0")).rejects.toThrow(
         "No stored scraper options found for libA@1.0",

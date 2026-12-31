@@ -1,3 +1,36 @@
+# [3.8.0](https://github.com/arabold/docs-mcp-server/compare/v3.7.1...v3.8.0) (2026-12-29)
+
+### Breaking changes
+
+- The `search_docs` MCP tool accepts only a whole number from 1 to 100 as its result limit. Update any client or prompt that passes other values. ([#757](https://github.com/arabold/docs-mcp-server/issues/757), [#754](https://github.com/arabold/docs-mcp-server/issues/754))
+
+### Features
+
+- When an embedding provider rate-limits indexing, the server now pauses, backs off and retries, while search queries fail immediately. You can tune this with the new `embeddings.maxTokensPerMinute` (unset by default) and `embeddings.rateLimitRetryBudgetMs` (default 5 minutes) settings. ([#707](https://github.com/arabold/docs-mcp-server/issues/707), [#706](https://github.com/arabold/docs-mcp-server/issues/706))
+- The new `embeddings.documentRequestParams` and `embeddings.queryRequestParams` settings send extra parameters with document and query requests to the `openai` provider. Changing the document parameters on an existing index prompts you to confirm re-embedding. ([#702](https://github.com/arabold/docs-mcp-server/issues/702), [#701](https://github.com/arabold/docs-mcp-server/issues/701))
+
+### Bug fixes
+
+- The scraper now accepts GitHub clone URLs ending in `.git`. ([#727](https://github.com/arabold/docs-mcp-server/issues/727), [#726](https://github.com/arabold/docs-mcp-server/issues/726))
+- The `fetch_url` tool now reports an HTTP 404 as not found, and distinguishes it from a missing local file. ([#730](https://github.com/arabold/docs-mcp-server/issues/730))
+- Job information now correctly reports a live `totalDiscovered` value of 0, including through `get_job_info`. ([#732](https://github.com/arabold/docs-mcp-server/issues/732))
+- Code scraped from pages such as VitePress, Astro and Hugo sites no longer gains blank lines between lines. ([#749](https://github.com/arabold/docs-mcp-server/issues/749))
+- Task lists from Markdown and HTML pages now keep their checked and unchecked states. ([#743](https://github.com/arabold/docs-mcp-server/issues/743))
+- Code blocks containing code fences now stay intact. Re-scrape already indexed pages to apply the fix. ([#746](https://github.com/arabold/docs-mcp-server/issues/746))
+- Text inside HTML blocks, including complex tables and `<details>` sections, is now searchable. Re-scrape already indexed pages to apply the fix. ([#747](https://github.com/arabold/docs-mcp-server/issues/747))
+- Generic types and tag names such as `Optional<User>` and `<slot>` no longer disappear from page text. Re-scrape already indexed pages to apply the fix. ([#748](https://github.com/arabold/docs-mcp-server/issues/748))
+- Strikethrough formatting is now preserved, including in table cells. ([#745](https://github.com/arabold/docs-mcp-server/issues/745))
+- Refreshing an incomplete version now keeps its stored pages, so a site outage no longer wipes them. Retrying a failed append also leaves previously scraped pages in place. ([#751](https://github.com/arabold/docs-mcp-server/issues/751))
+- `llms.txt` discovery now stops at the first HTTP 429 (too many requests) response. ([#752](https://github.com/arabold/docs-mcp-server/issues/752))
+- The scraper now correctly reads Markdown links that use angle brackets or parentheses, including adjacent links and reference definitions. ([#753](https://github.com/arabold/docs-mcp-server/issues/753))
+- A library with no stored version is now reported as "version not found" rather than as a missing library. ([#760](https://github.com/arabold/docs-mcp-server/issues/760), [#756](https://github.com/arabold/docs-mcp-server/issues/756))
+- Refreshing a completed version with no pages now indexes it again from its stored source and options. ([#759](https://github.com/arabold/docs-mcp-server/issues/759))
+
+### Internal changes
+
+- The search accuracy benchmark now supports selectable suites, run comparisons and separate stores per embedding setup. It also has a new public source-code suite and a refreshed baseline, and test coverage for GitHub clone URLs is broader. ([#700](https://github.com/arabold/docs-mcp-server/issues/700), [#733](https://github.com/arabold/docs-mcp-server/issues/733), [#735](https://github.com/arabold/docs-mcp-server/issues/735), [#736](https://github.com/arabold/docs-mcp-server/issues/736), [#737](https://github.com/arabold/docs-mcp-server/issues/737), [#699](https://github.com/arabold/docs-mcp-server/issues/699))
+- The `axios`, `vite` and `hono` dependencies are updated. ([#758](https://github.com/arabold/docs-mcp-server/issues/758))
+
 ## [3.7.1](https://github.com/arabold/docs-mcp-server/compare/v3.7.0...v3.7.1) (2026-12-21)
 
 ### Bug Fixes

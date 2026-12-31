@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type CorpusSource, isCheckedOut, markCheckedOut } from "./corpus";
+import {
+  type CorpusSource,
+  isCheckedOut,
+  markCheckedOut,
+  sparsePatterns,
+} from "./corpus";
 
 const SOURCE: CorpusSource = {
   library: "vite",
@@ -41,5 +46,20 @@ describe("isCheckedOut", () => {
 
   it("does not reuse a directory without a completed checkout", () => {
     expect(isCheckedOut(dir, SOURCE)).toBe(false);
+  });
+});
+
+describe("sparsePatterns", () => {
+  it("anchors the patterns of a subdirectory at the repository root", () => {
+    expect(sparsePatterns({ ...SOURCE, include: ["**/*.md", "!blog/**"] })).toEqual([
+      "/docs/**/*.md",
+      "!/docs/blog/**",
+    ]);
+  });
+
+  it("anchors the patterns of the repository root at the root", () => {
+    expect(
+      sparsePatterns({ ...SOURCE, root: ".", include: ["README.md", "!**/*_test.go"] }),
+    ).toEqual(["/README.md", "!/**/*_test.go"]);
   });
 });

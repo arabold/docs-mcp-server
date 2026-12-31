@@ -8,9 +8,12 @@ A refresh re-indexes a library version that is already indexed and processes onl
 
 `PipelineManager.enqueueRefreshJob` ([src/pipeline/PipelineManager.ts](../../src/pipeline/PipelineManager.ts)) decides what kind of job to run:
 
-- A library or version that is not indexed, or a version without pages, fails with an error.
-- A version that never completed, because its scrape was interrupted or failed, is scraped again from scratch with its stored options. A refresh follows links only from pages that changed (see [Discovering Pages](#discovering-pages)), so it would never reach the pages an incomplete crawl missed.
-- Any other version gets a refresh job. Its queue holds each stored page with its URL, crawl depth, page ID and ETag. The job reuses the options the version was scraped with, such as headers, URL patterns and scrape mode, and is marked as a refresh, so the worker does not clear the version first.
+- A library or version that is not indexed fails with an error.
+- A completed version with no stored pages runs again from its original source with its saved options. Without a stored source URL, the refresh fails.
+- A completed version with stored pages gets a refresh job. Its queue holds each stored page with its URL, crawl depth, page ID and ETag. The job reuses the options the version was scraped with, such as headers, URL patterns and scrape mode, and is marked as a refresh, so the worker does not clear the version first.
+- A version whose last job failed, was cancelled or was interrupted gets the same refresh job without the ETags, whether that job was a scrape or a refresh. Its stored pages stay, so a refresh that fails while the site is down loses nothing. Every page is fetched in full, because an unchanged page yields no links (see [Discovering Pages](#discovering-pages)) and the refresh would never reach the pages the last job missed.
+- Such a version is scraped from scratch with its stored options when there is nothing to keep: it has no pages, or its pages are those a replacing scrape was enqueued to clear and that scrape never started. The stored options carry a `clearPending` mark from the enqueue of a scrape that clears the version until it has cleared it.
+- If the stored options are those of a scrape that adds to the version (`--no-clean`), that scrape runs again and clears nothing. Its URL and patterns do not fit the version's other pages, so a refresh with them would delete those pages.
 
 The crawl ([src/scraper/strategies/BaseScraperStrategy.ts](../../src/scraper/strategies/BaseScraperStrategy.ts)) starts from that queue and adds the root URL at depth 0 when no stored page has it.
 
@@ -56,6 +59,7 @@ Stored pages enter the queue without passing the filters a crawl applies to the 
 
 - The base strategy applies the include and exclude patterns, including the default exclusions. Exclude globs that start with `**/` are measured from the scrape root. Scope is left out: it is measured from the root after its redirects, which a refresh only knows once the root has been fetched.
 - `GitHubScraperStrategy` matches the patterns against a repository file's path in the repository, measuring `**/` exclude globs from the folder a `/tree/` start URL names. Exclude patterns that name the blob URL apply as well.
+- `GiteaScraperStrategy` does the same for a Gitea or Forgejo repository: patterns judge a file's path in the repository, `**/` exclude globs are measured from the folder a `/src/<kind>/<ref>/<path>` start URL names, and exclude patterns that name the stored URL apply as well. A stored file is requested with its ETag, so an unchanged file answers 304.
 - `LocalFileStrategy` also excludes files inside a folder or archive that an exclude pattern names, such as `**/private`, since a crawl does not enter it. It excludes paths below the crawl root that have a hidden segment unless `scraper.security.fileAccess.includeHidden` is on, and paths that pass through a symlink below the crawl root unless `scraper.security.fileAccess.followSymlinks` is on.
 
 A page whose content came from another URL, such as a Markdown variant, is excluded only when the options admit neither that URL nor the page's own, because the crawl may have admitted it by either. A link that redirects is stored under its target, so a crawl judges the target by the same rule before storing it; otherwise the next refresh would delete what the crawl stored. The start page is never excluded, under the URL the scrape started from or the URL it redirected to. The root is processed first, and other pages wait for it before they are judged, so a redirect is known by then. A refresh reuses the stored options, so a stored page becomes excluded when those options change, when the default exclusions change, or when a file-access setting is turned off.
@@ -70,7 +74,7 @@ Sources with listings read them again on every refresh:
 - A GitHub repository's root reads the repository tree through the GitHub API on every run.
 - A website's `llms.txt` is probed again, as in a scrape.
 
-Stored pages keep the depth they were found at, and a new link gets its parent's depth plus one, so `maxDepth` limits a refresh as it limits a scrape. `maxPages` counts the pages a run stores, so unchanged pages do not use it up.
+Stored pages keep the depth they were found at, and a new link gets its parent's depth plus one, so `maxDepth` limits a refresh as it limits a scrape. `maxPages` counts the pages a run stores, so unchanged pages do not use it up. A refresh without ETags stores every page again: it adds new pages only as long as the stored ones leave room under `maxPages`.
 
 A page that still exists but that nothing links to any more stays indexed, since it is in the queue and answers `304` or `200`.
 

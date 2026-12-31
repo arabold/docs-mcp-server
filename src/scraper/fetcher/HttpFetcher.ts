@@ -270,7 +270,17 @@ export class HttpFetcher implements ContentFetcher {
                 );
               }
 
-              const redirectUrl = new URL(location, currentUrl).href;
+              const parsedRedirectUrl = new URL(location, currentUrl);
+              if (
+                parsedRedirectUrl.protocol !== "http:" &&
+                parsedRedirectUrl.protocol !== "https:"
+              ) {
+                throw new ScraperError(
+                  `Unsupported redirect protocol "${parsedRedirectUrl.protocol}" while fetching ${currentUrl}`,
+                  false,
+                );
+              }
+              const redirectUrl = parsedRedirectUrl.href;
               await this.accessPolicy.assertNetworkUrlAllowed(redirectUrl);
 
               sendCustomHeaders &&= isCustomHeaderTarget(source, redirectUrl);
@@ -321,9 +331,17 @@ export class HttpFetcher implements ContentFetcher {
 
             // Extract Last-Modified header for caching
             const lastModified = response.headers["last-modified"];
-            const lastModifiedISO = lastModified
-              ? new Date(lastModified).toISOString()
-              : undefined;
+            let lastModifiedISO: string | undefined;
+            if (lastModified) {
+              const parsedDate = new Date(lastModified);
+              if (!Number.isNaN(parsedDate.getTime())) {
+                lastModifiedISO = parsedDate.toISOString();
+              } else {
+                logger.debug(
+                  `Ignoring invalid Last-Modified header for ${finalUrl}: ${lastModified}`,
+                );
+              }
+            }
 
             const content = await readStreamToBuffer(response.data, options?.signal);
             bodyConsumed = true;
@@ -461,6 +479,7 @@ export class HttpFetcher implements ContentFetcher {
 
         if (
           attempt < maxRetries &&
+          !(status === 429 && options?.stopOnRateLimit) &&
           (status === undefined || this.retryableStatusCodes.includes(status)) &&
           !this.nonRetryableErrorCodes.includes(code ?? "")
         ) {

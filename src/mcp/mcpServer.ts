@@ -201,7 +201,14 @@ function createToolInputSchemas(config: AppConfig) {
         .optional()
         .describe("Library version (exact or X-Range, optional)."),
       query: z.string().trim().describe("Documentation search query."),
-      limit: z.number().optional().default(5).describe("Maximum number of results."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .default(5)
+        .describe("Maximum number of results (1-100)."),
     }),
     readPage: z.object({
       library: z.string().trim().describe("Library name."),

@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ProgressCallback } from "../../types";
 import type { AppConfig } from "../../utils/config";
+import { ChallengeError, HttpStatusError } from "../../utils/errors";
 import { logger } from "../../utils/logger";
 import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import {
@@ -208,6 +209,14 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     return MimeTypeUtils.isMarkdown(mimeType) || mimeType === "text/plain";
   }
 
+  private hasNonEmptyBody(rawContent: RawContent): boolean {
+    const body =
+      typeof rawContent.content === "string"
+        ? rawContent.content
+        : rawContent.content.toString("utf-8");
+    return body.trim().length > 0;
+  }
+
   private isMarkdownUrl(url: string): boolean {
     // Pathname only, for the reason `canProcessDiscoveredLink` documents: given a
     // whole URL the detector reads the host's suffix as an extension, and `.md`
@@ -300,7 +309,8 @@ export class WebScraperStrategy extends BaseScraperStrategy {
       const markdownContent = await this.fetcher.fetch(markdownVariantUrl, fetchOptions);
       if (
         markdownContent.status === FetchStatus.SUCCESS &&
-        this.isAcceptableMarkdownVariant(markdownContent)
+        this.isAcceptableMarkdownVariant(markdownContent) &&
+        this.hasNonEmptyBody(markdownContent)
       ) {
         logger.debug(
           `llms.txt Markdown URL preference succeeded: ${item.url} -> ${markdownVariantUrl}`,
@@ -373,7 +383,10 @@ export class WebScraperStrategy extends BaseScraperStrategy {
           options,
           signal,
         );
-        const rawContent = await this.fetcher.fetch(candidate, probeOptions);
+        const rawContent = await this.fetcher.fetch(candidate, {
+          ...probeOptions,
+          stopOnRateLimit: true,
+        });
         if (rawContent.status !== FetchStatus.SUCCESS) {
           logger.debug(`llms.txt probe failed for ${candidate}: ${rawContent.status}`);
           continue;
@@ -393,6 +406,13 @@ export class WebScraperStrategy extends BaseScraperStrategy {
         return { url: rawContent.source, result };
       } catch (error) {
         logger.debug(`llms.txt probe failed for ${candidate}: ${error}`);
+        if (
+          (error instanceof HttpStatusError || error instanceof ChallengeError) &&
+          error.statusCode === 429
+        ) {
+          logger.debug(`llms.txt discovery stopped after HTTP 429 for ${candidate}`);
+          return null;
+        }
       }
     }
 
@@ -488,7 +508,24 @@ export class WebScraperStrategy extends BaseScraperStrategy {
     try {
       if (isLlmsTxtUrl(url)) {
         logger.debug(`Skipping llms.txt meta-file: ${url}`);
-        return { url, links: [], status: FetchStatus.SUCCESS };
+        if (this.isRequestedRoot(item, options)) {
+          const scopeAnchor = new URL(this.pendingLlmsTxtProbe?.url ?? url);
+          scopeAnchor.pathname = scopeAnchor.pathname.replace(/\/[^/]*$/, "/");
+          scopeAnchor.search = "";
+          scopeAnchor.hash = "";
+          this.canonicalBaseUrl = scopeAnchor;
+        }
+        const llmsTxtQueueItems = await this.consumePendingLlmsTxtQueueItems(
+          item,
+          options,
+        );
+        return {
+          url,
+          links: [],
+          queueItems: llmsTxtQueueItems,
+          isContainer: true,
+          status: FetchStatus.SUCCESS,
+        };
       }
 
       // Log when processing with ETag for conditional requests

@@ -766,6 +766,25 @@ describe("BaseScraperStrategy", () => {
         { rejection: { check: "exclude", pattern: "**/test/**" }, count: 1 },
       ]);
     });
+
+    it("excludes a redirected child page that lands outside the requested scope", async () => {
+      const docs = "https://example.com/docs/";
+      const outside = "https://example.com/outside/page.html";
+      const run = startCrawl(
+        {
+          [docs]: page([`${docs}jump`]),
+          [`${docs}jump`]: page([], { url: outside }),
+        },
+        { url: docs, scope: "subpages" },
+      );
+
+      const summary = await run.done;
+
+      expect(eventFor(run.events, outside)?.outcome).toBe(PageOutcome.Excluded);
+      expect(summary.rejections).toEqual([
+        { rejection: { check: "scope", scope: "subpages" }, count: 1 },
+      ]);
+    });
   });
 
   describe("progress reporting", () => {

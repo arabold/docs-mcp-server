@@ -38,7 +38,7 @@ Options are environment variables:
 |---|---|
 | `DOCS_ACCURACY_MODES` | Comma list of `fts`, `vector`, `hybrid`. Default: all three. |
 | `DOCS_ACCURACY_LIBRARIES` | Comma list of libraries to score. Compared with the same queries of the baseline. Not allowed when refreshing the baseline. |
-| `DOCS_ACCURACY_REUSE_INDEX` | `1` searches the index of the previous run with the same embedding model and vector dimension instead of re-indexing. A store without a vector for every chunk is indexed again. Use it when only ranking code changed; re-index after splitter or pipeline changes. |
+| `DOCS_ACCURACY_REUSE_INDEX` | `1` searches the index of the previous run with the same embedding model, vector dimension and document request params instead of re-indexing. A store without a vector for every chunk is indexed again. Use it when only ranking code changed; re-index after splitter or pipeline changes. |
 | `DOCS_ACCURACY_CACHE_DIR` | Cache location. Default: `.cache/search-accuracy/` in the repository. Point several worktrees at one directory to share downloads and vectors. |
 | `DOCS_ACCURACY_SUITE` | The suite to run: a directory name under `suites/`. Default: the suite in this directory. See [Suites](#suites). |
 | `DOCS_ACCURACY_RESULTS_DIR` | Where `report.md` and `run.json` are written. Default: `results/` of the suite. Give each run of a comparison its own. |
@@ -58,22 +58,35 @@ search alone, or refresh the baseline.
 A suite is a directory with `corpus.yaml`, `golden.yaml`, `baseline.json` and
 `results/`. This directory is the default suite. Another suite lives in
 `suites/<name>/` and runs with `DOCS_ACCURACY_SUITE=<name>`; it compares with
-its own `baseline.json`, never the default suite's.
+its own `baseline.json`, never the default suite's. `suites/public-code/` is the
+second suite: the source code of four public Java and Go projects (see
+[The public code suite](#the-public-code-suite)).
+
+```bash
+DOCS_ACCURACY_SUITE=public-code DOCS_ACCURACY_MODES=fts npm run evaluate:accuracy   # compare with suites/public-code/baseline.json
+DOCS_ACCURACY_SUITE=public-code npm run evaluate:accuracy:baseline   # rewrite it
+```
 
 A suite other than the default keeps its checkouts and stores under
 `.cache/search-accuracy/suites/<name>/`, so two suites that select different
 files of one repository never overwrite each other's checkout. The default
 suite's checkouts stay directly under the cache root. Embedding vectors are
-keyed by model and text, so every suite shares one embedding cache.
+keyed by model, vector dimension, request params and text, so every suite
+shares one embedding cache.
 
 ## Comparing runs
 
-Each embedding model and vector dimension is an arm, and an arm indexes into a
-store of its own, `store/<model>-<dimension>-<hash>/` in the suite's cache
-directory. A run limited to `fts` uses `store/fts/`. Running arm A, arm B and
-arm A again leaves B's index and vectors alone and embeds nothing the second
-time A runs. A `store/documents.db` left by an earlier version is unused and
-can be deleted.
+Each embedding model, vector dimension and set of document request params
+(`DOCS_MCP_EMBEDDINGS_DOCUMENT_REQUEST_PARAMS`) is an arm, and an arm indexes
+into a store of its own, `store/<model>-<dimension>-<hash>/` in the suite's
+cache directory. An arm without document request params is named by its model
+and dimension alone, so its store and vectors stay valid across versions.
+Query request params (`DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS`) change only
+the query vectors: runs that differ in them alone share a store and embed only
+the queries again. A run limited to `fts` uses `store/fts/`. Running arm A,
+arm B and arm A again leaves B's index and vectors alone and embeds nothing the
+second time A runs. A `store/documents.db` left by an earlier version is unused
+and can be deleted.
 
 Give each run its own results directory, then compare the two `run.json` files:
 
@@ -153,6 +166,10 @@ timing decide it.
 files are downloaded, with a sparse checkout, into the cache. All four are
 indexed into one store, as a server with several libraries would hold them.
 
+A source's `root` is the directory indexed as the library; `.` is the
+repository root, which lets one source combine source code and documentation.
+A golden `page` is then the file's path in the repository.
+
 Moving a pin changes the dataset. Run the benchmark: every golden passage is
 looked up in the new index, and a passage that is gone stops the run and names
 the query. Fix or replace those passages, then refresh the baseline.
@@ -186,8 +203,35 @@ To add or change queries:
 The first version of the set was written by a language model from the indexed
 chunks and is marked `status: draft` until a person has reviewed it.
 
+## The public code suite
+
+[`suites/public-code/corpus.yaml`](suites/public-code/corpus.yaml) pins four
+public repositories on GitHub: `gson` (Apache-2.0) and `jsoup` (MIT) for Java,
+`cobra` (Apache-2.0) and `gin` (MIT) for Go. Each is a library with its main
+source (tests, test data and examples are excluded) and its `README.md`; `gin`
+also has `docs/doc.md`. A page is the file's path in its repository. The suite
+measures how the Java and Go parsers chunk source code for search.
+
+Its `golden.yaml` holds 110 queries: 30 each for gson and jsoup, 25 each for
+cobra and gin, with every style at about a quarter. A language model wrote them from the
+indexed chunks, and the file is marked `status: draft` until a person has
+reviewed it. At least two thirds of the queries of each library are answered
+by a source file, the rest by the README. Every passage sits whole in one
+searchable chunk. The passages quote short pieces of these projects; the header
+of the file names their licenses and copyright holders.
+
+Its `baseline.json` is recorded from the full-text mode only, so run it with
+`DOCS_ACCURACY_MODES=fts`. A run that scores the vector or hybrid mode fails,
+because the baseline has nothing to compare those modes with. Whoever runs them
+with an embedding model records them with `evaluate:accuracy:baseline`, which
+adds the modes it ran and keeps the others.
+
 ## Limitations
 
-- The corpus is Markdown source, so HTML extraction is not measured.
+- The default suite's corpus is Markdown source, so HTML extraction is not
+  measured there.
 - The embedding cache wraps the provider's client. A Gemini model that relies on
   truncating its vectors to the store's dimension is not supported yet.
+- The baseline and `run.json` record the embedding model and dimension, not its
+  request params, so a run with request params compares its vector and hybrid
+  scores with a baseline recorded without them.

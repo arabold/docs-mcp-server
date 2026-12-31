@@ -217,6 +217,16 @@ describe("HttpFetcher", () => {
           headers: { "last-modified": "Wed, 21 Oct 2015 07:28:00 GMT" },
           lastModified: "2015-10-21T07:28:00.000Z",
         },
+        {
+          label: "malformed Last-Modified is ignored instead of throwing RangeError",
+          headers: { "last-modified": "not-a-date" },
+          lastModified: undefined,
+        },
+        {
+          label: "blank Last-Modified is ignored",
+          headers: { "last-modified": "   " },
+          lastModified: undefined,
+        },
       ];
 
       for (const { label, headers, etag, lastModified } of cases) {
@@ -457,6 +467,18 @@ describe("HttpFetcher", () => {
 
       await expect(fetcher.fetch(PAGE_URL)).rejects.toBeInstanceOf(AccessPolicyError);
       expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects redirects to non-HTTP(S) schemes without retrying or following", async () => {
+      for (const location of ["data:text/html,<h1>injected</h1>", "file:///etc/passwd"]) {
+        mockedAxios.get.mockReset();
+        mockedAxios.get.mockResolvedValue(redirect(location, 302));
+
+        await expect(fetcher.fetch(PAGE_URL, { retryDelay: 1 })).rejects.toThrow(
+          /Unsupported redirect protocol/,
+        );
+        expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+      }
     });
 
     it("rejects a response whose final URL the access policy denies", async () => {
@@ -858,6 +880,26 @@ describe("HttpFetcher", () => {
       await vi.advanceTimersByTimeAsync(9_999);
 
       expect(challenge).toBeInstanceOf(ChallengeError);
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await next).content.toString()).toBe("success");
+    });
+
+    it("does not retry a plain 429 when stopOnRateLimit is set, while still pausing the host", async () => {
+      const fetcher = new HttpFetcher(scraperConfig());
+      mockedAxios.get
+        .mockRejectedValueOnce(httpError(429, { "retry-after": "10" }))
+        .mockResolvedValue(ok("success"));
+
+      const error = await fetcher
+        .fetch(PAGE_URL, { maxRetries: 3, stopOnRateLimit: true })
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(HttpStatusError);
+      expect((error as HttpStatusError).statusCode).toBe(429);
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+
+      const next = fetcher.fetch("https://example.com/other");
+      await vi.advanceTimersByTimeAsync(9_999);
       expect(mockedAxios.get).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       expect((await next).content.toString()).toBe("success");

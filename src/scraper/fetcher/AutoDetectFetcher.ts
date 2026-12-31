@@ -42,6 +42,13 @@ export class AutoDetectFetcher implements ContentFetcher {
     this.fileFetcher = new FileFetcher(scraperConfig);
   }
 
+  private static isRateLimited(error: unknown): boolean {
+    return (
+      (error instanceof HttpStatusError || error instanceof ChallengeError) &&
+      error.statusCode === 429
+    );
+  }
+
   /**
    * Classifies a fetch failure as one a real browser could plausibly get past.
    *
@@ -107,6 +114,9 @@ export class AutoDetectFetcher implements ContentFetcher {
         logger.debug(`Using HttpFetcher for: ${source}`);
         return await this.httpFetcher.fetch(source, options);
       } catch (error: unknown) {
+        if (options?.stopOnRateLimit && AutoDetectFetcher.isRateLimited(error)) {
+          throw error;
+        }
         const reason = AutoDetectFetcher.browserFallbackReason(error);
         if (reason) {
           logger.info(`🔄 ${reason} for ${source}, falling back to browser fetcher...`);

@@ -401,6 +401,9 @@ export class DocumentStore {
       updateVersionScraperOptions: this.db.prepare<[string, string, number]>(
         "UPDATE versions SET source_url = ?, scraper_options = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
       ),
+      unsetClearPending: this.db.prepare<[number]>(
+        "UPDATE versions SET scraper_options = json_remove(scraper_options, '$.clearPending') WHERE id = ?",
+      ),
       getVersionWithOptions: this.db.prepare<[number]>(
         "SELECT * FROM versions WHERE id = ?",
       ),
@@ -1052,6 +1055,8 @@ export class DocumentStore {
 
   /**
    * Stores scraper options for a version to enable reproducible indexing.
+   * Options of a scrape that clears the version first are marked
+   * `clearPending` until {@link deletePagesByVersionId} has cleared it.
    * @param versionId The version ID to update
    * @param options Complete scraper options used for indexing
    */
@@ -1065,7 +1070,10 @@ export class DocumentStore {
         ...scraper_options
       } = withoutRunOnlyOptions(options);
 
-      const optionsJson = JSON.stringify(scraper_options);
+      const clearPending = !options.isRefresh && options.clean !== false;
+      const optionsJson = JSON.stringify(
+        clearPending ? { ...scraper_options, clearPending } : scraper_options,
+      );
       this.statements.updateVersionScraperOptions.run(source_url, optionsJson, versionId);
     } catch (error) {
       throw new StoreError(`Failed to store scraper options: ${error}`);
@@ -1086,17 +1094,17 @@ export class DocumentStore {
         return null;
       }
 
-      let parsed: VersionScraperOptions = {} as VersionScraperOptions;
+      let parsed: VersionScraperOptions & { clearPending?: boolean } = {};
       if (row.scraper_options) {
         try {
-          parsed = JSON.parse(row.scraper_options) as VersionScraperOptions;
+          parsed = JSON.parse(row.scraper_options);
         } catch (e) {
           logger.warn(`⚠️  Invalid scraper_options JSON for version ${versionId}: ${e}`);
-          parsed = {} as VersionScraperOptions;
         }
       }
 
-      return { sourceUrl: row.source_url, options: parsed };
+      const { clearPending = false, ...options } = parsed;
+      return { sourceUrl: row.source_url, options, clearPending };
     } catch (error) {
       throw new StoreError(`Failed to get scraper options: ${error}`);
     }
@@ -1614,7 +1622,7 @@ export class DocumentStore {
 
   /**
    * Removes documents and pages belonging to a version the caller has
-   * already resolved.
+   * already resolved, and with them the `clearPending` mark of its options.
    *
    * Addressing by version id keeps a claimed job's clear on the version it
    * claimed: resolving by name instead would silently delete nothing when a
@@ -1625,7 +1633,10 @@ export class DocumentStore {
    */
   async deletePagesByVersionId(versionId: number): Promise<number> {
     try {
-      return this.deleteVersionContentById(versionId);
+      return this.db.transaction(() => {
+        this.statements.unsetClearPending.run(versionId);
+        return this.deleteVersionContentById(versionId);
+      })();
     } catch (error) {
       throw new ConnectionError("Failed to delete documents", error);
     }

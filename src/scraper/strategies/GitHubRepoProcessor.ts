@@ -1,13 +1,11 @@
 import type { AppConfig } from "../../utils/config";
-import { logger } from "../../utils/logger";
-import { MimeTypeUtils } from "../../utils/mimeTypeUtils";
 import { HttpFetcher } from "../fetcher";
-import { FetchStatus, type RawContent } from "../fetcher/types";
+import type { RawContent } from "../fetcher/types";
 import { PipelineFactory } from "../pipelines/PipelineFactory";
-import type { ContentPipeline, PipelineResult } from "../pipelines/types";
-import type { QueueItem } from "../types";
-import { ScrapeMode, type ScraperOptions } from "../types";
+import type { ContentPipeline } from "../pipelines/types";
+import type { QueueItem, ScraperOptions } from "../types";
 import type { ProcessItemResult } from "./BaseScraperStrategy";
+import { processRepositoryFile, withDetectedMimeType } from "./repositoryFileProcessing";
 
 export interface GitHubRepoInfo {
   owner: string;
@@ -85,19 +83,7 @@ export class GitHubRepoProcessor {
     const rawContent = await this.httpFetcher.fetch(rawUrl, { signal, etag, headers });
 
     // Override GitHub's generic 'text/plain' or 'application/octet-stream' MIME type with file extension-based detection
-    const detectedMimeType = MimeTypeUtils.detectMimeTypeFromPath(filePath);
-    if (
-      detectedMimeType &&
-      (rawContent.mimeType === "text/plain" ||
-        rawContent.mimeType === "application/octet-stream")
-    ) {
-      return {
-        ...rawContent,
-        mimeType: detectedMimeType,
-      };
-    }
-
-    return rawContent;
+    return withDetectedMimeType(rawContent, filePath);
   }
 
   /**
@@ -122,62 +108,16 @@ export class GitHubRepoProcessor {
       signal,
     );
 
-    // Return the status directly - BaseScraperStrategy handles NOT_MODIFIED and NOT_FOUND
-    if (rawContent.status !== FetchStatus.SUCCESS) {
-      return { url: item.url, links: [], status: rawContent.status };
-    }
-
-    // Process content through appropriate pipeline
-    let processed: PipelineResult | undefined;
-
-    for (const pipeline of this.pipelines) {
-      const contentBuffer = Buffer.isBuffer(rawContent.content)
-        ? rawContent.content
-        : Buffer.from(rawContent.content);
-      if (pipeline.canProcess(rawContent.mimeType || "text/plain", contentBuffer)) {
-        logger.debug(
-          `Selected ${pipeline.constructor.name} for content type "${rawContent.mimeType}" (${filePath})`,
-        );
-
-        // Force 'fetch' mode for GitHub to avoid unnecessary Playwright usage on raw content.
-        // GitHub raw files (e.g., HTML files) don't have their dependencies available at the
-        // raw.githubusercontent.com domain, so rendering them in a browser would be broken
-        // and provide no additional value over direct HTML parsing with Cheerio.
-        const gitHubOptions = { ...options, scrapeMode: ScrapeMode.Fetch };
-
-        processed = await pipeline.process(rawContent, gitHubOptions, this.httpFetcher);
-        break;
-      }
-    }
-
-    if (!processed) {
-      logger.warn(
-        `⚠️  Unsupported content type "${rawContent.mimeType}" for file ${filePath}. Skipping processing.`,
-      );
-      return { url: item.url, links: [], status: FetchStatus.SKIPPED };
-    }
-
-    for (const err of processed.errors ?? []) {
-      logger.warn(`⚠️  Processing error for ${filePath}: ${err.message}`);
-    }
-
     // Create document with GitHub-specific metadata
-    const githubUrl = `https://github.com/${owner}/${repo}/blob/${branch}/${filePath}`;
-
-    // Use filename as fallback if title is empty or not a string
-    const filename = filePath.split("/").pop() || "Untitled";
-
-    return {
-      url: githubUrl,
-      title: processed.title?.trim() || filename || "Untitled",
-      etag: rawContent.etag,
-      lastModified: rawContent.lastModified,
-      sourceContentType: rawContent.mimeType,
-      contentType: processed.contentType || rawContent.mimeType,
-      content: processed,
-      links: [], // Always return empty links array for individual files
-      status: FetchStatus.SUCCESS,
-    };
+    return processRepositoryFile({
+      item,
+      rawContent,
+      filePath,
+      pageUrl: `https://github.com/${owner}/${repo}/blob/${branch}/${filePath}`,
+      options,
+      pipelines: this.pipelines,
+      httpFetcher: this.httpFetcher,
+    });
   }
 
   /**

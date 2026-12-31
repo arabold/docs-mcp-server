@@ -72,4 +72,19 @@ describe("CodeContentSplitter", () => {
     const bodies = chunks.map((chunk) => chunk.slice("```ts\n".length, -"\n```".length));
     expect(bodies.join("").replaceAll("\n", "")).toBe(`short();${line}after();`);
   });
+
+  it("keeps the length of a longer fence on every chunk", async () => {
+    const splitter = new CodeContentSplitter({ chunkSize: 60 });
+    const code = "# Title\n\n```sh\nnpm install some-package\n```\n\nClosing words.";
+
+    const chunks = await splitter.split(`\`\`\`\`md\n${code}\n\`\`\`\``);
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect.soft(chunk.length).toBeLessThanOrEqual(60);
+      expect.soft(chunk.startsWith("````md\n")).toBe(true);
+      expect.soft(chunk.endsWith("\n````")).toBe(true);
+    }
+    expect(chunks.join("\n")).toContain("```sh\nnpm install some-package\n```");
+  });
 });

@@ -65,6 +65,20 @@ describe("SearchTool", () => {
     expect(mockDocService.findBestVersion).not.toHaveBeenCalled();
   });
 
+  it("rejects fractional or out-of-range limit values before querying the store", async () => {
+    for (const badLimit of [0, -1, 2.5, 101, Number.NaN]) {
+      await expect(
+        searchTool.execute({
+          ...baseOptions,
+          version: "1.0.0",
+          exactMatch: true,
+          limit: badLimit,
+        }),
+      ).rejects.toThrow("Limit must be an integer between 1 and 100.");
+    }
+    expect(mockDocService.searchStore).not.toHaveBeenCalled();
+  });
+
   it("refuses an exact match without a version or with 'latest'", async () => {
     (mockDocService.validateLibraryExists as Mock).mockResolvedValue(undefined);
     (mockDocService.listLibraries as Mock).mockResolvedValue([

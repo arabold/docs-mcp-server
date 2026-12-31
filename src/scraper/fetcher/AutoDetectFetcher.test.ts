@@ -172,5 +172,44 @@ describe("AutoDetectFetcher", () => {
       expect(await result).toBe(browserResult);
       expect(axios.get).toHaveBeenCalledTimes(2);
     });
+
+    it("fails immediately without browser fallback or backoff wait on 429 when stopOnRateLimit is set", async () => {
+      const cases: Array<{
+        label: string;
+        headers: Record<string, string>;
+        expected: typeof HttpStatusError | typeof ChallengeError;
+      }> = [
+        {
+          label: "plain 429",
+          headers: { "retry-after": "1000" },
+          expected: HttpStatusError,
+        },
+        {
+          label: "challenged 429",
+          headers: { "cf-mitigated": "challenge", "retry-after": "1000" },
+          expected: ChallengeError,
+        },
+      ];
+
+      for (const { label, headers, expected } of cases) {
+        vi.mocked(axios.get).mockReset();
+        vi.mocked(axios.get).mockRejectedValue(
+          Object.assign(new Error("Request failed with status code 429"), {
+            isAxiosError: true,
+            response: { status: 429, headers, data: Readable.from([""]) },
+          }),
+        );
+        const browserSpy = vi.spyOn(BrowserFetcher.prototype, "fetch");
+
+        const err = await new AutoDetectFetcher(config)
+          .fetch(source, { maxRetries: 3, stopOnRateLimit: true })
+          .catch((e) => e);
+
+        expect.soft(err, label).toBeInstanceOf(expected);
+        expect.soft(axios.get, label).toHaveBeenCalledTimes(1);
+        expect.soft(browserSpy, label).not.toHaveBeenCalled();
+        browserSpy.mockRestore();
+      }
+    });
   });
 });
