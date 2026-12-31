@@ -24,6 +24,7 @@ describe("GitHub scraping E2E", () => {
   const api = mockSite("https://api.github.com");
   const raw = mockSite("https://raw.githubusercontent.com");
   const web = mockSite("https://github.com");
+  const otherSite = mockSite("https://git.example.com");
   const h = usePipelineHarness({ library: LIBRARY, version: VERSION });
 
   beforeEach(() => {
@@ -242,5 +243,26 @@ describe("GitHub scraping E2E", () => {
       secretRequests,
     );
     expect(await listedUrls()).toEqual([guide]);
+  });
+
+  it("sends the GitHub token to GitHub only when a refresh covers another site too", async () => {
+    // The page has the path of a GitHub wiki, as on Gitea and Forgejo.
+    otherSite.page("/team/app/wiki", WIKI_HOME);
+    serveRepo(["README.md"]);
+    web.page("/owner/repo/wiki", WIKI_HOME);
+    await h.scrape({ url: otherSite.url("/team/app/wiki") });
+    await h.scrape({ url: REPO_URL, clean: false });
+
+    const job = await h.refresh();
+
+    expect(job.status, job.errorMessage ?? undefined).toBe(PipelineJobStatus.COMPLETED);
+    const sentTo = (site: typeof web, path: string) =>
+      site.requestsTo(path).map((request) => request.headers.get("authorization"));
+    expect(sentTo(otherSite, "/team/app/wiki")).toEqual([null, null]);
+    expect(sentTo(web, "/owner/repo/wiki")).toEqual([
+      "Bearer test-token",
+      "Bearer test-token",
+    ]);
+    expect(await listedUrls()).toContain(otherSite.url("/team/app/wiki"));
   });
 });
