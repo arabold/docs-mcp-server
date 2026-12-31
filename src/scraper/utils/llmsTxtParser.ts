@@ -64,12 +64,18 @@ function parseMarkdownLinkLine(
     cursor = closeAngle + 1;
   } else {
     const start = cursor;
-    while (
-      cursor < len &&
-      line[cursor] !== ")" &&
-      line[cursor] !== " " &&
-      line[cursor] !== "\t"
-    ) {
+    let depth = 0;
+    while (cursor < len && line[cursor] !== " " && line[cursor] !== "\t") {
+      if (line[cursor] === "(") {
+        depth++;
+      } else if (line[cursor] === ")") {
+        // In /api/map().md the first ')' belongs to the URL. Keep accepting a
+        // lone '(' when the link already ends here, before a description or EOL.
+        if (depth === 0 || /^\s*(?::|$)/.test(line.slice(cursor + 1))) {
+          break;
+        }
+        depth--;
+      }
       cursor++;
     }
     if (cursor === start) {

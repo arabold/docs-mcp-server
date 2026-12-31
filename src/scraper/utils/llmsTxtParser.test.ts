@@ -188,6 +188,18 @@ Quickstart
     expect(result.links[0].description).toBe(`Intro${spaces}x`);
   });
 
+  it("separates parentheses in a URL from the link description", () => {
+    const result = parseLlmsTxt(`# Docs
+- [Function](/wiki/Function_(mathematics)): See also (notation)
+- [Left parenthesis](/symbols/(): Opening symbol
+`);
+
+    expect(result.links).toMatchObject([
+      { url: "/wiki/Function_(mathematics)", description: "See also (notation)" },
+      { url: "/symbols/(", description: "Opening symbol" },
+    ]);
+  });
+
   it("parses CommonMark angle-bracket destinations, spaces, and optional link titles", () => {
     const result = parseLlmsTxt(`# Docs
 
