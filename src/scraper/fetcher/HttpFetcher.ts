@@ -270,7 +270,17 @@ export class HttpFetcher implements ContentFetcher {
                 );
               }
 
-              const redirectUrl = new URL(location, currentUrl).href;
+              const parsedRedirectUrl = new URL(location, currentUrl);
+              if (
+                parsedRedirectUrl.protocol !== "http:" &&
+                parsedRedirectUrl.protocol !== "https:"
+              ) {
+                throw new ScraperError(
+                  `Unsupported redirect protocol "${parsedRedirectUrl.protocol}" while fetching ${currentUrl}`,
+                  false,
+                );
+              }
+              const redirectUrl = parsedRedirectUrl.href;
               await this.accessPolicy.assertNetworkUrlAllowed(redirectUrl);
 
               sendCustomHeaders &&= isCustomHeaderTarget(source, redirectUrl);

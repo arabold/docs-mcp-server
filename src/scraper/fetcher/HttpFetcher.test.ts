@@ -469,6 +469,18 @@ describe("HttpFetcher", () => {
       expect(mockedAxios.get).toHaveBeenCalledTimes(1);
     });
 
+    it("rejects redirects to non-HTTP(S) schemes without retrying or following", async () => {
+      for (const location of ["data:text/html,<h1>injected</h1>", "file:///etc/passwd"]) {
+        mockedAxios.get.mockReset();
+        mockedAxios.get.mockResolvedValue(redirect(location, 302));
+
+        await expect(fetcher.fetch(PAGE_URL, { retryDelay: 1 })).rejects.toThrow(
+          /Unsupported redirect protocol/,
+        );
+        expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+      }
+    });
+
     it("rejects a response whose final URL the access policy denies", async () => {
       mockedAxios.get.mockResolvedValue({
         ...ok(),
