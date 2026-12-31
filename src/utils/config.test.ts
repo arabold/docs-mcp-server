@@ -268,6 +268,10 @@ describe("loadConfig", () => {
       ["scraper.security.fileAccess.allowedRoots", ["$DOCUMENTS"]],
       ["scraper.security.fileAccess.followSymlinks", false],
       ["scraper.security.fileAccess.includeHidden", false],
+      // No host is scraped as a Gitea or Forgejo host until one is listed.
+      ["scraper.gitea.hosts", []],
+      // Every listed host is read anonymously until a token variable is named for it.
+      ["scraper.gitea.tokens", {}],
     ];
 
     for (const [setting, expected] of cases) {
@@ -360,6 +364,287 @@ describe("loadConfig", () => {
       "$DOCUMENTS",
       "/srv/docs",
     ]);
+  });
+
+  describe("scraper.gitea.hosts", () => {
+    it("reads comma-separated hosts from the environment, lower-cased", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", "a.example,B.example:3000");
+
+      expect(loadWithoutFile().scraper.gitea.hosts).toEqual([
+        "a.example",
+        "b.example:3000",
+      ]);
+    });
+
+    it("reads a JSON array from the environment and a list from the config file", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", '["a.example","b.example"]');
+      expect(loadWithoutFile().scraper.gitea.hosts).toEqual(["a.example", "b.example"]);
+
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", undefined);
+      const configPath = writeConfigFile(
+        "gitea.yaml",
+        "scraper:\n  gitea:\n    hosts:\n      - git.example.org\n      - Forge.example.org:8443\n",
+      );
+      expect(loadConfig({}, { configPath }).scraper.gitea.hosts).toEqual([
+        "git.example.org",
+        "forge.example.org:8443",
+      ]);
+    });
+
+    it("rejects a value that YAML cannot read as a host entry, naming the setting", () => {
+      for (const value of ['["a.example",', "*.example.org"]) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", value);
+        expect
+          .soft(() => loadWithoutFile(), value)
+          .toThrow(/scraper\.gitea\.hosts entry/);
+      }
+    });
+
+    it("rejects a value with a scheme, path or user info, naming the setting", () => {
+      const invalid = [
+        "https://git.example.org",
+        "git.example.org/owner",
+        "user@git.example.org",
+        "*.example.org",
+        "git.example.org:port",
+        "git example.org",
+      ];
+
+      for (const value of invalid) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", value);
+        expect
+          .soft(() => loadWithoutFile(), value)
+          .toThrow(/scraper\.gitea\.hosts entry/);
+      }
+    });
+  });
+
+  describe("scraper.gitea.tokens", () => {
+    const HOSTS = "git.example.org,other.example.org:8443";
+
+    beforeEach(() => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", HOSTS);
+    });
+
+    it("reads a JSON object from the environment, with hosts lower-cased", () => {
+      vi.stubEnv(
+        "DOCS_MCP_SCRAPER_GITEA_TOKENS",
+        '{"Git.Example.org":"GITEA_TOKEN","other.example.org:8443":"OTHER_TOKEN"}',
+      );
+
+      expect(loadWithoutFile().scraper.gitea.tokens).toEqual({
+        "git.example.org": "GITEA_TOKEN",
+        "other.example.org:8443": "OTHER_TOKEN",
+      });
+    });
+
+    it("reads host=ENV_NAME pairs separated by commas from the environment", () => {
+      vi.stubEnv(
+        "DOCS_MCP_SCRAPER_GITEA_TOKENS",
+        " git.example.org=GITEA_TOKEN, other.example.org:8443 = OTHER_TOKEN,",
+      );
+
+      expect(loadWithoutFile().scraper.gitea.tokens).toEqual({
+        "git.example.org": "GITEA_TOKEN",
+        "other.example.org:8443": "OTHER_TOKEN",
+      });
+    });
+
+    it("reads a map from the config file", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", undefined);
+      const configPath = writeConfigFile(
+        "gitea-tokens.yaml",
+        "scraper:\n  gitea:\n    hosts:\n      - git.example.org\n    tokens:\n      git.example.org: GITEA_TOKEN\n",
+      );
+
+      expect(loadConfig({}, { configPath }).scraper.gitea.tokens).toEqual({
+        "git.example.org": "GITEA_TOKEN",
+      });
+    });
+
+    it("lets the environment replace the file's map", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", "git.example.org=FROM_ENV");
+      const configPath = writeConfigFile(
+        "gitea-tokens.yaml",
+        "scraper:\n  gitea:\n    tokens:\n      git.example.org: FROM_FILE\n",
+      );
+
+      expect(loadConfig({}, { configPath }).scraper.gitea.tokens).toEqual({
+        "git.example.org": "FROM_ENV",
+      });
+    });
+
+    it("treats a blank value as no tokens", () => {
+      for (const value of ["", "  ", "{}"]) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", value);
+        expect.soft(loadWithoutFile().scraper.gitea.tokens, value).toEqual({});
+      }
+    });
+
+    it("accepts a host written with the default https port for a listed host without it", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", "git.example.org:443=GITEA_TOKEN");
+
+      expect(loadWithoutFile().scraper.gitea.tokens).toEqual({
+        "git.example.org:443": "GITEA_TOKEN",
+      });
+    });
+
+    it("rejects a host that is not listed in scraper.gitea.hosts, naming the setting", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", "unlisted.example.org=GITEA_TOKEN");
+
+      expect(() => loadWithoutFile()).toThrow(
+        /scraper\.gitea\.tokens names host "unlisted\.example\.org", which is not listed in scraper\.gitea\.hosts/,
+      );
+    });
+
+    it("rejects a host that differs from a listed one by its port", () => {
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", "other.example.org=GITEA_TOKEN");
+
+      expect(() => loadWithoutFile()).toThrow(/scraper\.gitea\.tokens names host/);
+    });
+
+    it("rejects an environment variable name that is not a name, without echoing it", () => {
+      // A pasted token is not a plausible variable name, whatever it looks like.
+      // Names are upper case, so a lower-case hex token or a `ghp_` token fails too.
+      const invalid = [
+        "ghp_secret-value-123",
+        "ghp_secretvalue123",
+        "abcdef0123456789abcdef0123456789abcdef01",
+        "1TOKEN",
+        "TOKEN NAME",
+        "A$B",
+      ];
+
+      for (const name of invalid) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", `git.example.org=${name}`);
+        const thrown = (() => {
+          try {
+            loadWithoutFile();
+          } catch (error) {
+            return error instanceof Error ? error.message : String(error);
+          }
+          return "";
+        })();
+        expect
+          .soft(thrown, name)
+          .toMatch(
+            /scraper\.gitea\.tokens for host "git\.example\.org" must name an environment variable/,
+          );
+        expect.soft(thrown, name).not.toContain(name);
+      }
+    });
+
+    it("rejects a lower-case token written as a name in the config file, without echoing it", () => {
+      const token = "abcdef0123456789abcdef0123456789abcdef01";
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", undefined);
+      const configPath = writeConfigFile(
+        "gitea-token-as-name.yaml",
+        `scraper:\n  gitea:\n    hosts:\n      - git.example.org\n    tokens:\n      git.example.org: ${token}\n`,
+      );
+
+      let thrown = "";
+      try {
+        loadConfig({}, { configPath });
+      } catch (error) {
+        thrown = error instanceof Error ? error.message : String(error);
+      }
+      expect(thrown).toMatch(
+        /scraper\.gitea\.tokens for host "git\.example\.org" must name an environment variable/,
+      );
+      expect(thrown).not.toContain(token);
+    });
+
+    it("rejects a value that is not a string in the JSON form", () => {
+      for (const value of ['{"git.example.org":42}', '{"git.example.org":null}']) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", value);
+        expect
+          .soft(() => loadWithoutFile(), value)
+          .toThrow(
+            /scraper\.gitea\.tokens for host "git\.example\.org" must name an environment variable/,
+          );
+      }
+    });
+
+    it("rejects a malformed entry by its position, without echoing it", () => {
+      const cases: Array<{ value: string; message: RegExp; secret: string }> = [
+        {
+          value: "git.example.org=GITEA_TOKEN,ghp_secretvalue123",
+          message: /scraper\.gitea\.tokens entry 2 is not a host=ENV_NAME pair/,
+          secret: "ghp_secretvalue123",
+        },
+        {
+          value: "=MY_PRIVATE_NAME",
+          message: /scraper\.gitea\.tokens entry 1 is not a host=ENV_NAME pair/,
+          secret: "MY_PRIVATE_NAME",
+        },
+        {
+          value: "ghp_secretvalue123=",
+          message: /scraper\.gitea\.tokens entry 1 is not a host=ENV_NAME pair/,
+          secret: "ghp_secretvalue123",
+        },
+        {
+          value: "https://git.example.org=GITEA_TOKEN",
+          message: /scraper\.gitea\.tokens entry 1 must start with a host name/,
+          secret: "https://git.example.org",
+        },
+        {
+          value: "https://user:ghp_secretvalue123@git.example.org=GITEA_TOKEN",
+          message: /scraper\.gitea\.tokens entry 1 must start with a host name/,
+          secret: "ghp_secretvalue123",
+        },
+        {
+          value: '{"git.example.org": "GITEA_TOKEN"',
+          message: /scraper\.gitea\.tokens must be a JSON object or host=ENV_NAME pairs/,
+          secret: "GITEA_TOKEN",
+        },
+        {
+          value: '{"git.example.org": ["A"]}',
+          message: /scraper\.gitea\.tokens for host "git\.example\.org" must name/,
+          secret: '["A"]',
+        },
+      ];
+
+      for (const { value, message, secret } of cases) {
+        vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_TOKENS", value);
+        const thrown = (() => {
+          try {
+            loadWithoutFile();
+          } catch (error) {
+            return error instanceof Error ? error.message : String(error);
+          }
+          return "";
+        })();
+        expect.soft(thrown, value).toMatch(message);
+        expect.soft(thrown, value).not.toContain(secret);
+      }
+    });
+
+    it("rejects a host listed twice, whatever its letter case", () => {
+      vi.stubEnv(
+        "DOCS_MCP_SCRAPER_GITEA_TOKENS",
+        "git.example.org=A_TOKEN,GIT.example.org=B_TOKEN",
+      );
+
+      expect(() => loadWithoutFile()).toThrow(
+        /scraper\.gitea\.tokens lists host "git\.example\.org" more than once/,
+      );
+    });
+
+    it("fails startup for a bad file value, rather than resetting the file to defaults", () => {
+      const configPath = writeConfigFile(
+        "gitea-bad-tokens.yaml",
+        "scraper:\n  gitea:\n    hosts:\n      - git.example.org\n    tokens:\n      other.example.org: GITEA_TOKEN\n",
+      );
+      vi.stubEnv("DOCS_MCP_SCRAPER_GITEA_HOSTS", undefined);
+
+      expect(() => loadConfig({}, { configPath })).toThrow(
+        /scraper\.gitea\.tokens names host "other\.example\.org"/,
+      );
+      expect(fs.existsSync(configPath)).toBe(true);
+      expect(fs.readdirSync(tmpDir).filter((name) => name.includes(".invalid-"))).toEqual(
+        [],
+      );
+    });
   });
 
   it("reads every setting from a DOCS_MCP_ environment variable named after its path", () => {

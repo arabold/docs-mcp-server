@@ -193,6 +193,169 @@ const allowedOriginsSchema = envStringArray.transform((values, ctx) => {
   return origins;
 });
 
+/** A host name or IP address with an optional port, as written in `scraper.gitea.hosts`. */
+const GITEA_HOST_PATTERN =
+  /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
+
+/**
+ * Hosts whose repositories are scraped as Gitea or Forgejo repositories. Each
+ * entry is a host name with an optional port and no scheme, path or user info.
+ * Like the other lists, an environment variable may hold a JSON array; it may
+ * also list several hosts separated by commas. Entries are lower-cased, since
+ * host names compare case-insensitively.
+ */
+const giteaHostsSchema = z
+  .union([z.array(z.string()), z.string()])
+  .transform((value, ctx) => {
+    let values: string[];
+    try {
+      values = envStringArray.parse(value);
+    } catch {
+      // Text that YAML cannot read, such as `*.example.org`, is one entry, which
+      // the host check below judges. `envStringArray` itself is unchanged.
+      values = Array.isArray(value) ? value : [value];
+    }
+
+    const hosts: string[] = [];
+    for (const entry of values.flatMap((item) => item.split(","))) {
+      const host = entry.trim();
+      if (host === "") {
+        continue;
+      }
+      if (!GITEA_HOST_PATTERN.test(host)) {
+        addNormalizationIssue(
+          ctx,
+          new Error(
+            `scraper.gitea.hosts entry "${host}" must be a host name with an optional port, such as git.example.org or git.example.org:3000, without a scheme, path or user info`,
+          ),
+        );
+        return z.NEVER;
+      }
+      hosts.push(host.toLowerCase());
+    }
+    return hosts;
+  });
+
+/**
+ * The name of an environment variable, as written in `scraper.gitea.tokens`.
+ * Upper case only, the usual convention: a token pasted in place of a name
+ * (lower-case hex, `ghp_...`) does not match, so it fails startup instead of
+ * being treated as a name.
+ */
+const GITEA_ENV_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
+
+/**
+ * Reads the `host -> environment variable name` pairs of `scraper.gitea.tokens`
+ * from a JSON object string or a list of `host=ENV_NAME` pairs separated by
+ * commas. A malformed entry is reported by its position, never by its text:
+ * a token pasted in place of a name must not reach a log.
+ *
+ * @param value - The string from an environment variable.
+ * @returns The raw `[host, name]` entries.
+ * @throws Error naming the setting when the string is neither form.
+ */
+function parseGiteaTokenEntries(value: string): Array<[unknown, unknown]> {
+  const setting = "scraper.gitea.tokens";
+  const trimmed = value.trim();
+  if (trimmed.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error(
+        `${setting} must be a JSON object or host=ENV_NAME pairs separated by commas, but the value is not valid JSON`,
+      );
+    }
+    return giteaTokenObjectEntries(parsed);
+  }
+  const entries: Array<[unknown, unknown]> = [];
+  for (const [index, pair] of trimmed
+    .split(",")
+    .filter((item) => item.trim() !== "")
+    .entries()) {
+    const separator = pair.indexOf("=");
+    if (separator <= 0 || separator === pair.length - 1) {
+      throw new Error(
+        `${setting} entry ${index + 1} is not a host=ENV_NAME pair, such as git.example.org=GITEA_TOKEN`,
+      );
+    }
+    entries.push([pair.slice(0, separator).trim(), pair.slice(separator + 1).trim()]);
+  }
+  return entries;
+}
+
+/** The entries of a parsed `scraper.gitea.tokens` object. */
+function giteaTokenObjectEntries(value: unknown): Array<[unknown, unknown]> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(
+      "scraper.gitea.tokens must map hosts to environment variable names, such as git.example.org: GITEA_TOKEN",
+    );
+  }
+  return Object.entries(value);
+}
+
+/**
+ * Validates the `scraper.gitea.tokens` setting: a map from host to the name of
+ * the environment variable that holds that host's token. The token itself never
+ * goes in the configuration, so a value that is not a plausible variable name
+ * is rejected without being quoted.
+ *
+ * @param value - The configured value: an object, or a string from an environment variable.
+ * @returns The map, with hosts lower-cased; empty when none is configured.
+ * @throws Error naming the setting when the value is malformed.
+ */
+function normalizeGiteaTokens(value: unknown): Record<string, string> {
+  const setting = "scraper.gitea.tokens";
+  if (value === undefined || value === null) {
+    // An empty key in a YAML file
+    return {};
+  }
+  let entries: Array<[unknown, unknown]>;
+  if (typeof value === "string") {
+    if (value.trim() === "") {
+      return {};
+    }
+    entries = parseGiteaTokenEntries(value);
+  } else {
+    entries = giteaTokenObjectEntries(value);
+  }
+
+  const tokens: Record<string, string> = {};
+  for (const [index, [rawHost, rawName]] of entries.entries()) {
+    const host = typeof rawHost === "string" ? rawHost.trim().toLowerCase() : "";
+    if (!GITEA_HOST_PATTERN.test(host)) {
+      throw new Error(
+        `${setting} entry ${index + 1} must start with a host name with an optional port, such as git.example.org or git.example.org:3000, without a scheme, path or user info`,
+      );
+    }
+    if (typeof rawName !== "string" || !GITEA_ENV_NAME_PATTERN.test(rawName.trim())) {
+      throw new Error(
+        `${setting} for host "${host}" must name an environment variable (upper-case letters, digits and underscores, not starting with a digit). The token itself never goes in the configuration`,
+      );
+    }
+    if (Object.hasOwn(tokens, host)) {
+      throw new Error(`${setting} lists host "${host}" more than once`);
+    }
+    tokens[host] = rawName.trim();
+  }
+  return tokens;
+}
+
+/** The `scraper.gitea.tokens` setting; see {@link normalizeGiteaTokens}. */
+const giteaTokensSchema = z.unknown().transform((value, ctx): Record<string, string> => {
+  try {
+    return normalizeGiteaTokens(value);
+  } catch (error) {
+    addNormalizationIssue(ctx, error);
+    return z.NEVER;
+  }
+});
+
+/** A host as `scraper.gitea.hosts` compares it: the default https port may be written or left out. */
+function withoutDefaultHttpsPort(host: string): string {
+  return host.endsWith(":443") ? host.slice(0, -":443".length) : host;
+}
+
 // --- Default Global Configuration ---
 
 export const DEFAULT_CONFIG = {
@@ -252,6 +415,14 @@ export const DEFAULT_CONFIG = {
     },
     document: {
       maxSize: 10 * 1024 * 1024, // 10MB max size for PDF/Office documents
+    },
+    gitea: {
+      // Hosts scraped as Gitea or Forgejo repositories. Empty: no URL selects
+      // the Gitea strategy, so a token is never sent to a host nobody named.
+      hosts: [] as string[],
+      // Host -> name of the environment variable that holds that host's token.
+      // Empty: every listed host is read anonymously.
+      tokens: {} as Record<string, string>,
     },
     security: {
       network: {
@@ -424,6 +595,24 @@ export const AppConfigSchema = z.object({
             .default(DEFAULT_CONFIG.scraper.document.maxSize),
         })
         .default(DEFAULT_CONFIG.scraper.document),
+      gitea: z
+        .object({
+          hosts: giteaHostsSchema.default(DEFAULT_CONFIG.scraper.gitea.hosts),
+          tokens: giteaTokensSchema.default(DEFAULT_CONFIG.scraper.gitea.tokens),
+        })
+        .superRefine((gitea, ctx) => {
+          const listed = new Set(gitea.hosts.map(withoutDefaultHttpsPort));
+          for (const host of Object.keys(gitea.tokens)) {
+            if (!listed.has(withoutDefaultHttpsPort(host))) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["tokens"],
+                message: `scraper.gitea.tokens names host "${host}", which is not listed in scraper.gitea.hosts`,
+              });
+            }
+          }
+        })
+        .default(DEFAULT_CONFIG.scraper.gitea),
       security: z
         .object({
           network: z
@@ -665,6 +854,11 @@ const configMappings: ConfigMapping[] = [
     path: ["embeddings", "queryRequestParams"],
     env: ["DOCS_MCP_EMBEDDINGS_QUERY_REQUEST_PARAMS"],
   },
+  // The default is an empty object, which has no leaf for a generated env var
+  {
+    path: ["scraper", "gitea", "tokens"],
+    env: ["DOCS_MCP_SCRAPER_GITEA_TOKENS"],
+  },
   // Add other mappings as needed for CLI/Env overrides
 ];
 
@@ -788,6 +982,21 @@ export function loadConfig(
     );
     if (issue) {
       throw new Error(`Invalid configuration: ${issue.message}`);
+    }
+  }
+
+  // The same for the Gitea hosts and the tokens named for them: a typo must not
+  // quietly scrape a host anonymously, or send a token to the wrong place.
+  for (const setting of ["hosts", "tokens"]) {
+    const issue = parseResult.error.issues.find(
+      (candidate) => candidate.path.join(".") === `scraper.gitea.${setting}`,
+    );
+    if (issue) {
+      throw new Error(
+        issue.message.includes(`scraper.gitea.${setting}`)
+          ? `Invalid configuration: ${issue.message}`
+          : `Invalid configuration for scraper.gitea.${setting}: ${issue.message}`,
+      );
     }
   }
 

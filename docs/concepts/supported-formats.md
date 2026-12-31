@@ -150,6 +150,35 @@ Detection uses the extension only. DOCX, XLSX, EPUB and the OpenDocument formats
 
 ## GitHub Repositories
 
-A GitHub scrape fetches only the files its own filter accepts: known text and document extensions, common file names such as `README`, `LICENSE` and `Dockerfile`, a few name patterns such as `.env` files, and any other file whose extension resolves to a `text/*` type. The selected files then go through the pipelines like any other content.
+A GitHub scrape fetches only the files the repository file filter accepts, the same one the [Gitea and Forgejo](#gitea-and-forgejo-repositories) scrape uses: known text and document extensions, common file names such as `README`, `LICENSE` and `Dockerfile`, a few name patterns such as `.env` files, and any other file whose extension resolves to a `text/*` type. The selected files then go through the pipelines like any other content.
 
-**Code reference:** `TEXT_EXTENSIONS`, `DOCUMENT_EXTENSIONS` and `COMMON_TEXT_FILES` in [src/scraper/strategies/GitHubScraperStrategy.ts](../../src/scraper/strategies/GitHubScraperStrategy.ts)
+**Code reference:** `TEXT_EXTENSIONS`, `DOCUMENT_EXTENSIONS` and `COMMON_TEXT_FILES` in [src/scraper/strategies/repositoryFiles.ts](../../src/scraper/strategies/repositoryFiles.ts)
+
+## Gitea and Forgejo Repositories
+
+A repository on a Gitea or Forgejo host, such as `codeberg.org`, is indexed like a GitHub repository, with the same file filter: known text and document extensions, common file names such as `README` and `Dockerfile`, and any other file whose extension resolves to a `text/*` type. A host is scraped this way only when it is listed in [`scraper.gitea.hosts`](../setup/configuration.md#scraper-scraper), because a Gitea host cannot be told from a website by its URL and each token must reach only the host it belongs to. The list is empty by default, so a public host such as `codeberg.org` is listed by the operator. Every other URL is scraped as before, and so are the other pages of a listed host: its wiki, issues and owner pages are web pages, and so are the paths under a name Gitea reserves for its own routes, such as `/explore/repos` or `/user/login`. Only the URL forms in the table below go to the Gitea strategy. A URL on a listed host that carries credentials is refused, whatever its path.
+
+A start URL on a listed host takes one of these forms:
+
+| URL | Indexes |
+|:----|:--------|
+| `https://<host>/<owner>/<repo>` (optionally ending in `/` or `.git`) | The whole repository at the ref chosen below |
+| `https://<host>/<owner>/<repo>/src/branch/<ref>[/<path>]` | That branch, optionally only a folder or a file |
+| `https://<host>/<owner>/<repo>/src/tag/<ref>[/<path>]` | That tag |
+| `https://<host>/<owner>/<repo>/src/commit/<sha>[/<path>]` | That commit |
+
+A `<path>` that names a folder narrows the scrape to it, and one that names a file indexes that file only. The ref in a `src/...` URL is one path segment; a ref with slashes, such as `release/1.x`, is given as the version.
+
+The ref comes from the first of these:
+
+1. The ref the URL names.
+2. The scrape's version, so tags and branches index as versions. The server asks the host whether the version is a branch, a tag or, failing those, a commit SHA (7 to 40 hexadecimal characters). When none matches, it tries the same text with a leading `v` added or removed, as a branch and then a tag, and nothing else about the name changes: the version `11.0.0` finds the tag `v11.0.0`, and the version `v11.0.0` finds the tag `11.0.0`. The pages are stored under the ref that matched, `.../src/tag/v11.0.0/...`. A version that matches no spelling fails the scrape, with a message that names it and suggests a `https://<host>/<owner>/<repo>/src/tag/<ref>` URL; a version label that is not a ref needs a `src/branch/...` or `src/tag/...` URL instead.
+3. The repository's default branch.
+
+Versions are stored in lower case, while git ref names are case-sensitive, and the scrape does not search for a ref in another letter case. A ref with capitals that is reached only through the version label therefore needs a `src/tag/<ref>` or `src/branch/<ref>` URL. A ref with capitals and a slash, such as `Feature/ABC-1`, cannot be named either way, because the URL form takes one path segment and the version label is lower case.
+
+The scrape reads the commit the ref points at once, when it starts, and lists the tree and reads every file at that commit. Slashes in a ref name never reach the tree and file requests, and a branch that moves while the scrape runs does not mix two states. The API lists the whole tree with one recursive request (`recursive=1`) and follows its pages (`page` and `per_page`, up to 1,000 entries per page) while the host reports the listing as truncated, so a repository takes one request per page rather than one per folder. A start URL that names a folder or a file narrows the scrape by filtering the listed paths. Each file is read through the raw file API at that commit. Pages are stored under the host's web URL, `https://<host>/<owner>/<repo>/src/<branch|tag|commit>/<ref>/<path>`, so they are clickable and stay the same across refreshes. A refresh requests each stored file with its ETag, keeps the files that answer `304 Not Modified`, indexes new files, and deletes the ones that were removed or that the include and exclude patterns no longer admit. Patterns judge a file by its path in the repository.
+
+A tree lists committed files only, so there is no `.gitignore` to apply; `respectGitignore` is an option of local folder scrapes. [Gitea and Forgejo Authentication](../setup/configuration.md#gitea-and-forgejo-authentication) covers private repositories.
+
+**Code reference:** [src/scraper/strategies/GiteaScraperStrategy.ts](../../src/scraper/strategies/GiteaScraperStrategy.ts), [src/scraper/strategies/GiteaRepoProcessor.ts](../../src/scraper/strategies/GiteaRepoProcessor.ts) and [src/scraper/strategies/repositoryFileProcessing.ts](../../src/scraper/strategies/repositoryFileProcessing.ts), which the GitHub strategy shares
