@@ -753,6 +753,37 @@ describe("WebScraperStrategy", () => {
       }
     });
 
+    it("falls back to the page when its Markdown variant has an empty or whitespace-only body", async () => {
+      const cases = [
+        { label: "empty text/plain variant", body: "", type: "text/plain" },
+        {
+          label: "whitespace-only text/markdown variant",
+          body: "   \n\t  ",
+          type: "text/markdown",
+        },
+      ];
+
+      for (const { label, body, type } of cases) {
+        site
+          .page("/", html("Root"))
+          .page("/llms.txt", llmsTxt(`${ROOT}docs/guide`), MARKDOWN)
+          .page("/docs/guide/index.html.md", body, { type })
+          .page("/docs/guide", html("Guide"));
+
+        const events = await crawl({ maxDepth: 0 });
+
+        expect
+          .soft(pages(), label)
+          .toEqual(["/", "/docs/guide/index.html.md", "/docs/guide"]);
+        expect.soft(eventFor(events, `${ROOT}docs/guide`)?.result, label).toMatchObject({
+          url: `${ROOT}docs/guide`,
+          contentUrl: undefined,
+          title: "Guide",
+        });
+        endCase(label);
+      }
+    });
+
     it("records a plain-text Markdown variant as Markdown under its page", async () => {
       // `/docs/guide/` has no route, so asking for it would fail the test.
       site
