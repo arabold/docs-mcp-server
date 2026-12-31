@@ -109,4 +109,21 @@ describe("MarkdownMetadataExtractorMiddleware", () => {
       delete globals.__middlewareFrontmatterRan;
     }
   });
+  it.each([
+    [
+      "shell comments in a code block",
+      ["```bash", "# Install dependencies", "npm install", "```", "", "# Installation"],
+      "Installation",
+    ],
+    [
+      "frontmatter comments",
+      ["---", "# generated documentation page", "description: Guide", "---", "# Guide"],
+      "Guide",
+    ],
+    ["only a code comment", ["~~~python", "# Run the server", "~~~"], "Untitled"],
+  ])("ignores %s when extracting the title", async (_label, lines, expected) => {
+    const context = createMockContext(lines.join("\r\n"));
+    await new MarkdownMetadataExtractorMiddleware().process(context, vi.fn());
+    expect(context.title).toBe(expected);
+  });
 });
