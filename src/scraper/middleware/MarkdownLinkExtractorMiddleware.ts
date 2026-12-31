@@ -36,6 +36,76 @@ export class MarkdownLinkExtractorMiddleware implements ContentProcessorMiddlewa
   }
 }
 
+const linkDestinationPattern =
+  /(?:<[^<>\n]+>|(?!<)(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*"|\s+'[^']*'|\s+\([^)]*\))?\)/y;
+
+/**
+ * Replaces images used inside the label of a link, as in
+ * "[![badge](badge.svg)](https://example.com)", with spaces. The outer link
+ * is what the crawler should follow; the image itself is not a page.
+ */
+function maskImagesInLinkLabels(content: string): string {
+  if (!content.includes("![")) {
+    return content;
+  }
+
+  type OpenBracket = {
+    start: number;
+    image: boolean;
+    images: Array<[number, number]>;
+  };
+  const stack: OpenBracket[] = [];
+  const ranges: Array<[number, number]> = [];
+
+  for (let i = 0; i < content.length; i++) {
+    const char = content[i];
+    if (char === "\\") {
+      i++;
+    } else if (char === "\n") {
+      stack.length = 0;
+    } else if (char === "[") {
+      stack.push({ start: i, image: content[i - 1] === "!", images: [] });
+    } else if (char === "]") {
+      const open = stack.pop();
+      if (!open) {
+        continue;
+      }
+      let end = -1;
+      if (content[i + 1] === "(") {
+        linkDestinationPattern.lastIndex = i + 2;
+        if (linkDestinationPattern.test(content)) {
+          end = linkDestinationPattern.lastIndex;
+        }
+      }
+      if (open.image) {
+        const parent = stack[stack.length - 1];
+        if (end !== -1 && parent && !parent.image) {
+          parent.images.push([open.start - 1, end]);
+        }
+      } else if (open.images.length > 0 && (end !== -1 || content[i + 1] === "[")) {
+        ranges.push(...open.images);
+      }
+      if (end !== -1) {
+        i = end - 1;
+      }
+    }
+  }
+
+  if (ranges.length === 0) {
+    return content;
+  }
+  let result = "";
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start < cursor) {
+      continue;
+    }
+    result += content.slice(cursor, start) + " ".repeat(end - start);
+    cursor = end;
+  }
+  return result + content.slice(cursor);
+}
+
 function extractMarkdownLinks(content: string): Set<string> {
   const links = new Set<string>();
   const referenceDefinitions = new Map<string, string>();
@@ -47,6 +117,8 @@ function extractMarkdownLinks(content: string): Set<string> {
       referenceDefinitions.set(label, target);
     }
   }
+
+  content = maskImagesInLinkLabels(content);
 
   for (const match of content.matchAll(inlineLinkPattern)) {
     const target = (match[1] ?? match[2]).trim();

@@ -149,4 +149,27 @@ Again [API][api].
       expect.soft(next, label).toHaveBeenCalledOnce();
     }
   });
+  it.each([
+    [
+      "badge",
+      "[![Build](https://img.shields.io/badge/build-passing-green.svg)](https://example.com/docs)",
+      ["https://example.com/docs"],
+    ],
+    [
+      "image and text",
+      "See [![Logo](/logo.png) the guide](/docs/guide) and ![Other](/other.png).",
+      ["/docs/guide"],
+    ],
+    ["image without alt text", "[![](/logo.png)](/docs/home)", ["/docs/home"]],
+    [
+      "reference link",
+      "[![Logo](/logo.png)][home]\n\n[home]: /docs/home",
+      ["/docs/home"],
+    ],
+    ["standalone image", "![Logo](/logo.png)", []],
+  ])("follows the target of a linked image: %s", async (_label, markdown, links) => {
+    const context = createMockContext(markdown);
+    await new MarkdownLinkExtractorMiddleware().process(context, vi.fn());
+    expect(context.links).toEqual(links);
+  });
 });
