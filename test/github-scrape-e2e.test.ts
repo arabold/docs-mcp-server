@@ -245,6 +245,17 @@ describe("GitHub scraping E2E", () => {
     expect(await listedUrls()).toEqual([guide]);
   });
 
+  it("keeps a stored wiki page when a refresh cannot fetch it", async () => {
+    serveRepo(["README.md"]);
+    web.page("/owner/repo/wiki", WIKI_HOME);
+    await h.scrape({ url: REPO_URL });
+    web.respond("/owner/repo/wiki", () => new Response("Unavailable", { status: 503 }));
+
+    await h.refresh();
+
+    expect(await h.contentOf(WIKI_URL)).toContain("Welcome to the wiki.");
+  });
+
   it("sends the GitHub token to GitHub only when a refresh covers another site too", async () => {
     // The page has the path of a GitHub wiki, as on Gitea and Forgejo.
     otherSite.page("/team/app/wiki", WIKI_HOME);

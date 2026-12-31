@@ -413,16 +413,12 @@ export class GitHubScraperStrategy extends BaseScraperStrategy {
 
     // Delegate to wiki processor for wiki URLs
     // Use precise pattern matching: /owner/repo/wiki or /owner/repo/wiki/
-    try {
-      const parsedUrl = new URL(item.url);
-      if (/^\/[^/]+\/[^/]+\/wiki($|\/)/.test(parsedUrl.pathname)) {
-        // A refresh of a version with several sources also brings the wiki pages
-        // of other sites here. The headers are meant for GitHub only.
-        const wikiHeaders = isGitHubHost(parsedUrl) ? headers : {};
-        return await this.wikiProcessor.process(item, options, wikiHeaders, signal);
-      }
-    } catch {
-      // If URL parsing fails, fall through to other handlers
+    const itemUrl = URL.canParse(item.url) ? new URL(item.url) : null;
+    if (itemUrl && /^\/[^/]+\/[^/]+\/wiki($|\/)/.test(itemUrl.pathname)) {
+      // A refresh of a version with several sources also brings the wiki pages
+      // of other sites here. The headers are meant for GitHub only.
+      const wikiHeaders = isGitHubHost(itemUrl) ? headers : {};
+      return await this.wikiProcessor.process(item, options, wikiHeaders, signal);
     }
 
     // For the main repository URL (depth 0), perform discovery
