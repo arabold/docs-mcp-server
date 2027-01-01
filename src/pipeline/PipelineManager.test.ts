@@ -510,6 +510,32 @@ describe("PipelineManager", () => {
     });
   });
 
+  describe("removeLibrary", () => {
+    it("cancels every version's running job and removes the library once they have ended", async () => {
+      holdScrapes();
+      await manager.start();
+      const firstId = await manager.enqueueScrapeJob(
+        "React",
+        "18.0",
+        scrapeOptions("React", "18.0"),
+      );
+      const secondId = await manager.enqueueScrapeJob(
+        "React",
+        "19.0",
+        scrapeOptions("React", "19.0"),
+      );
+      await reachStatus(firstId, PipelineJobStatus.RUNNING);
+      // Default concurrency is 1, so the second version stays queued.
+      await reachStatus(secondId, PipelineJobStatus.QUEUED);
+
+      await manager.removeLibrary(" react ");
+
+      expect(await statusOf(firstId)).toBe(PipelineJobStatus.CANCELLED);
+      expect(await statusOf(secondId)).toBe(PipelineJobStatus.CANCELLED);
+      expect(await store.listLibraries()).toEqual([]);
+    });
+  });
+
   describe("overwrite protection", () => {
     it.each([
       ["queued by an earlier enqueue", false],

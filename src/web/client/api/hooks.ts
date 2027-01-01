@@ -57,6 +57,14 @@ export function useRemoveVersion() {
 }
 
 /**
+ * Removes an indexed library and every one of its versions, cancelling running
+ * jobs first, in one transaction.
+ */
+export function useRemoveLibrary() {
+  return trpc.removeLibrary.useMutation();
+}
+
+/**
  * Renames a library in place, keeping its versions and indexed content, the
  * same way the CLI `rename` command does. The store refuses the rename while
  * a job writes into the library or when the new name is taken.

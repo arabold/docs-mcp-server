@@ -18,6 +18,7 @@ function setup(readOnly: boolean) {
     cancelJob: vi.fn().mockResolvedValue(undefined),
     clearCompletedJobs: vi.fn().mockResolvedValue(0),
     removeVersion: vi.fn().mockResolvedValue(undefined),
+    removeLibrary: vi.fn().mockResolvedValue(undefined),
   };
   const docService = {
     listLibraries: vi.fn().mockResolvedValue([]),
@@ -51,6 +52,7 @@ describe("appRouter on a read-only server", () => {
       ["cancelJob", () => caller.cancelJob({ id: "job-1" })],
       ["clearCompletedJobs", () => caller.clearCompletedJobs()],
       ["removeDocs", () => caller.removeDocs({ library: "x" })],
+      ["removeLibrary", () => caller.removeLibrary({ library: "x" })],
       ["renameLibrary", () => caller.renameLibrary({ library: "x", newName: "y" })],
       ["compact", () => caller.compact()],
       [

@@ -68,6 +68,8 @@ export class PipelineManager implements IPipeline {
   private jobMap: Map<string, InternalPipelineJob> = new Map();
   /** The last enqueue or removal per library version; see `withVersionLock`. */
   private readonly versionLocks = new Map<string, Promise<void>>();
+  /** The last enqueue or removal per library; see `withLibraryLock`. */
+  private readonly libraryLocks = new Map<string, Promise<void>>();
   private jobQueue: string[] = [];
   private activeWorkers: Set<string> = new Set();
   private isRunning = false;
@@ -390,6 +392,45 @@ export class PipelineManager implements IPipeline {
   }
 
   /**
+   * Runs `work` once any earlier enqueue or removal of the same library has
+   * finished. Taken before {@link withVersionLock}, so a library removal and a
+   * scrape of one of its versions cannot interleave.
+   */
+  private async withLibraryLock<T>(library: string, work: () => Promise<T>): Promise<T> {
+    const key = normalizeLibraryName(library);
+    const previous = this.libraryLocks.get(key) ?? Promise.resolve();
+    const result = previous.then(work);
+    const settled = result.then(
+      () => {},
+      () => {},
+    );
+    this.libraryLocks.set(key, settled);
+    try {
+      return await result;
+    } finally {
+      if (this.libraryLocks.get(key) === settled) {
+        this.libraryLocks.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Cancels every unfinished job of a library and waits until each has ended.
+   */
+  private async stopJobsForLibrary(library: string): Promise<void> {
+    const jobs = this.unfinishedJobs().filter((job) =>
+      libraryNamesMatch(job.library, library),
+    );
+    for (const job of jobs) {
+      logger.info(
+        `🚫 Stopping job ${job.id} for ${formatVersionLabel(job.library, job.version)}`,
+      );
+      await this.cancelJob(job.id);
+      await this.waitForJobCompletion(job.id).catch(() => {});
+    }
+  }
+
+  /**
    * Removes a library version once its jobs have stopped (see
    * {@link stopJobsFor}), and the library with its last version. A job enqueued
    * for the same version meanwhile is registered only after the removal is done.
@@ -399,9 +440,23 @@ export class PipelineManager implements IPipeline {
     version: string | undefined | null,
   ): Promise<void> {
     const normalizedVersion = normalizeVersionLabel(version);
-    await this.withVersionLock(library, normalizedVersion, async () => {
-      await this.stopJobsFor(library, normalizedVersion);
-      await this.store.removeVersion(library, version);
+    await this.withLibraryLock(library, () =>
+      this.withVersionLock(library, normalizedVersion, async () => {
+        await this.stopJobsFor(library, normalizedVersion);
+        await this.store.removeVersion(library, version);
+      }),
+    );
+  }
+
+  /**
+   * Removes a library once every version's jobs have stopped (see
+   * {@link stopJobsForLibrary}). A job enqueued for the same library meanwhile
+   * is registered only after the removal is done.
+   */
+  async removeLibrary(library: string): Promise<void> {
+    await this.withLibraryLock(library, async () => {
+      await this.stopJobsForLibrary(library);
+      await this.store.removeLibrary(library);
     });
   }
 
@@ -425,8 +480,10 @@ export class PipelineManager implements IPipeline {
     const normalizedVersion = normalizeVersionLabel(version);
     // A removal of this version cannot run between the claim and the job it
     // registers, so it either sees the job and cancels it, or runs first.
-    return this.withVersionLock(library, normalizedVersion, () =>
-      this.registerScrapeJob(library, normalizedVersion, options, enqueue),
+    return this.withLibraryLock(library, () =>
+      this.withVersionLock(library, normalizedVersion, () =>
+        this.registerScrapeJob(library, normalizedVersion, options, enqueue),
+      ),
     );
   }
 
@@ -556,116 +613,128 @@ export class PipelineManager implements IPipeline {
 
     // Held from the first read until the job is registered, so a removal of
     // this version runs before the refresh reads it or after its job exists
-    return this.withVersionLock(library, normalizedVersion, async () => {
-      try {
-        // Look the version up without creating it: refreshing an unknown library
-        // or version fails with a not-found error and leaves nothing behind. From
-        // here on, the library is named as it is stored.
-        const { versionId, library: displayName } = await this.store.requireVersion({
-          library,
-          version: normalizedVersion,
-        });
-        const label = formatVersionLabel(displayName, normalizedVersion);
+    return this.withLibraryLock(library, () =>
+      this.withVersionLock(library, normalizedVersion, async () => {
+        try {
+          // Look the version up without creating it: refreshing an unknown library
+          // or version fails with a not-found error and leaves nothing behind. From
+          // here on, the library is named as it is stored.
+          const { versionId, library: displayName } = await this.store.requireVersion({
+            library,
+            version: normalizedVersion,
+          });
+          const label = formatVersionLabel(displayName, normalizedVersion);
 
-        const versionInfo = await this.store.getVersionById(versionId);
-        if (!versionInfo) {
-          throw new Error(`Version ID ${versionId} not found`);
-        }
+          const versionInfo = await this.store.getVersionById(versionId);
+          if (!versionInfo) {
+            throw new Error(`Version ID ${versionId} not found`);
+          }
 
-        // Read before the pages: a scrape still running may clear the version in
-        // between, and the pages it cleared must not be refreshed
-        const storedOptions = await this.store.getScraperOptions(versionId);
+          // Read before the pages: a scrape still running may clear the version in
+          // between, and the pages it cleared must not be refreshed
+          const storedOptions = await this.store.getScraperOptions(versionId);
 
-        // Get all pages for this version with their ETags and depths
-        const pages = await this.store.getPagesByVersionId(versionId);
+          // Get all pages for this version with their ETags and depths
+          const pages = await this.store.getPagesByVersionId(versionId);
 
-        const isComplete = versionInfo.status === VersionStatus.COMPLETED;
-        if (!isComplete) {
-          // Nothing to keep: no pages, or pages a replacing scrape was enqueued to
-          // clear. Without stored options, this rejects the refresh. A scrape that
-          // appends clears nothing, and its options do not fit the version's other
-          // pages: refreshing those with them would delete them.
-          if (
-            pages.length === 0 ||
-            !storedOptions ||
-            storedOptions.clearPending ||
-            storedOptions.options.clean === false
-          ) {
+          const isComplete = versionInfo.status === VersionStatus.COMPLETED;
+          if (!isComplete) {
+            // Nothing to keep: no pages, or pages a replacing scrape was enqueued to
+            // clear. Without stored options, this rejects the refresh. A scrape that
+            // appends clears nothing, and its options do not fit the version's other
+            // pages: refreshing those with them would delete them.
+            if (
+              pages.length === 0 ||
+              !storedOptions ||
+              storedOptions.clearPending ||
+              storedOptions.options.clean === false
+            ) {
+              logger.info(
+                `⚠️  Version ${label} has status "${versionInfo.status}". Running its scrape again.`,
+              );
+              return this.reindexWithStoredOptions(
+                displayName,
+                normalizedVersion,
+                options,
+              );
+            }
             logger.info(
-              `⚠️  Version ${label} has status "${versionInfo.status}". Running its scrape again.`,
+              `⚠️  Version ${label} has status "${versionInfo.status}". Fetching every page in full.`,
             );
-            return this.reindexWithStoredOptions(displayName, normalizedVersion, options);
           }
+
+          // Debug: Log first page to see what data we're getting
+          if (pages.length > 0) {
+            logger.debug(
+              `Sample page data: url=${pages[0].url}, etag=${pages[0].etag}, depth=${pages[0].depth}`,
+            );
+          }
+
+          if (pages.length === 0) {
+            // A completed scrape may have excluded every file. Start at the
+            // stored source so a refresh can pick up files added since then.
+            if (versionInfo.source_url) {
+              return this.reindexWithStoredOptions(
+                displayName,
+                normalizedVersion,
+                options,
+              );
+            }
+            throw new Error(
+              `No pages found for ${label}. Use scrape_docs to index it first.`,
+            );
+          }
+
           logger.info(
-            `⚠️  Version ${label} has status "${versionInfo.status}". Fetching every page in full.`,
+            `🔄 Preparing refresh job for ${label} with ${pages.length} page(s)`,
           );
+
+          // Build initialQueue from pages with original depth values.
+          //
+          // Requests go to where the content actually came from, which differs from
+          // the page's URL when a representation lives elsewhere — a published
+          // Markdown file recorded under the page it represents. Asking for the URL
+          // instead would retrieve a different representation, and would send the
+          // stored validator to a resource that never issued it. `content_url` is
+          // NULL for pages retrieved from their own address, including every row
+          // written before representations were resolved to a shared identity.
+          const initialQueue = pages.map((page) => ({
+            url: page.content_url ?? page.url,
+            depth: page.depth ?? 0, // Use original depth, fallback to 0 for old data
+            pageId: page.id,
+            etag: isComplete ? page.etag : null,
+            // Carried so a withdrawn representation does not read as a withdrawn
+            // page: the scraper asks this address before deleting anything.
+            identityUrl: page.content_url ? page.url : undefined,
+          }));
+
+          // Build scraper options with initialQueue and isRefresh flag
+          const scraperOptions = {
+            url: storedOptions?.sourceUrl || pages[0].url, // Required but not used when initialQueue is set
+            library: displayName,
+            version: normalizedVersion,
+            ...(storedOptions?.options || {}), // Include stored options if available (spread first)
+            ...(options?.preserveHashes !== undefined
+              ? { preserveHashes: options.preserveHashes }
+              : {}),
+            // Override with refresh-specific options (these must come after the spread)
+            initialQueue, // Pre-populated queue with existing pages
+            isRefresh: true, // Mark this as a refresh operation
+          };
+
+          // Enqueue as a standard scrape job with the initialQueue
+          logger.info(`📝 Enqueueing refresh job for ${label}`);
+          // A refresh acts on an existing version by definition, so it replaces
+          // rather than being rejected; isRefresh keeps the worker from clearing it.
+          return this.registerScrapeJob(displayName, normalizedVersion, scraperOptions, {
+            onExisting: "replace",
+          });
+        } catch (error) {
+          logger.error(`❌ Failed to enqueue refresh job: ${error}`);
+          throw error;
         }
-
-        // Debug: Log first page to see what data we're getting
-        if (pages.length > 0) {
-          logger.debug(
-            `Sample page data: url=${pages[0].url}, etag=${pages[0].etag}, depth=${pages[0].depth}`,
-          );
-        }
-
-        if (pages.length === 0) {
-          // A completed scrape may have excluded every file. Start at the
-          // stored source so a refresh can pick up files added since then.
-          if (versionInfo.source_url) {
-            return this.reindexWithStoredOptions(displayName, normalizedVersion, options);
-          }
-          throw new Error(
-            `No pages found for ${label}. Use scrape_docs to index it first.`,
-          );
-        }
-
-        logger.info(`🔄 Preparing refresh job for ${label} with ${pages.length} page(s)`);
-
-        // Build initialQueue from pages with original depth values.
-        //
-        // Requests go to where the content actually came from, which differs from
-        // the page's URL when a representation lives elsewhere — a published
-        // Markdown file recorded under the page it represents. Asking for the URL
-        // instead would retrieve a different representation, and would send the
-        // stored validator to a resource that never issued it. `content_url` is
-        // NULL for pages retrieved from their own address, including every row
-        // written before representations were resolved to a shared identity.
-        const initialQueue = pages.map((page) => ({
-          url: page.content_url ?? page.url,
-          depth: page.depth ?? 0, // Use original depth, fallback to 0 for old data
-          pageId: page.id,
-          etag: isComplete ? page.etag : null,
-          // Carried so a withdrawn representation does not read as a withdrawn
-          // page: the scraper asks this address before deleting anything.
-          identityUrl: page.content_url ? page.url : undefined,
-        }));
-
-        // Build scraper options with initialQueue and isRefresh flag
-        const scraperOptions = {
-          url: storedOptions?.sourceUrl || pages[0].url, // Required but not used when initialQueue is set
-          library: displayName,
-          version: normalizedVersion,
-          ...(storedOptions?.options || {}), // Include stored options if available (spread first)
-          ...(options?.preserveHashes !== undefined
-            ? { preserveHashes: options.preserveHashes }
-            : {}),
-          // Override with refresh-specific options (these must come after the spread)
-          initialQueue, // Pre-populated queue with existing pages
-          isRefresh: true, // Mark this as a refresh operation
-        };
-
-        // Enqueue as a standard scrape job with the initialQueue
-        logger.info(`📝 Enqueueing refresh job for ${label}`);
-        // A refresh acts on an existing version by definition, so it replaces
-        // rather than being rejected; isRefresh keeps the worker from clearing it.
-        return this.registerScrapeJob(displayName, normalizedVersion, scraperOptions, {
-          onExisting: "replace",
-        });
-      } catch (error) {
-        logger.error(`❌ Failed to enqueue refresh job: ${error}`);
-        throw error;
-      }
-    });
+      }),
+    );
   }
 
   /**
@@ -678,8 +747,10 @@ export class PipelineManager implements IPipeline {
     options?: Pick<ScraperOptions, "preserveHashes">,
   ): Promise<string> {
     const normalizedVersion = normalizeVersionLabel(version);
-    return this.withVersionLock(library, normalizedVersion, () =>
-      this.reindexWithStoredOptions(library, normalizedVersion, options),
+    return this.withLibraryLock(library, () =>
+      this.withVersionLock(library, normalizedVersion, () =>
+        this.reindexWithStoredOptions(library, normalizedVersion, options),
+      ),
     );
   }
 

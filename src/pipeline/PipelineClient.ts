@@ -296,4 +296,9 @@ export class PipelineClient implements IPipeline {
   ): Promise<void> {
     await this.client.removeDocs.mutate({ library, version: version ?? null });
   }
+
+  /** Removes the library on the worker, which cancels its jobs first. */
+  async removeLibrary(library: string): Promise<void> {
+    await this.client.removeLibrary.mutate({ library });
+  }
 }
