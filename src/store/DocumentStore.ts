@@ -226,6 +226,12 @@ export class DocumentStore {
       renameLibrary: this.db.prepare<[string, string, number]>(
         "UPDATE libraries SET name = ?, display_name = ? WHERE id = ?",
       ),
+      setLibraryFaviconByName: this.db.prepare<[string, string]>(
+        "UPDATE libraries SET favicon_url = ? WHERE name = ?",
+      ),
+      setLibraryFaviconByVersionId: this.db.prepare<[string, number]>(
+        "UPDATE libraries SET favicon_url = ? WHERE id = (SELECT library_id FROM versions WHERE id = ?)",
+      ),
       getActiveVersionStatusesByLibraryId: this.db.prepare<[number]>(
         "SELECT DISTINCT status FROM versions WHERE library_id = ? AND status IN ('queued', 'running', 'updating')",
       ),
@@ -299,6 +305,7 @@ export class DocumentStore {
           v.progress_max_pages as progressMaxPages,
           v.progress_pages_indexed as progressPagesIndexed,
           v.source_url as sourceUrl,
+          l.favicon_url as faviconUrl,
           -- "Last indexed" = when the version was last (re)indexed. Use the
           -- version's updated_at (bumped on every status/progress change during
           -- a run, including refreshes) rather than MIN(p.created_at), which is
@@ -964,6 +971,43 @@ export class DocumentStore {
    * @param name The library name to retrieve
    * @returns The library record, or null if not found
    */
+  /**
+   * Stores the favicon URL resolved for a library.
+   *
+   * @param library Library name
+   * @param faviconUrl Absolute HTTP(S) URL of the icon
+   */
+  async setLibraryFavicon(library: string, faviconUrl: string): Promise<void> {
+    try {
+      this.statements.setLibraryFaviconByName.run(
+        faviconUrl,
+        normalizeLibraryName(library),
+      );
+    } catch (error) {
+      throw new StoreError(`Failed to store library favicon: ${error}`);
+    }
+  }
+
+  /**
+   * Stores the favicon URL on the library that owns `versionId`.
+   *
+   * Addressing by version id keeps the write on the claimed library after a
+   * rename.
+   *
+   * @param versionId The version whose library receives the icon
+   * @param faviconUrl Absolute HTTP(S) URL of the icon
+   */
+  async setLibraryFaviconByVersionId(
+    versionId: number,
+    faviconUrl: string,
+  ): Promise<void> {
+    try {
+      this.statements.setLibraryFaviconByVersionId.run(faviconUrl, versionId);
+    } catch (error) {
+      throw new StoreError(`Failed to store library favicon: ${error}`);
+    }
+  }
+
   async getLibrary(
     name: string,
   ): Promise<{ id: number; name: string; displayName: string } | null> {
@@ -1171,6 +1215,7 @@ export class DocumentStore {
           progressMaxPages: row.progressMaxPages,
           progressPagesIndexed: row.progressPagesIndexed ?? null,
           sourceUrl: row.sourceUrl,
+          faviconUrl: row.faviconUrl,
           documentCount: row.documentCount,
           uniqueUrlCount: row.uniqueUrlCount,
           indexedAt: indexedAtISO,

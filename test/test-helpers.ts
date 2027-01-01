@@ -442,7 +442,10 @@ export function restorePre017Libraries(db: Database): void {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
     CREATE UNIQUE INDEX idx_libraries_lower_name ON libraries(LOWER(name));
-    DELETE FROM _schema_migrations WHERE id = '017-add-library-display-name.sql';
+    DELETE FROM _schema_migrations WHERE id IN (
+      '017-add-library-display-name.sql',
+      '021-add-library-favicon-url.sql'
+    );
   `);
 }
 

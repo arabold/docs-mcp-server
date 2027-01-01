@@ -335,6 +335,29 @@ export class DocumentManagementService {
   }
 
   /**
+   * Stores the favicon URL resolved for a library.
+   *
+   * @param library Library name
+   * @param faviconUrl Absolute HTTP(S) URL of the icon
+   */
+  async setLibraryFavicon(library: string, faviconUrl: string): Promise<void> {
+    await this.store.setLibraryFavicon(library, faviconUrl);
+  }
+
+  /**
+   * Stores the favicon URL on the library that owns `versionId`.
+   *
+   * @param versionId The version whose library receives the icon
+   * @param faviconUrl Absolute HTTP(S) URL of the icon
+   */
+  async setLibraryFaviconByVersionId(
+    versionId: number,
+    faviconUrl: string,
+  ): Promise<void> {
+    await this.store.setLibraryFaviconByVersionId(versionId, faviconUrl);
+  }
+
+  /**
    * Returns enriched library summaries including version status/progress and counts.
    * Uses existing store APIs; keeps DB details encapsulated.
    */
@@ -362,7 +385,11 @@ export class DocumentManagementService {
           } satisfies VersionSummary;
         }),
       );
-      summaries.push({ library, versions: vs });
+      summaries.push({
+        library,
+        versions: vs,
+        faviconUrl: versions[0]?.faviconUrl ?? null,
+      });
     }
     return summaries;
   }

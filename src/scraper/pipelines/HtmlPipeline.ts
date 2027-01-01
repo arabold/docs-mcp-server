@@ -120,6 +120,7 @@ export class HtmlPipeline extends BasePipeline {
 
     return {
       title: context.title,
+      faviconUrl: context.faviconUrl,
       contentType: context.contentType,
       textContent: context.content,
       links: context.links,

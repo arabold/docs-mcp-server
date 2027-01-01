@@ -158,7 +158,11 @@ export default function Libraries() {
                       className="lib-cell"
                       to={`/libraries/${encodeURIComponent(lib.library)}`}
                     >
-                      <LibIcon name={lib.library} url={sourceUrl} />
+                      <LibIcon
+                        name={lib.library}
+                        url={sourceUrl}
+                        faviconUrl={lib.faviconUrl}
+                      />
                       <div>
                         <div className="lib-name">{lib.library}</div>
                         <div className="lib-url">{displayUrl(sourceUrl)}</div>

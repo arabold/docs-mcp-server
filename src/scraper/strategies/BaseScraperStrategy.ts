@@ -867,6 +867,7 @@ export abstract class BaseScraperStrategy implements ScraperStrategy {
               result.contentUrl ??
               (result.url && result.url !== finalUrl ? result.url : undefined),
             title: result.content.title?.trim() || result.title?.trim() || "",
+            faviconUrl: result.content.faviconUrl,
             sourceContentType: result.sourceContentType || result.contentType || "",
             contentType: result.contentType || "",
             textContent: result.content.textContent || "",

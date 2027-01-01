@@ -119,7 +119,7 @@ export default function LibraryDetail() {
       </button>
 
       <Card className="panel detail-head">
-        <LibIcon name={libraryName} url={sourceUrl} big />
+        <LibIcon name={libraryName} url={sourceUrl} faviconUrl={lib.faviconUrl} big />
         <div style={{ minWidth: 0 }}>
           <h2>{libraryName}</h2>
           {sourceUrl ? (

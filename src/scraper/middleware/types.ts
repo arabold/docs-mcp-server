@@ -8,6 +8,8 @@ import type { ScraperOptions } from "../types";
 export interface MiddlewareContext {
   /** The title of the page or document, extracted during processing */
   title?: string;
+  /** Absolute favicon URL resolved from the page's icon links, when known. */
+  faviconUrl?: string;
   /** The MIME type of the content being processed. */
   contentType: string;
   /** The content being processed (always a string in middleware). */

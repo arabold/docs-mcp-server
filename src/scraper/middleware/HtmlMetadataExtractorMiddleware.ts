@@ -1,4 +1,5 @@
 import { logger } from "../../utils/logger";
+import { resolveFaviconUrl } from "../utils/favicon";
 import type { ContentProcessorMiddleware, MiddlewareContext } from "./types";
 
 /**
@@ -41,6 +42,12 @@ export class HtmlMetadataExtractorMiddleware implements ContentProcessorMiddlewa
 
       context.title = title;
       logger.debug(`Extracted title: "${title}" from ${context.source}`);
+
+      const faviconUrl = resolveFaviconUrl(context.content, context.source);
+      if (faviconUrl) {
+        context.faviconUrl = faviconUrl;
+        logger.debug(`Extracted favicon: "${faviconUrl}" from ${context.source}`);
+      }
     } catch (error) {
       logger.error(`❌ Error extracting metadata from ${context.source}: ${error}`);
       context.errors.push(

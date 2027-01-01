@@ -71,6 +71,22 @@ describe("HtmlMetadataExtractorMiddleware", () => {
     }
   });
 
+  it("records the resolved favicon from icon link tags", async () => {
+    const middleware = new HtmlMetadataExtractorMiddleware();
+    const context = createMockContext(
+      `<html><head>
+        <link rel="icon" href="/favicon-32.png" sizes="32x32">
+        <link rel="apple-touch-icon" href="/apple.png">
+      </head></html>`,
+      "https://docs.example.com/guide/",
+    );
+    const next = vi.fn().mockResolvedValue(undefined);
+
+    await middleware.process(context, next);
+
+    expect(context.faviconUrl).toBe("https://docs.example.com/apple.png");
+  });
+
   it("should skip processing if context.dom is missing for HTML content", async () => {
     const middleware = new HtmlMetadataExtractorMiddleware();
     const context = createMockContext(); // No HTML content provided, so dom is undefined

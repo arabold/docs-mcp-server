@@ -304,6 +304,21 @@ describe("DocumentStore - With Embeddings", () => {
       expect(await store.checkDocumentExists("removelib", "2.0.0")).toBe(false);
     });
 
+    it("stores a library favicon and returns it with the library listing", async () => {
+      await store.addDocuments(
+        "iconlib",
+        "1.0.0",
+        1,
+        createScrapeResult("Home", "https://docs.example.com/", "Home page"),
+      );
+
+      await store.setLibraryFavicon("iconlib", "https://docs.example.com/apple.png");
+
+      expect((await store.queryLibraryVersions()).get("iconlib")?.[0]?.faviconUrl).toBe(
+        "https://docs.example.com/apple.png",
+      );
+    });
+
     it("surfaces a failed version's error message in the library listing", async () => {
       await store.addDocuments(
         "errlib",
