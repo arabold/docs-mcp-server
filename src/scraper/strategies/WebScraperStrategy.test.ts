@@ -696,6 +696,20 @@ describe("WebScraperStrategy", () => {
       expect(llmsEvent?.emptyPage).toBeUndefined();
     });
 
+    it("indexes llms.txt links with parentheses in the URL", async () => {
+      site
+        .page(
+          "/llms.txt",
+          '# API\n\n- [Map](/api/map().md "Reference"): Map values',
+          MARKDOWN,
+        )
+        .page("/api/map().md", "# Map\n\nMap each value.", MARKDOWN);
+
+      const events = await crawl({ url: `${ROOT}llms.txt`, maxDepth: 0 });
+
+      expect(storedUrls(events)).toEqual([`${ROOT}api/map()`]);
+    });
+
     it("anchors subpages scope to the parent directory when a nested llms.txt is the start URL", async () => {
       site
         .page(
