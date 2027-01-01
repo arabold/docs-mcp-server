@@ -266,6 +266,33 @@ describe("patternMatcher", () => {
         exclude: ["**/CHANGELOG.md"],
         expected: false,
       },
+      // Literal spaces and non-ASCII patterns match percent-encoded URLs.
+      {
+        url: "file:///docs/My%20Notes/My%20File.md",
+        exclude: ["**/My File.md"],
+        expected: false,
+      },
+      {
+        url: "file:///docs/My%20Notes/My%20File.md",
+        exclude: ["**/My Notes/**"],
+        expected: false,
+      },
+      {
+        url: "file:///docs/caf%C3%A9.md",
+        exclude: ["**/café.md"],
+        expected: false,
+      },
+      {
+        url: "file:///docs/caf%C3%A9.md",
+        include: ["**/café.md"],
+        exclude: [],
+        expected: true,
+      },
+      {
+        url: "https://example.com/docs/My%20Guide/caf%C3%A9",
+        exclude: ["/My Guide\\/café/"],
+        expected: false,
+      },
     ];
 
     for (const { url, include, exclude, expected } of cases) {

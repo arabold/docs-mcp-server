@@ -72,14 +72,36 @@ export function matchesAnyPattern(path: string, patterns?: string[]): boolean {
   return patterns.some((pattern) => matchesTarget(target, pattern));
 }
 
+/** Decodes a percent-encoded URL segment, keeping the input untouched on malformed escapes. */
+function safeDecodeUriComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Builds deduplicated MatchTargets for raw and percent-decoded variants. */
+function toMatchTargets(...values: string[]): MatchTarget[] {
+  const seen = new Set<string>();
+  const targets: MatchTarget[] = [];
+  for (const value of values) {
+    if (!seen.has(value)) {
+      seen.add(value);
+      targets.push(toMatchTarget(value));
+    }
+  }
+  return targets;
+}
+
 /** The normalized strings one link is matched against. */
 interface LinkTargets {
   /** The full URL and the absolute path with query: what anchored patterns test. */
   anchored: MatchTarget[];
   /** The path with query below the root folder; the whole path outside it. */
-  relative: MatchTarget;
+  relative: MatchTarget[];
   /** The file name, for `file://` links only. Globs also test it. */
-  basename?: MatchTarget;
+  basename?: MatchTarget[];
 }
 
 function getLinkTargets(url: string, rootDirectory?: string): LinkTargets {
@@ -97,15 +119,28 @@ function getLinkTargets(url: string, rootDirectory?: string): LinkTargets {
     // Not a URL: a path relative to its repository or wiki.
     pathname = url.startsWith("/") ? url : `/${url}`;
   }
-  const absolutePath = toMatchTarget(pathname + search);
-  const relative =
+  const decodedPathname = safeDecodeUriComponent(pathname);
+  const decodedSearch = safeDecodeUriComponent(search);
+  const decodedUrl = safeDecodeUriComponent(url);
+  const absoluteRaw = pathname + search;
+  const absoluteDecoded = decodedPathname + decodedSearch;
+
+  const decodedRoot = rootDirectory ? safeDecodeUriComponent(rootDirectory) : undefined;
+  const relativeRaw =
     rootDirectory && pathname.startsWith(rootDirectory)
-      ? toMatchTarget(pathname.slice(rootDirectory.length) + search)
-      : absolutePath;
+      ? pathname.slice(rootDirectory.length) + search
+      : absoluteRaw;
+  const relativeDecoded =
+    decodedRoot && decodedPathname.startsWith(decodedRoot)
+      ? decodedPathname.slice(decodedRoot.length) + decodedSearch
+      : safeDecodeUriComponent(relativeRaw);
+
   return {
-    anchored: [toMatchTarget(url), absolutePath],
-    relative,
-    basename: basename ? toMatchTarget(basename) : undefined,
+    anchored: toMatchTargets(url, decodedUrl, absoluteRaw, absoluteDecoded),
+    relative: toMatchTargets(relativeRaw, relativeDecoded),
+    basename: basename
+      ? toMatchTargets(basename, safeDecodeUriComponent(basename))
+      : undefined,
   };
 }
 
@@ -121,10 +156,11 @@ function matchesLink(targets: LinkTargets, pattern: string, isExclude: boolean):
     return targets.anchored.some((target) => matchesTarget(target, pattern));
   }
   const candidates =
-    isExclude && pattern.startsWith("**/") ? [targets.relative] : targets.anchored;
+    isExclude && pattern.startsWith("**/") ? targets.relative : targets.anchored;
   return (
     candidates.some((target) => matchesTarget(target, pattern)) ||
-    (targets.basename !== undefined && matchesTarget(targets.basename, pattern))
+    (targets.basename !== undefined &&
+      targets.basename.some((target) => matchesTarget(target, pattern)))
   );
 }
 
