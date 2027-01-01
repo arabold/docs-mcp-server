@@ -369,6 +369,16 @@ describe("DocumentStore - With Embeddings", () => {
       // Another process read the same version, but this one claimed it first
       expect(await store.claimInterruptedVersion(running, backdated)).toBe(false);
     });
+
+    it("reports the indexed time as UTC in any time zone", async () => {
+      await seedStatus(VersionStatus.COMPLETED);
+      backdateVersions();
+      vi.stubEnv("TZ", "America/New_York");
+
+      const versions = (await store.queryLibraryVersions()).get("statuslib");
+
+      expect(versions?.[0].indexedAt).toBe("2000-01-01T00:00:00.000Z");
+    });
   });
 });
 

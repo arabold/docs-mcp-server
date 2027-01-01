@@ -362,6 +362,18 @@ export interface DbVersionWithLibrary extends DbVersion {
 export const UPDATED_AT_RESOLUTION_MS = 1000;
 
 /**
+ * Parses a stored timestamp. SQLite's `CURRENT_TIMESTAMP` is UTC but names no
+ * zone (`2027-01-01 11:48:53`), which `Date` would read as local time. Rows from
+ * early releases can hold full ISO 8601 strings, which are parsed as they are.
+ *
+ * @param value The timestamp as read from the database.
+ * @returns Milliseconds since the epoch, or `NaN` when the value is unreadable.
+ */
+export function parseStoredTimestamp(value: string): number {
+  return Date.parse(value.replace(/^(\S+) (\S+)$/, "$1T$2Z"));
+}
+
+/**
  * How long ago a version was last written, from its `updated_at` (UTC).
  *
  * @param version The version as read from the store.
@@ -371,7 +383,7 @@ export const UPDATED_AT_RESOLUTION_MS = 1000;
  */
 export function msSinceWritten(version: DbVersion, now: number): number {
   const writtenAt = version.updated_at
-    ? Date.parse(`${version.updated_at.replace(" ", "T")}Z`)
+    ? parseStoredTimestamp(version.updated_at)
     : Number.NaN;
   return Number.isNaN(writtenAt) ? Number.POSITIVE_INFINITY : now - writtenAt;
 }
