@@ -232,6 +232,30 @@ Quickstart
       },
     ]);
   });
+
+  it("supports bare link destinations containing balanced parentheses", () => {
+    const result = parseLlmsTxt(`# Docs
+
+- [Markdown](https://en.wikipedia.org/wiki/Markdown_(markup)): Encyclopedia article
+- [Nested](https://example.com/api/fn(a(b)) "API ref"): Nested parens with title
+- [Unbalanced](https://example.com/api/fn(a)
+`);
+
+    expect(result.links).toEqual([
+      {
+        title: "Markdown",
+        url: "https://en.wikipedia.org/wiki/Markdown_(markup)",
+        description: "Encyclopedia article",
+        optional: false,
+      },
+      {
+        title: "Nested",
+        url: "https://example.com/api/fn(a(b))",
+        description: "Nested parens with title",
+        optional: false,
+      },
+    ]);
+  });
 });
 
 describe("isLlmsTxtUrl", () => {

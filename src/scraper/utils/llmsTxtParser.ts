@@ -64,15 +64,19 @@ function parseMarkdownLinkLine(
     cursor = closeAngle + 1;
   } else {
     const start = cursor;
-    while (
-      cursor < len &&
-      line[cursor] !== ")" &&
-      line[cursor] !== " " &&
-      line[cursor] !== "\t"
-    ) {
+    let parenDepth = 0;
+    while (cursor < len && line[cursor] !== " " && line[cursor] !== "\t") {
+      if (line[cursor] === "(") {
+        parenDepth++;
+      } else if (line[cursor] === ")") {
+        if (parenDepth === 0) {
+          break;
+        }
+        parenDepth--;
+      }
       cursor++;
     }
-    if (cursor === start) {
+    if (cursor === start || parenDepth !== 0) {
       return null;
     }
     url = line.slice(start, cursor);
