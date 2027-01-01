@@ -906,6 +906,39 @@ describe("PipelineManager", () => {
       return (await store.getPagesByVersionId(versionId)).map((page) => page.url).sort();
     }
 
+    it("keeps an explicit library favicon when another entry page declares none", async () => {
+      const first = storedPage();
+      await manager.start();
+      scrapeReporting({
+        ...first,
+        depth: 0,
+        result: first.result && {
+          ...first.result,
+          faviconUrl: "https://example.com/real.png",
+        },
+      });
+      const firstJob = await manager.enqueueScrapeJob(
+        "libA",
+        "1.0",
+        scrapeOptions("libA"),
+      );
+      await manager.waitForJobCompletion(firstJob);
+      expect((await store.listLibraries())[0]?.faviconUrl).toBe(
+        "https://example.com/real.png",
+      );
+
+      scrapeReporting({ ...storedPage(), depth: 0 });
+      const secondJob = await manager.enqueueScrapeJob(
+        "libA",
+        "2.0",
+        scrapeOptions("libA", "2.0"),
+      );
+      await manager.waitForJobCompletion(secondJob);
+      expect((await store.listLibraries())[0]?.faviconUrl).toBe(
+        "https://example.com/real.png",
+      );
+    });
+
     it("stores the page a stored progress event carries", async () => {
       scrapeReporting(storedPage());
       await manager.start();

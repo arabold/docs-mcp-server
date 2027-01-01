@@ -87,6 +87,15 @@ describe("HtmlMetadataExtractorMiddleware", () => {
     expect(context.faviconUrl).toBe("https://docs.example.com/apple.png");
   });
 
+  it("uses the parsed page rather than reparsing the original content", async () => {
+    const context = createMockContext("<html><head><title>Docs</title></head></html>");
+    context.dom = cheerio.load(
+      '<html><head><link rel="icon" href="/new.png"></head></html>',
+    );
+    await new HtmlMetadataExtractorMiddleware().process(context, async () => {});
+    expect(context.faviconUrl).toBe("http://example.com/new.png");
+  });
+
   it("should skip processing if context.dom is missing for HTML content", async () => {
     const middleware = new HtmlMetadataExtractorMiddleware();
     const context = createMockContext(); // No HTML content provided, so dom is undefined

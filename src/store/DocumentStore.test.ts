@@ -312,7 +312,11 @@ describe("DocumentStore - With Embeddings", () => {
         createScrapeResult("Home", "https://docs.example.com/", "Home page"),
       );
 
-      await store.setLibraryFavicon("iconlib", "https://docs.example.com/apple.png");
+      const versionId = await store.resolveVersionId("iconlib", "1.0.0");
+      await store.setLibraryFaviconByVersionId(
+        versionId,
+        "https://docs.example.com/apple.png",
+      );
 
       expect((await store.queryLibraryVersions()).get("iconlib")?.[0]?.faviconUrl).toBe(
         "https://docs.example.com/apple.png",

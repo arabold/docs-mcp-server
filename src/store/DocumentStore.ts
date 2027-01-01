@@ -226,9 +226,6 @@ export class DocumentStore {
       renameLibrary: this.db.prepare<[string, string, number]>(
         "UPDATE libraries SET name = ?, display_name = ? WHERE id = ?",
       ),
-      setLibraryFaviconByName: this.db.prepare<[string, string]>(
-        "UPDATE libraries SET favicon_url = ? WHERE name = ?",
-      ),
       setLibraryFaviconByVersionId: this.db.prepare<[string, number]>(
         "UPDATE libraries SET favicon_url = ? WHERE id = (SELECT library_id FROM versions WHERE id = ?)",
       ),
@@ -967,28 +964,6 @@ export class DocumentStore {
   }
 
   /**
-   * Retrieves a library by its name.
-   * @param name The library name to retrieve
-   * @returns The library record, or null if not found
-   */
-  /**
-   * Stores the favicon URL resolved for a library.
-   *
-   * @param library Library name
-   * @param faviconUrl Absolute HTTP(S) URL of the icon
-   */
-  async setLibraryFavicon(library: string, faviconUrl: string): Promise<void> {
-    try {
-      this.statements.setLibraryFaviconByName.run(
-        faviconUrl,
-        normalizeLibraryName(library),
-      );
-    } catch (error) {
-      throw new StoreError(`Failed to store library favicon: ${error}`);
-    }
-  }
-
-  /**
    * Stores the favicon URL on the library that owns `versionId`.
    *
    * Addressing by version id keeps the write on the claimed library after a
@@ -1008,6 +983,11 @@ export class DocumentStore {
     }
   }
 
+  /**
+   * Retrieves a library by its name.
+   * @param name The library name to retrieve
+   * @returns The library record, or null if not found
+   */
   async getLibrary(
     name: string,
   ): Promise<{ id: number; name: string; displayName: string } | null> {

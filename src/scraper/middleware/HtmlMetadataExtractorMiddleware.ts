@@ -43,7 +43,7 @@ export class HtmlMetadataExtractorMiddleware implements ContentProcessorMiddlewa
       context.title = title;
       logger.debug(`Extracted title: "${title}" from ${context.source}`);
 
-      const faviconUrl = resolveFaviconUrl(context.content, context.source);
+      const faviconUrl = resolveFaviconUrl($, context.source);
       if (faviconUrl) {
         context.faviconUrl = faviconUrl;
         logger.debug(`Extracted favicon: "${faviconUrl}" from ${context.source}`);

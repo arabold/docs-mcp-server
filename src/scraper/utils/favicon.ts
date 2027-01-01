@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import type { CheerioAPI } from "cheerio";
 
 /** Rel values that name a site icon. */
 const ICON_REL =
@@ -6,14 +6,14 @@ const ICON_REL =
 
 /**
  * Picks the best favicon URL for a page: an apple-touch-icon when present,
- * otherwise the largest `rel=icon` / `shortcut icon`, otherwise the origin's
- * `/favicon.ico`. Relative hrefs resolve against `pageUrl`.
+ * otherwise the largest declared `rel=icon` / `shortcut icon`.
+ * Relative hrefs resolve against `pageUrl`.
  *
- * @param html The entry page HTML.
+ * @param $ The already parsed entry page.
  * @param pageUrl The URL the HTML was fetched from.
  * @returns An absolute HTTP(S) icon URL, or null when none can be resolved.
  */
-export function resolveFaviconUrl(html: string, pageUrl: string): string | null {
+export function resolveFaviconUrl($: CheerioAPI, pageUrl: string): string | null {
   let page: URL;
   try {
     page = new URL(pageUrl);
@@ -24,7 +24,6 @@ export function resolveFaviconUrl(html: string, pageUrl: string): string | null 
     return null;
   }
 
-  const $ = cheerio.load(html);
   const candidates: Array<{ href: string; score: number }> = [];
 
   $("link[rel][href]").each((_, element) => {
@@ -41,7 +40,7 @@ export function resolveFaviconUrl(html: string, pageUrl: string): string | null 
   });
 
   candidates.sort((a, b) => b.score - a.score);
-  return candidates[0]?.href ?? `${page.origin}/favicon.ico`;
+  return candidates[0]?.href ?? null;
 }
 
 /**

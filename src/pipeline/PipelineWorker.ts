@@ -6,7 +6,6 @@ import {
   type ScraperProgressEvent,
   type ScrapeSummary,
 } from "../scraper/types";
-import { resolveFaviconUrl } from "../scraper/utils/favicon";
 import { describeLinkRejection } from "../scraper/utils/linkRejection";
 import type { DocumentManagementService } from "../store";
 import { EmbeddingError } from "../store/errors";
@@ -239,8 +238,7 @@ export class PipelineWorker {
 
   /**
    * Persists the favicon from the crawl's entry page. Later pages leave the
-   * stored icon alone. A missing icon link falls back to the origin's
-   * `/favicon.ico` for HTTP(S) sources.
+   * stored icon alone, as do entry pages without a declared favicon.
    */
   private async storeLibraryFavicon(
     job: InternalPipelineJob,
@@ -249,9 +247,7 @@ export class PipelineWorker {
     if (progress.depth !== 0) {
       return;
     }
-    const faviconUrl =
-      progress.result?.faviconUrl ??
-      resolveFaviconUrl("", progress.result?.url ?? progress.currentUrl);
+    const faviconUrl = progress.result?.faviconUrl;
     if (!faviconUrl) {
       return;
     }

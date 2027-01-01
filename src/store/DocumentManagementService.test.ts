@@ -682,8 +682,12 @@ describe("DocumentManagementService", () => {
 
     it("includes a stored library favicon in the listing", async () => {
       await addPage("icon-lib", "1.0.0", "https://docs.example.com/");
-      await docService.setLibraryFavicon(
-        "icon-lib",
+      const versionId = await docService.ensureVersion({
+        library: "icon-lib",
+        version: "1.0.0",
+      });
+      await docService.setLibraryFaviconByVersionId(
+        versionId,
         "https://docs.example.com/apple.png",
       );
 

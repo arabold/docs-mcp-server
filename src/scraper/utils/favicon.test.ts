@@ -1,3 +1,4 @@
+import { load } from "cheerio";
 import { describe, expect, it } from "vitest";
 import { resolveFaviconUrl } from "./favicon";
 
@@ -13,21 +14,23 @@ describe("resolveFaviconUrl", () => {
       </html>
     `;
 
-    expect(resolveFaviconUrl(html, "https://docs.example.com/guide/")).toBe(
+    expect(resolveFaviconUrl(load(html), "https://docs.example.com/guide/")).toBe(
       "https://docs.example.com/apple.png",
     );
   });
 
-  it("falls back to the origin favicon when the page names none", () => {
+  it("returns null when the page names no icon", () => {
     expect(
       resolveFaviconUrl(
-        "<html><head><title>Docs</title></head></html>",
+        load("<html><head><title>Docs</title></head></html>"),
         "https://docs.example.com/guide",
       ),
-    ).toBe("https://docs.example.com/favicon.ico");
+    ).toBeNull();
   });
 
   it("returns null for a non-HTTP source", () => {
-    expect(resolveFaviconUrl("<html></html>", "file:///tmp/docs/index.html")).toBeNull();
+    expect(
+      resolveFaviconUrl(load("<html></html>"), "file:///tmp/docs/index.html"),
+    ).toBeNull();
   });
 });
