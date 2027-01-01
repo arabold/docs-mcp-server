@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { defaults } from "../utils/config";
-import { JsonDocumentSplitter } from "./JsonDocumentSplitter";
+import {
+  JsonDocumentSplitter,
+  type JsonDocumentSplitterOptions,
+} from "./JsonDocumentSplitter";
 import type { Chunk, SplitterConfig } from "./types";
 
 describe("JsonDocumentSplitter", () => {
@@ -726,6 +729,61 @@ describe("JsonDocumentSplitter", () => {
       expect(tokens.every((c) => c.section.path.length === 0)).toBe(true);
       expect(sized.every((c) => c.section.path[0] === "root")).toBe(true);
       expect(JSON.parse(joined(sized))).toEqual(largeJson);
+    });
+  });
+
+  describe("numbers", () => {
+    // Each of these is changed by a round trip through a JavaScript number
+    const numbers = [
+      "9223372036854775807",
+      "-18446744073709551615",
+      "0.12345678901234567890",
+      "1.10",
+      "1.0",
+      "-0",
+      "1E5",
+      "1e400",
+    ];
+    const content = `{"values": [${numbers.join(", ")}], "max": ${numbers[0]}}`;
+    const numbersIn = (chunks: Chunk[]) =>
+      chunks
+        .map((c) => c.content)
+        .join("\n")
+        .match(/-?\d[\d.eE+-]*/g);
+
+    it.each<
+      [layout: string, config: SplitterConfig, options: JsonDocumentSplitterOptions]
+    >([
+      ["one chunk", mockConfig, {}],
+      ["a chunk per token", tokenConfig, {}],
+      ["text past maxDepth", tokenConfig, { maxDepth: 1 }],
+      ["no formatting", mockConfig, { preserveFormatting: false }],
+    ])("keeps numbers as written: %s", async (_layout, config, options) => {
+      const chunks = await new JsonDocumentSplitter(config, options).splitText(content);
+
+      expect(numbersIn(chunks)).toEqual([...numbers, numbers[0]]);
+    });
+
+    it("keeps a number longer than maxChunkSize within the limit", async () => {
+      const digits = "1234567890".repeat(20);
+      const chunks = await new JsonDocumentSplitter({
+        ...tokenConfig,
+        maxChunkSize: 50,
+      }).splitText(`[${digits}]`);
+
+      expect(chunks.map((c) => c.content.trim()).join("")).toBe(`[${digits}]`);
+      for (const chunk of chunks) {
+        expect(chunk.content.length).toBeLessThanOrEqual(50 + "  ".length);
+      }
+    });
+
+    it("still splits a document nested too deeply to read its numbers as written", async () => {
+      const depth = 3500;
+      const chunks = await new JsonDocumentSplitter(mockConfig, {
+        preserveFormatting: false,
+      }).splitText(`${"[".repeat(depth)}1${"]".repeat(depth)}`);
+
+      expect(chunks[0].section.path).toEqual(["root"]);
     });
   });
 
