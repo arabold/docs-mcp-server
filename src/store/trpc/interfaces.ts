@@ -55,6 +55,11 @@ export interface IDocumentManagement {
   ): Promise<PageContentResult>;
   removeVersion(library: string, version?: string | null): Promise<void>;
   /**
+   * Removes a library and every one of its versions in one transaction.
+   * @throws {LibraryNotFoundInStoreError} When the library does not exist.
+   */
+  removeLibrary(library: string): Promise<void>;
+  /**
    * Renames a library in place; its versions and indexed content are untouched.
    * Refused while the library has an indexing job in flight.
    */

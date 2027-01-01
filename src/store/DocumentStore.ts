@@ -416,6 +416,9 @@ export class DocumentStore {
       countVersionsByLibraryId: this.db.prepare<[number]>(
         "SELECT COUNT(*) as count FROM versions WHERE library_id = ?",
       ),
+      getVersionsByLibraryId: this.db.prepare<[number]>(
+        "SELECT id, COALESCE(name, '') as name FROM versions WHERE library_id = ?",
+      ),
       getVersionId: this.db.prepare<[string, string]>(
         `SELECT v.id, v.library_id, l.display_name FROM versions v
          JOIN libraries l ON v.library_id = l.id
@@ -1894,6 +1897,57 @@ export class DocumentStore {
       return remove.immediate();
     } catch (error) {
       throw new ConnectionError("Failed to remove version", error);
+    }
+  }
+
+  /**
+   * Completely removes a library, every one of its versions, and all associated
+   * documents in one transaction.
+   *
+   * @param library Library name
+   * @returns Counts of deleted documents and versions, and whether the library row was deleted
+   */
+  async removeLibrary(library: string): Promise<{
+    documentsDeleted: number;
+    versionsDeleted: number;
+    libraryDeleted: boolean;
+  }> {
+    try {
+      const normalizedLibrary = normalizeLibraryName(library);
+
+      const remove = this.db.transaction(() => {
+        const libraryRow = this.statements.getLibraryIdByName.get(normalizedLibrary) as
+          | { id: number; display_name: string }
+          | undefined;
+
+        if (!libraryRow) {
+          return { documentsDeleted: 0, versionsDeleted: 0, libraryDeleted: false };
+        }
+
+        const versions = this.statements.getVersionsByLibraryId.all(
+          libraryRow.id,
+        ) as Array<{
+          id: number;
+          name: string;
+        }>;
+
+        let documentsDeleted = 0;
+        let versionsDeleted = 0;
+        for (const version of versions) {
+          documentsDeleted += this.deleteVersionContent(normalizedLibrary, version.name);
+          if (this.statements.deleteVersionById.run(version.id).changes > 0) {
+            versionsDeleted += 1;
+          }
+        }
+
+        const libraryDeleted =
+          this.statements.deleteLibraryById.run(libraryRow.id).changes > 0;
+
+        return { documentsDeleted, versionsDeleted, libraryDeleted };
+      });
+      return remove.immediate();
+    } catch (error) {
+      throw new ConnectionError("Failed to remove library", error);
     }
   }
 

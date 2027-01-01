@@ -680,6 +680,17 @@ describe("DocumentManagementService", () => {
       });
     });
 
+    it("removes a library and every one of its versions", async () => {
+      await addPage("gone-lib", "1.0.0", "https://x.dev/a");
+      await addPage("gone-lib", "2.0.0", "https://x.dev/b");
+      await addPage("kept-lib", "1.0.0", "https://x.dev/c");
+
+      await docService.removeLibrary("gone-lib");
+
+      const libraries = await docService.listLibraries();
+      expect(libraries.map((library) => library.library)).toEqual(["kept-lib"]);
+    });
+
     it("reports whether a version was scraped with URL hashes preserved", async () => {
       const preserving = await docService.ensureVersion({
         library: "lib",

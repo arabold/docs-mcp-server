@@ -62,4 +62,10 @@ export interface IPipeline {
    * only after the removal is done, so it cannot slip in between.
    */
   removeVersion(library: string, version: string | undefined | null): Promise<void>;
+  /**
+   * Removes a library: cancels unfinished jobs of every version, waits until
+   * each has ended, then removes the library and all of its versions in one
+   * transaction.
+   */
+  removeLibrary(library: string): Promise<void>;
 }

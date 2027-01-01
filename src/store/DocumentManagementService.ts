@@ -754,6 +754,29 @@ export class DocumentManagementService {
   }
 
   /**
+   * Removes a library and every one of its versions in one transaction.
+   *
+   * @param library Library name
+   * @throws {LibraryNotFoundInStoreError} When the library does not exist.
+   */
+  async removeLibrary(library: string): Promise<void> {
+    logger.debug(`Removing library: ${library}`);
+    await this.requireLibrary(library);
+
+    const result = await this.store.removeLibrary(library);
+
+    logger.info(`🗑️ Removed ${result.documentsDeleted} documents`);
+    if (result.libraryDeleted) {
+      logger.info(
+        `🗑️ Completely removed library ${library} (${result.versionsDeleted} versions)`,
+      );
+    }
+
+    await this.compactAfterDelete();
+    this.eventBus.emit(EventType.LIBRARY_CHANGE, undefined);
+  }
+
+  /**
    * Reclaims unused SQLite pages and truncates the WAL file.
    * VACUUM takes an exclusive lock; use the CLI/`compact` mutation when idle.
    *

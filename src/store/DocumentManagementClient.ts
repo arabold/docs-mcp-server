@@ -103,6 +103,14 @@ export class DocumentManagementClient implements IDocumentManagement {
     await this.client.removeDocs.mutate({ library, version });
   }
 
+  /**
+   * Removes the library on the worker: its jobs are cancelled first, then every
+   * version goes in one transaction.
+   */
+  async removeLibrary(library: string): Promise<void> {
+    await this.client.removeLibrary.mutate({ library });
+  }
+
   async compact(options?: { force?: boolean; vacuum?: boolean }): Promise<CompactResult> {
     return this.client.compact.mutate(options ?? {});
   }

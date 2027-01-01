@@ -742,6 +742,73 @@ describe("DocumentStore - Common Functionality", () => {
       });
     });
 
+    describe("removeLibrary", () => {
+      it("removes every version of a library and the library itself", async () => {
+        await store.addDocuments(
+          "removelib",
+          "1.0.0",
+          1,
+          createScrapeResult("V1 Doc", "https://example.com/v1", "Version 1 document"),
+        );
+        await store.addDocuments(
+          "removelib",
+          "2.0.0",
+          1,
+          createScrapeResult("V2 Doc", "https://example.com/v2", "Version 2 document"),
+        );
+        await store.addDocuments(
+          "otherlib",
+          "1.0.0",
+          1,
+          createScrapeResult("Other", "https://example.com/other", "Keep this library"),
+        );
+
+        expect(await store.removeLibrary("RemoveLib")).toEqual({
+          documentsDeleted: 2,
+          versionsDeleted: 2,
+          libraryDeleted: true,
+        });
+        expect(await store.getLibrary("removelib")).toBeNull();
+        expect(await store.checkDocumentExists("removelib", "1.0.0")).toBe(false);
+        expect(await store.checkDocumentExists("removelib", "2.0.0")).toBe(false);
+        expect(await store.checkDocumentExists("otherlib", "1.0.0")).toBe(true);
+      });
+
+      it("returns zero counts when the library does not exist", async () => {
+        expect(await store.removeLibrary("missing")).toEqual({
+          documentsDeleted: 0,
+          versionsDeleted: 0,
+          libraryDeleted: false,
+        });
+      });
+
+      it("rolls back every delete when a later one fails", async () => {
+        await store.addDocuments(
+          "React",
+          "18.0.0",
+          0,
+          createScrapeResult("V18", "https://example.com/react/18", "content 18"),
+        );
+        await store.addDocuments(
+          "React",
+          "19.0.0",
+          0,
+          createScrapeResult("V19", "https://example.com/react/19", "content 19"),
+        );
+        vi.spyOn(statementsOf(store).deleteLibraryById, "run").mockImplementation(() => {
+          throw new Error("injected library delete failure");
+        });
+
+        await expect(store.removeLibrary("react")).rejects.toThrow();
+        vi.restoreAllMocks();
+
+        expect(await store.findVersion("react", "18.0.0")).not.toBeNull();
+        expect(await store.findVersion("react", "19.0.0")).not.toBeNull();
+        expect(await store.checkDocumentExists("react", "18.0.0")).toBe(true);
+        expect(await store.checkDocumentExists("react", "19.0.0")).toBe(true);
+      });
+    });
+
     it("lets the database arbitrate claims made through separate connections", async () => {
       const tempDir = mkdtempSync(join(tmpdir(), "docs-mcp-claim-"));
       const dbPath = join(tempDir, "claims.sqlite");

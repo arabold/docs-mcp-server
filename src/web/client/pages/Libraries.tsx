@@ -1,21 +1,18 @@
 /**
- * Libraries page. Wired for real (listLibraries, enqueueRefreshJob) and
- * doubles as Wave 3's reference example for the shared component library —
- * see `components/README.md` for the full catalogue of everything used
- * below.
- *
- * There's no atomic `removeLibrary` procedure yet (tracked as backlog), so
- * whole-library removal isn't offered here; per-version removal still lives
- * on the Library Detail page.
+ * Libraries page. Wired for real (listLibraries, enqueueRefreshJob,
+ * removeLibrary) and doubles as Wave 3's reference example for the shared
+ * component library — see `components/README.md` for the full catalogue of
+ * everything used below.
  */
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useEnqueueRefreshJob, useListLibraries } from "../api/hooks";
+import { useEnqueueRefreshJob, useListLibraries, useRemoveLibrary } from "../api/hooks";
 import { trpc } from "../api/trpc";
 import { useDocumentationDrawer } from "../components/AddEditDocumentationDrawer";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { Chip } from "../components/Chip";
+import { useConfirm } from "../components/ConfirmDialog";
 import { EmptyState } from "../components/EmptyState";
 import { Icon } from "../components/Icon";
 import { Input } from "../components/Input";
@@ -41,6 +38,8 @@ function emptyDescription(hasLibraries: boolean, readOnly: boolean): string {
 export default function Libraries() {
   const { data, isLoading, isError, error } = useListLibraries();
   const enqueueRefreshJob = useEnqueueRefreshJob();
+  const removeLibrary = useRemoveLibrary();
+  const confirm = useConfirm();
   const toast = useToast();
   const drawer = useDocumentationDrawer();
   const readOnly = useReadOnly();
@@ -81,6 +80,36 @@ export default function Libraries() {
     } catch (err) {
       toast.error(
         "Failed to enqueue refresh",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  /**
+   * Removes a library and every one of its versions in one transaction, after
+   * cancelling any of its running jobs.
+   */
+  async function handleRemove(library: string, versions: number, chunks: number) {
+    const ok = await confirm({
+      title: "Remove library",
+      description: (
+        <>
+          This permanently removes <b>{library}</b> and its{" "}
+          <b>
+            {versions} version{versions === 1 ? "" : "s"}
+          </b>{" "}
+          ({chunks.toLocaleString()} chunks) from the index. This can&rsquo;t be undone.
+        </>
+      ),
+    });
+    if (!ok) return;
+    try {
+      await removeLibrary.mutateAsync({ library });
+      await Promise.all([utils.listLibraries.invalidate(), utils.getJobs.invalidate()]);
+      toast.success(`Removed ${library}`);
+    } catch (err) {
+      toast.error(
+        "Failed to remove library",
         err instanceof Error ? err.message : String(err),
       );
     }
@@ -193,19 +222,31 @@ export default function Libraries() {
                         <Icon name="i-ext" size="sm" />
                       </button>
                       {readOnly ? null : (
-                        <button
-                          type="button"
-                          className="act"
-                          title="Refresh"
-                          onClick={() =>
-                            handleRefresh(
-                              lib.library,
-                              lib.versions.map((v) => v.ref.version),
-                            )
-                          }
-                        >
-                          <Icon name="i-refresh" size="sm" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="act"
+                            title="Refresh"
+                            onClick={() =>
+                              handleRefresh(
+                                lib.library,
+                                lib.versions.map((v) => v.ref.version),
+                              )
+                            }
+                          >
+                            <Icon name="i-refresh" size="sm" />
+                          </button>
+                          <button
+                            type="button"
+                            className="act"
+                            title="Remove"
+                            onClick={() =>
+                              handleRemove(lib.library, lib.versions.length, chunks)
+                            }
+                          >
+                            <Icon name="i-trash" size="sm" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </Td>

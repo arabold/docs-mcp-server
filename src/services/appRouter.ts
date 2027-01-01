@@ -105,6 +105,19 @@ export function buildAppRouter() {
           version: input.version ?? undefined,
         }),
       ),
+
+    /**
+     * Removes a library as every entry point does: queued or running jobs for
+     * its versions are cancelled first, then the library and every version go
+     * in one transaction.
+     */
+    removeLibrary: tt.procedure
+      .input(z.object({ library: nonEmpty }))
+      .mutation(async ({ ctx, input }) => {
+        await ctx.docService.validateLibraryExists(input.library);
+        await ctx.pipeline.removeLibrary(input.library);
+        return { ok: true } as const;
+      }),
   });
 
   // Runs the MCP search tool, so the web UI gets what an MCP client gets

@@ -73,6 +73,7 @@ vi.mock("../api/hooks", () => {
     useCancelJob: mutation,
     useClearCompletedJobs: mutation,
     useRemoveVersion: mutation,
+    useRemoveLibrary: mutation,
     useRenameLibrary: mutation,
   };
 });
@@ -101,7 +102,11 @@ function render(element: ReactElement, path = "/", route = "*"): string {
 /** Each page with the write controls it shows on a writable server. */
 const PAGES: Array<[string, () => string, string[]]> = [
   ["topbar", () => render(<Topbar />), ["Add library"]],
-  ["libraries", () => render(<Libraries />, "/libraries"), ['title="Refresh"']],
+  [
+    "libraries",
+    () => render(<Libraries />, "/libraries"),
+    ['title="Refresh"', 'title="Remove"'],
+  ],
   [
     "library detail",
     () => render(<LibraryDetail />, "/libraries/react", "/libraries/:library"),
