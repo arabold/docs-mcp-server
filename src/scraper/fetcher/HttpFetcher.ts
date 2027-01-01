@@ -250,7 +250,15 @@ export class HttpFetcher implements ContentFetcher {
               } satisfies RawContent;
             }
 
-            if (response.status >= 300 && response.status < 400) {
+            const isRedirectStatus =
+              response.status === 301 ||
+              response.status === 302 ||
+              response.status === 303 ||
+              response.status === 307 ||
+              response.status === 308 ||
+              (response.status === 300 && Boolean(response.headers.location));
+
+            if (isRedirectStatus) {
               const location = response.headers.location;
               if (!location) {
                 throw new ScraperError(
