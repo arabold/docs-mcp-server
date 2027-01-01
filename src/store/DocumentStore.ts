@@ -65,6 +65,7 @@ import {
   normalizeLibraryName,
   normalizeVersionLabel,
   normalizeVersionName,
+  parseStoredTimestamp,
   type VersionScraperOptions,
   VersionStatus,
 } from "./types";
@@ -1159,7 +1160,9 @@ export class DocumentStore {
         }
 
         // Format indexedAt to ISO string if available
-        const indexedAtISO = row.indexedAt ? new Date(row.indexedAt).toISOString() : null;
+        const indexedAtISO = row.indexedAt
+          ? new Date(parseStoredTimestamp(row.indexedAt)).toISOString()
+          : null;
 
         libraryMap.get(library)?.push({
           version: row.version,
