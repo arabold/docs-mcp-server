@@ -175,21 +175,14 @@ function parseRetryAfterMs(milliseconds: string | null, retryAfter: string | nul
   return undefined;
 }
 
-/**
- * Extracts the Retry-After delay from an error's headers.
- *
- * Reads `error.headers` and then `error.response.headers`, each either a
- * WHATWG `Headers` object or a plain record (names are case-insensitive).
- * `retry-after-ms` is read as milliseconds; `retry-after` as seconds or an HTTP date.
- *
- * @param error - The error to extract from
- * @returns Delay in milliseconds (capped at 10 minutes), or undefined if absent or invalid
- */
-export function retryAfterMs(error: unknown): number | undefined {
-  if (!(error instanceof Error)) {
+function retryAfterFromError(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) {
     return undefined;
   }
-
+  const direct = readProperty(error, "retryAfterMs");
+  if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) {
+    return Math.min(direct, MAX_RETRY_AFTER_MS);
+  }
   for (const headers of [
     readProperty(error, "headers"),
     readProperty(readProperty(error, "response"), "headers"),
@@ -201,6 +194,35 @@ export function retryAfterMs(error: unknown): number | undefined {
     if (delay !== undefined) {
       return delay;
     }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts the Retry-After delay from an error.
+ *
+ * Reads a numeric `error.retryAfterMs` set by a client, then `error.headers`
+ * and `error.response.headers`, each either a WHATWG `Headers` object or a
+ * plain record (names are case-insensitive). `retry-after-ms` is read as
+ * milliseconds; `retry-after` as seconds or an HTTP date. A wrapper error
+ * without a delay falls back to its `error.cause`.
+ *
+ * @param error - The error to extract from
+ * @returns Delay in milliseconds (capped at 10 minutes), or undefined if absent or invalid
+ */
+export function retryAfterMs(error: unknown): number | undefined {
+  if (!(error instanceof Error)) {
+    return undefined;
+  }
+
+  const direct = retryAfterFromError(error);
+  if (direct !== undefined) {
+    return direct;
+  }
+
+  const cause = readProperty(error, "cause");
+  if (cause instanceof Error && cause !== error) {
+    return retryAfterFromError(cause);
   }
 
   return undefined;

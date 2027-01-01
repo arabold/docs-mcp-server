@@ -279,7 +279,11 @@ describe("openBackend - read-only", () => {
         eventBus: new EventBusService(),
         readOnly: true,
       });
-      const results = await backend.docService.searchStore(library, "1.0.0", "replicas");
+      const { results } = await backend.docService.searchStore(
+        library,
+        "1.0.0",
+        "replicas",
+      );
       await backend.close();
 
       expect(results.map((result) => result.content).join("\n")).toContain(phrase);

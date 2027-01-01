@@ -155,7 +155,7 @@ embeddings:
 
 ## Vector Dimension
 
-Every vector in the database has the same length, the vector dimension. By default the server uses the model's own dimension. It knows the dimension of common models, such as 1536 for `text-embedding-3-small`. For any other model, it sends one test embedding at startup, within `embeddings.initTimeoutMs`, and stores the result in the database so later starts skip the test.
+Every vector in the database has the same length, the vector dimension. By default the server uses the model's own dimension. It knows the dimension of common models, such as 1536 for `text-embedding-3-small`. For any other model, it sends one test embedding at startup, within `embeddings.initTimeoutMs` and `embeddings.queryTimeoutMs`, and stores the result in the database so later starts skip the test.
 
 To fix the dimension instead, set `embeddings.vectorDimension` in the config file or `DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION` in the environment. The value must be a positive integer. Shorter vectors are padded with zeros to that length. A model whose vectors are longer fails to start, except Gemini, whose vectors are shortened.
 
@@ -163,7 +163,7 @@ To fix the dimension instead, set `embeddings.vectorDimension` in the config fil
 
 When a provider answers an indexing call with a rate limit error (HTTP 429 or a throttling error), the server pauses all document embedding requests of the process and retries the call. The wait grows exponentially with jitter, up to 60 seconds. A `Retry-After` header sets a lower bound on the wait, so a wait can be longer, up to 10 minutes. After a pause, the server sends a single request and admits the others when it completes, so a provider that still throttles sees one request instead of all queued ones. A call retries until its next wait would end later than `embeddings.rateLimitRetryBudgetMs` after its first rate limit error, then fails with that error.
 
-Searches do not wait. A query embedding goes straight to the provider, also while indexing is paused. When the provider rate-limits a query, the query fails at once with the provider's error, and search falls back to full-text search. The check that detects the dimension of an unknown model at startup works the same way, so a throttled provider shows its rate limit error instead of a connection timeout.
+Searches do not wait. A query embedding goes straight to the provider, also while indexing is paused, and makes one attempt within `embeddings.queryTimeoutMs` (10 seconds by default). When the query embedding fails for any reason, including a rate limit, a timeout, an unreachable endpoint or a rejected request, search returns full-text results with a notice that they are keyword-only and why. If full-text search finds nothing either, search returns an error with the same reason so the agent does not mistake it for missing documentation. The provider's own error message is kept in the server log, not in the notice. The check that detects the dimension of an unknown model at startup works the same way, so a throttled provider shows its rate limit error instead of a connection timeout.
 
 The limiter owns the retries of document calls: the provider client does not retry rate limit errors itself. Billing and quota errors, such as `insufficient_quota`, fail at once. Gemini reports its per-minute limits with a quota and billing message, so those fail at once as well and are not retried. Other errors, size errors included, pass through unchanged, and so does any error with an HTTP status other than 429.
 

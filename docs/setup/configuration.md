@@ -438,8 +438,9 @@ Settings for generating vector embeddings. [Embedding Models](../guides/embeddin
 |:-------|:--------|:------------|
 | `batchSize` | `100` | Maximum chunks per embedding request. |
 | `batchChars` | `50000` | Maximum total characters per embedding request. Lower it when the provider rejects large requests (HTTP 413). |
-| `requestTimeoutMs` | `30000` | Timeout for each request to OpenAI or an OpenAI-compatible server (ms). |
-| `initTimeoutMs` | `30000` | Timeout for the test embedding that detects the dimension of a model the server does not know (ms). |
+| `requestTimeoutMs` | `30000` | Timeout for each document embedding request to OpenAI or an OpenAI-compatible server (ms). |
+| `queryTimeoutMs` | `10000` | Timeout for the single embedding request a search makes (ms). Applies to all providers. On a failure or timeout, search returns full-text (keyword-only) results with a notice, or an error naming the reason when no keyword matches exist. |
+| `initTimeoutMs` | `30000` | Outer timeout for the test embedding that detects the dimension of a model the server does not know (ms). The request itself is also bounded by `queryTimeoutMs`. |
 | `vectorDimension` | `1536` | Dimension of the stored vectors. A positive integer. Without an explicit value, the server uses the model's own dimension. Changing it asks for confirmation on the next start. See [Vector Dimension](../guides/embedding-models.md#vector-dimension). |
 | `maxTokensPerMinute` | - | Token budget per minute for document embedding calls. A positive integer. Tokens are estimated from the text length, about four characters per token, so the budget is approximate. A batch larger than the budget runs once no document call is left in the window. Queries count against the budget but never wait for it. Unset means no budget. See [Rate Limits](../guides/embedding-models.md#rate-limits). |
 | `rateLimitRetryBudgetMs` | `300000` | Time in milliseconds that a document call keeps retrying after its first rate limit error. Then the call fails with that error. A positive integer. Queries are not retried. |

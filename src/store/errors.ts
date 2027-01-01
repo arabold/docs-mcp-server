@@ -282,6 +282,19 @@ export function isNativeModuleError(error: unknown): boolean {
 export class EmbeddingError extends ConnectionError {}
 
 /**
+ * Error thrown when keyword search found nothing and semantic search was
+ * unavailable, so the caller learns why the results are missing instead of
+ * assuming the documentation does not cover the topic.
+ */
+export class SearchUnavailableError extends StoreError {
+  constructor(public readonly reason: string) {
+    super(
+      `No matching documentation found and semantic search is unavailable: ${reason}.`,
+    );
+  }
+}
+
+/**
  * Error thrown when attempting to retrieve a document that doesn't exist.
  */
 export class DocumentNotFoundError extends StoreError {

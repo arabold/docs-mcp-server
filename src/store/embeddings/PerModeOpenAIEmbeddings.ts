@@ -11,7 +11,11 @@ type OpenAIEmbeddingsFields = ConstructorParameters<typeof OpenAIEmbeddings>[0];
  * request it sends, e.g. Cohere's `input_type` behind an OpenAI-compatible
  * gateway. The fields the client sets itself (`model`, `input`, ...) win.
  */
-class RequestParamsOpenAIEmbeddings extends OpenAIEmbeddings {
+export class RequestParamsOpenAIEmbeddings extends OpenAIEmbeddings {
+  /**
+   * @param fields - The client's settings, as for {@link OpenAIEmbeddings}.
+   * @param requestParams - Body fields added to every request.
+   */
   constructor(
     fields: OpenAIEmbeddingsFields,
     private readonly requestParams: Record<string, unknown>,

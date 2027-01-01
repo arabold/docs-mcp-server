@@ -1,4 +1,4 @@
-import { VersionNotFoundInStoreError } from "../store";
+import { SearchUnavailableError, VersionNotFoundInStoreError } from "../store";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import { libraryNamesMatch, type StoreSearchResult } from "../store/types";
 import { logger } from "../utils/logger";
@@ -25,6 +25,11 @@ export interface SearchToolResultError {
 
 export interface SearchToolResult {
   results: StoreSearchResult[];
+  /**
+   * Present when semantic search failed and `results` are keyword-only matches.
+   * Safe to show to users; provider error details stay in the server logs.
+   */
+  warning?: string;
 }
 
 /**
@@ -117,15 +122,20 @@ export class SearchTool {
 
       // Note: versionToSearch can be string | null | undefined here.
       // searchStore handles null/undefined by normalizing to "".
-      const results = await this.docService.searchStore(
+      const outcome = await this.docService.searchStore(
         library,
         versionToSearch,
         query,
         limit,
       );
-      logger.info(`✅ Found ${results.length} matching results`);
+      if (outcome.results.length === 0 && outcome.warning) {
+        throw new SearchUnavailableError(outcome.warning.reason);
+      }
+      logger.info(`✅ Found ${outcome.results.length} matching results`);
 
-      return { results };
+      return outcome.warning
+        ? { results: outcome.results, warning: outcome.warning.message }
+        : { results: outcome.results };
     } catch (error) {
       logger.error(
         `❌ Search failed: ${error instanceof Error ? error.message : "Unknown error"}`,

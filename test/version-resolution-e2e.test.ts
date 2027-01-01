@@ -275,9 +275,13 @@ describe("Version resolution end-to-end", () => {
       // searches the bucket it is given; "" is the unversioned one.
       await expect(
         api.search({ library, version: "", query: "refine" }),
-      ).resolves.toEqual([]);
-      const [result] = await api.search({ library, version: "3.0.0", query: "refine" });
-      expect(result.url).toBe(pageUrls["3.0.0"]);
+      ).resolves.toEqual({ results: [] });
+      const { results } = await api.search({
+        library,
+        version: "3.0.0",
+        query: "refine",
+      });
+      expect(results[0]?.url).toBe(pageUrls["3.0.0"]);
     });
   });
 });

@@ -5,8 +5,21 @@ import {
   type DbChunkRank,
   type DbPageChunk,
   normalizeVersionLabel,
+  type SearchFallbackWarning,
+  type SearchOutcome,
   type StoreSearchResult,
 } from "./types";
+
+/** Attaches the fallback warning only when one exists. */
+function withWarning(
+  outcome: SearchOutcome,
+  warning?: SearchFallbackWarning,
+): SearchOutcome {
+  if (warning) {
+    outcome.warning = warning;
+  }
+  return outcome;
+}
 
 export class DocumentRetrieverService {
   private documentStore: DocumentStore;
@@ -23,25 +36,27 @@ export class DocumentRetrieverService {
    * @param version The library version.
    * @param query The search query.
    * @param limit The optional limit for the initial search results.
-   * @returns An array of search results with content assembled according to content type.
+   * @returns The search results with their content assembled according to content type,
+   *          and a warning when only keyword matches were available.
    */
   async search(
     library: string,
     version: string | null | undefined,
     query: string,
     limit?: number,
-  ): Promise<StoreSearchResult[]> {
+  ): Promise<SearchOutcome> {
     const normalizedVersion = normalizeVersionLabel(version);
 
-    const initialResults = await this.documentStore.findByContent(
-      library,
-      normalizedVersion,
-      query,
-      limit ?? 10,
-    );
+    const { results: initialResults, warning } =
+      await this.documentStore.findByContentWithWarning(
+        library,
+        normalizedVersion,
+        query,
+        limit ?? 10,
+      );
 
     if (initialResults.length === 0) {
-      return [];
+      return withWarning({ results: [] }, warning);
     }
 
     // Group initial results by URL
@@ -70,7 +85,7 @@ export class DocumentRetrieverService {
     // the highly relevant one appears first in the final list.
     results.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
-    return results;
+    return withWarning({ results }, warning);
   }
 
   /**

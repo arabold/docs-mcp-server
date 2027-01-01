@@ -454,6 +454,7 @@ export const DEFAULT_CONFIG = {
     batchSize: 100,
     batchChars: 50_000,
     requestTimeoutMs: 30_000,
+    queryTimeoutMs: 10_000,
     initTimeoutMs: 30_000,
     vectorDimension: 1536,
     maxTokensPerMinute: undefined as number | undefined,
@@ -688,6 +689,11 @@ export const AppConfigSchema = z.object({
         .number()
         .int()
         .default(DEFAULT_CONFIG.embeddings.requestTimeoutMs),
+      queryTimeoutMs: z.coerce
+        .number()
+        .int()
+        .positive()
+        .default(DEFAULT_CONFIG.embeddings.queryTimeoutMs),
       initTimeoutMs: z.coerce
         .number()
         .int()

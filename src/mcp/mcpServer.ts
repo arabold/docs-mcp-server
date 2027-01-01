@@ -538,13 +538,14 @@ Result ${i + 1}: ${r.url}
 
 ${r.content}\n`,
         );
+        const notice = result.warning ? `⚠️  ${result.warning}\n` : "";
 
         if (formattedResults.length === 0) {
           return createResponse(
-            `No results found for '${query}' in ${library}. Try to use a different or more general query.`,
+            `${notice}No results found for '${query}' in ${library}. Try to use a different or more general query.`,
           );
         }
-        return createResponse(formattedResults.join(""));
+        return createResponse(`${notice}${formattedResults.join("")}`);
       } catch (error) {
         return createError(error);
       }

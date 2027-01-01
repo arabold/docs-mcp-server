@@ -711,7 +711,7 @@ describe("DocumentManagementService", () => {
         ]);
       }
 
-      const results = await docService.searchStore("search-lib", "1.0.0", "zebra");
+      const { results } = await docService.searchStore("search-lib", "1.0.0", "zebra");
 
       expect(results).toHaveLength(5);
     });

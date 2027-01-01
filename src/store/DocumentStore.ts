@@ -14,6 +14,7 @@ import {
   parseMetadataArray,
   type SearchConfig,
   searchVersionContent,
+  type VersionSearchResult,
 } from "./documentSearch";
 import type { EmbeddingModelConfig } from "./embeddings/EmbeddingConfig";
 import {
@@ -1929,9 +1930,28 @@ export class DocumentStore {
     query: string,
     limit: number,
   ): Promise<(DbPageChunk & DbChunkRank)[]> {
+    return (await this.findByContentWithWarning(library, version, query, limit)).results;
+  }
+
+  /**
+   * Like {@link findByContent}, but also returns the warning shown when the
+   * query embedding failed and the matches are keyword-only.
+   *
+   * @param library - Library name.
+   * @param version - Version label.
+   * @param query - Search query text.
+   * @param limit - Maximum number of chunks to return.
+   * @returns The ranked chunks and, after an embedding failure, the keyword-only warning.
+   */
+  async findByContentWithWarning(
+    library: string,
+    version: string,
+    query: string,
+    limit: number,
+  ): Promise<VersionSearchResult> {
     try {
       if (!query || typeof query !== "string" || query.trim().length === 0) {
-        return [];
+        return { results: [] };
       }
 
       const normalizedVersion = normalizeVersionLabel(version);
@@ -1941,7 +1961,7 @@ export class DocumentStore {
       ) as { id: number; library_id: number } | undefined;
 
       if (!versionRow) {
-        return [];
+        return { results: [] };
       }
 
       return await searchVersionContent(this.db, {
@@ -1950,6 +1970,7 @@ export class DocumentStore {
         query,
         limit,
         searchConfig: this.searchConfig,
+        queryTimeoutMs: this.config.embeddings.queryTimeoutMs,
         embedQuery: this.vectorIndex.isEnabled
           ? (q) => this.vectorIndex.embedQuery(q)
           : undefined,

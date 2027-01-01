@@ -17,8 +17,8 @@ import type {
   ListVersionChunksResult,
   PageContentOptions,
   PageContentResult,
+  SearchOutcome,
   StoredScraperOptions,
-  StoreSearchResult,
   VersionChunkStats,
   VersionComposition,
   VersionRef,
@@ -41,12 +41,16 @@ export interface IDocumentManagement {
   ): Promise<ListPagesResult>;
 
   // Search & mutation used by tools/UI
+  /**
+   * Searches one version bucket. When semantic search is unavailable the
+   * outcome carries a warning and keyword-only results.
+   */
   searchStore(
     library: string,
     version: string | null | undefined,
     query: string,
     limit?: number,
-  ): Promise<StoreSearchResult[]>;
+  ): Promise<SearchOutcome>;
   getPageContent(
     library: string,
     version: string | null | undefined,

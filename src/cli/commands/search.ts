@@ -7,7 +7,7 @@ import { openBackend } from "../../services/backend";
 import { TelemetryEvent, telemetry } from "../../telemetry";
 import { SearchTool } from "../../tools";
 import { loadConfig } from "../../utils/config";
-import { renderStructuredOutput } from "../output";
+import { renderStructuredOutput, renderWarningOutput } from "../output";
 import { type CliContext, getEventBus } from "../utils";
 
 export function createSearchCommand(cli: Argv) {
@@ -107,6 +107,9 @@ export function createSearchCommand(cli: Argv) {
           exactMatch: argv.exactMatch as boolean,
         });
 
+        if (result.warning) {
+          renderWarningOutput(result.warning);
+        }
         renderStructuredOutput(result.results, argv);
       } finally {
         await backend.close();

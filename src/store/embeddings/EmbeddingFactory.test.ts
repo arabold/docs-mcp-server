@@ -54,6 +54,15 @@ function unwrap(model: Embeddings): Embeddings {
   return model.wrappedClient;
 }
 
+/** Returns the separate client the limiter uses for search queries. */
+function queryClientOf(model: Embeddings): Embeddings {
+  const query: unknown = Reflect.get(model, "queryEmbeddings");
+  if (!(query instanceof Embeddings)) {
+    throw new Error("Expected the model to hold a separate query client");
+  }
+  return query;
+}
+
 /** Returns the retry caller of a provider client, looking through the dimension wrapper. */
 function callerOf(client: Embeddings): Embeddings["caller"] {
   const inner = client instanceof FixedDimensionEmbeddings ? innerOf(client) : client;
@@ -295,6 +304,68 @@ describe("createEmbeddingModel", () => {
           .catch(() => undefined);
 
         expect(attempts).toBe(1);
+      });
+
+      test.each(["openai", "vertex", "gemini", "aws", "microsoft"] as const)(
+        "the %s query client makes one attempt for a server error",
+        async (provider) => {
+          const model = createEmbeddingModel(
+            PROVIDER_CLIENTS[provider].spec,
+            runtimeConfig,
+          );
+          const caller = callerOf(queryClientOf(model));
+          const error = Object.assign(new Error("Internal Server Error"), {
+            status: 500,
+          });
+          let attempts = 0;
+
+          const result = await caller
+            .call(async () => {
+              attempts++;
+              throw error;
+            })
+            .catch((thrown: unknown) => thrown);
+
+          expect(result).toBe(error);
+          expect(attempts).toBe(1);
+        },
+      );
+
+      test("the AWS query client disables SDK retries", () => {
+        const model = createEmbeddingModel(PROVIDER_CLIENTS.aws.spec, runtimeConfig);
+
+        expect(Reflect.get(queryClientOf(model), "clientOptions")).toMatchObject({
+          maxAttempts: 1,
+        });
+      });
+
+      test("times out a query that the provider does not answer", async () => {
+        const server = createServer((_req, res) => {
+          // Never answer: the query client must reject at queryTimeoutMs.
+          void res;
+        });
+        await new Promise<void>((resolve) =>
+          server.listen(0, "127.0.0.1", () => resolve()),
+        );
+        const { port } = server.address() as AddressInfo;
+
+        try {
+          vi.stubGlobal("process", {
+            env: {
+              OPENAI_API_KEY: "test-openai-key",
+              OPENAI_API_BASE: `http://127.0.0.1:${port}/v1`,
+            },
+          });
+          const model = createEmbeddingModel("openai:text-embedding-3-small", {
+            vectorDimension: 3,
+            config: { ...appConfig.embeddings, queryTimeoutMs: 50 },
+          });
+
+          await expect(model.embedQuery("slow")).rejects.toThrow();
+        } finally {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
       });
     });
   });

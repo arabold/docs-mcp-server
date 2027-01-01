@@ -17,7 +17,6 @@ import type {
   FindVersionResult,
   ListPagesOptions,
   PageContentOptions,
-  StoreSearchResult,
   VersionStatus,
 } from "../types";
 import type { IDocumentManagement } from "./interfaces";
@@ -120,14 +119,14 @@ export function createDataRouter(trpc: unknown) {
             limit?: number;
           };
         }) => {
-          const results = await ctx.docService.searchStore(
+          const outcome = await ctx.docService.searchStore(
             input.library,
             input.version ?? null,
             input.query,
             input.limit ?? 5,
           );
 
-          return results as StoreSearchResult[];
+          return outcome;
         },
       ),
 

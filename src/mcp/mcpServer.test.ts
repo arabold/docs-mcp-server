@@ -159,6 +159,51 @@ describe("MCP tools", () => {
     expect(text).toContain("- [\\[Beta\\] Guide](<https://example.com/docs>) (depth: 1)");
   });
 
+  it("puts the keyword-only warning in the search_docs response above the results", async () => {
+    vi.mocked(mockTools.search.execute).mockResolvedValueOnce({
+      results: [
+        {
+          url: "https://example.com/hooks",
+          content: "# Hooks\n\nuseEffect runs after render.",
+          score: 0.9,
+        },
+      ],
+      warning:
+        "Keyword-only results: the embedding provider is rate limiting requests (try again in 20 seconds).",
+    });
+
+    const text = await callTool("search_docs", {
+      library: "react",
+      query: "hooks lifecycle",
+    });
+
+    const warningIndex = text.indexOf(
+      "Keyword-only results: the embedding provider is rate limiting requests (try again in 20 seconds).",
+    );
+    const resultIndex = text.indexOf("Result 1: https://example.com/hooks");
+    expect(warningIndex).toBeGreaterThanOrEqual(0);
+    expect(resultIndex).toBeGreaterThan(warningIndex);
+  });
+
+  it("returns the search fallback error reason to the MCP client", async () => {
+    vi.mocked(mockTools.search.execute).mockRejectedValueOnce(
+      new Error(
+        "No matching documentation found and semantic search is unavailable: the embedding provider rejected the request.",
+      ),
+    );
+    const client = await connectClient(createServer(mockConfig));
+
+    const result = await client.callTool({
+      name: "search_docs",
+      arguments: { library: "react", query: "hooks lifecycle" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain(
+      "the embedding provider rejected the request",
+    );
+  });
+
   it("keeps URL paths, queries and search text out of telemetry", async () => {
     const cases: Array<{
       tool: string;

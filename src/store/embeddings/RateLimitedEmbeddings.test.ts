@@ -2,6 +2,7 @@ import { Embeddings } from "@langchain/core/embeddings";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { logger } from "../../utils/logger";
+import { DEFAULT_QUERY_TIMEOUT_MS } from "./queryFailure";
 import { type RateLimitConfig, RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 import { rethrowRateLimitErrors } from "./rateLimitErrors";
 
@@ -141,6 +142,22 @@ describe("RateLimitedEmbeddings routing", () => {
     expect(vectors).toEqual([[1], [1]]);
     expect(fake.calls.map((c) => [c.kind, c.texts])).toEqual([["document", ["a", "b"]]]);
   });
+
+  test("routes queries to the query client and documents to the main client", async () => {
+    const documents = new FakeEmbeddings();
+    const queries = new FakeEmbeddings();
+    const limiter = new RateLimitedEmbeddings(
+      documents,
+      { rateLimitRetryBudgetMs: 600_000 },
+      queries,
+    );
+
+    await limiter.embedQuery("q");
+    await limiter.embedDocuments(["d"]);
+
+    expect(queries.calls.map((c) => [c.kind, c.texts])).toEqual([["query", ["q"]]]);
+    expect(documents.calls.map((c) => [c.kind, c.texts])).toEqual([["document", ["d"]]]);
+  });
 });
 
 describe("RateLimitedEmbeddings document calls", () => {
@@ -277,6 +294,53 @@ describe("RateLimitedEmbeddings queries", () => {
     expect(result.rejection()).toBe(error);
   });
 
+  test("rejects a query that does not answer within queryTimeoutMs", async () => {
+    const fake = new FakeEmbeddings();
+    const hold = fake.hold();
+    const limiter = createLimiter(fake, { queryTimeoutMs: 2500 });
+
+    const result = settle(limiter.embedQuery("q"));
+    await flush();
+
+    expect(fake.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(result.done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(result.done()).toBe(true);
+    expect(result.rejection()).toMatchObject({
+      name: "EmbeddingQueryTimeoutError",
+      timeoutMs: 2500,
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    hold.release();
+    await flush();
+  });
+
+  test("defaults the query timeout to 10 seconds", async () => {
+    const fake = new FakeEmbeddings();
+    const hold = fake.hold();
+    const limiter = createLimiter(fake);
+
+    const result = settle(limiter.embedQuery("q"));
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(result.done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(result.rejection()).toMatchObject({ name: "EmbeddingQueryTimeoutError" });
+    hold.release();
+    await flush();
+  });
+
+  test("clears the query timeout timer after a successful query", async () => {
+    const fake = new FakeEmbeddings();
+    const limiter = createLimiter(fake, { queryTimeoutMs: 5000 });
+
+    await limiter.embedQuery("q");
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   test("admits a query when the token budget is spent", async () => {
     const fake = new FakeEmbeddings();
     const limiter = createLimiter(fake, { maxTokensPerMinute: 10 });
@@ -407,7 +471,11 @@ describe("RateLimitedEmbeddings token budget", () => {
     }
     await oversized;
 
-    expect(timeouts.mock.calls.length).toBeLessThan(5);
+    // Each query arms its own timeout; the drain timers of the waiting batch stay bounded.
+    const drainTimers = timeouts.mock.calls.filter(
+      ([, delay]) => delay !== DEFAULT_QUERY_TIMEOUT_MS,
+    );
+    expect(drainTimers.length).toBeLessThan(5);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -101,6 +101,24 @@ export interface StoreSearchResult {
 }
 
 /**
+ * Explains why a search returned keyword-only results. Both fields are safe to
+ * show to users; provider error details stay in the server logs.
+ */
+export interface SearchFallbackWarning {
+  /** Short notice shown alongside keyword-only results. */
+  message: string;
+  /** Why semantic search was skipped, used in an error when nothing matched. */
+  reason: string;
+}
+
+/** Result of a store search: matching pages plus a warning when search was degraded. */
+export interface SearchOutcome {
+  results: StoreSearchResult[];
+  /** Present when semantic search failed and `results` are keyword-only matches. */
+  warning?: SearchFallbackWarning;
+}
+
+/**
  * Represents the possible states of a version's indexing status.
  * These statuses are stored in the database and persist across server restarts.
  */

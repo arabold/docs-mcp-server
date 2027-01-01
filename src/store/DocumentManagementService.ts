@@ -47,7 +47,7 @@ import type {
   PageContentResult,
   ResolvedVersion,
   ScraperConfig,
-  StoreSearchResult,
+  SearchOutcome,
   VersionChunkStats,
   VersionComposition,
   VersionRef,
@@ -1001,7 +1001,8 @@ export class DocumentManagementService {
 
   /**
    * Searches for documentation content across versions.
-   * Uses hybrid search (vector + FTS).
+   * Uses hybrid search (vector + FTS); when the query embedding fails it
+   * returns keyword-only results with a warning.
    * If version is omitted, searches documents without a specific version.
    */
   async searchStore(
@@ -1009,7 +1010,7 @@ export class DocumentManagementService {
     version: string | null | undefined,
     query: string,
     limit = 5,
-  ): Promise<StoreSearchResult[]> {
+  ): Promise<SearchOutcome> {
     const normalizedVersion = normalizeVersionLabel(version);
     return this.documentRetriever.search(library, normalizedVersion, query, limit);
   }

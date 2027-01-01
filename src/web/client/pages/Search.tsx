@@ -9,6 +9,7 @@ import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { Chip } from "../components/Chip";
 import { EmptyState } from "../components/EmptyState";
+import { Icon } from "../components/Icon";
 import { Input } from "../components/Input";
 import { Markdown } from "../components/Markdown";
 import { Loading } from "../components/Spinner";
@@ -52,6 +53,7 @@ export default function Search() {
 
   const { data, isLoading, isError, error } = useSearch(searchInput, submitted !== null);
   const results = data?.results;
+  const warning = data?.warning;
 
   const selectedLibrary = (libraries ?? []).find((lib) => lib.library === library);
   // Unversioned content has no option of its own: as with `search_docs`,
@@ -160,6 +162,12 @@ export default function Search() {
           />
         ) : (
           <>
+            {warning ? (
+              <div className="note note--warn" role="status" style={{ marginBottom: 12 }}>
+                <Icon name="i-search" size="sm" />
+                <span>{warning}</span>
+              </div>
+            ) : null}
             <div className="results-meta">
               <span>
                 <b>{results.length}</b> results
