@@ -24,8 +24,51 @@ import { defaults } from "../utils/config";
 import { TextDocumentSplitter } from "./TextDocumentSplitter";
 import type { Chunk, DocumentSplitter, SplitterConfig } from "./types";
 
-type JsonValue =
-  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+// The Node.js versions in package.json's `engines` support these parts of the "JSON.parse
+// source text access" proposal, but the TypeScript library does not declare them yet.
+declare global {
+  interface JSON {
+    parse(
+      text: string,
+      reviver: (key: string, value: unknown, context: { source?: string }) => unknown,
+    ): unknown;
+    rawJSON(text: string): RawJson;
+    isRawJSON(value: unknown): value is RawJson;
+  }
+}
+
+/** A number that `JSON.stringify` writes exactly as the document does. */
+interface RawJson {
+  readonly rawJSON: string;
+}
+
+type JsonContainer = JsonValue[] | { [key: string]: JsonValue };
+
+type JsonValue = string | number | boolean | null | RawJson | JsonContainer;
+
+/** Returns true if `value` is an object or array of the document. */
+function isContainer(value: JsonValue): value is JsonContainer {
+  return value !== null && typeof value === "object" && !JSON.isRawJSON(value);
+}
+
+/**
+ * Parses JSON so that serializing it again writes every number as the document does. A
+ * JavaScript number would turn `9223372036854775807` into `9223372036854776000`, `1.10`
+ * into `1.1` and `1e400` into `null`.
+ */
+function parseKeepingNumbers(content: string): JsonValue {
+  try {
+    return JSON.parse(content, (_key, value, { source }) =>
+      typeof value === "number" && source !== undefined && String(value) !== source
+        ? JSON.rawJSON(source)
+        : value,
+    ) as JsonValue;
+  } catch (error) {
+    // The reviver overflows the stack at a nesting depth that `JSON.parse` alone handles
+    if (error instanceof RangeError) return JSON.parse(content);
+    throw error;
+  }
+}
 
 /**
  * Options for the JsonDocumentSplitter
@@ -84,7 +127,7 @@ export class JsonDocumentSplitter implements DocumentSplitter {
 
   async splitText(content: string, _contentType?: string): Promise<Chunk[]> {
     try {
-      const parsed: JsonValue = JSON.parse(content);
+      const parsed = parseKeepingNumbers(content);
       const chunks: Chunk[] = [];
 
       // Process the JSON structure recursively, starting with root path
@@ -185,8 +228,7 @@ export class JsonDocumentSplitter implements DocumentSplitter {
   ): Promise<void> {
     // A node that fits stays in one chunk
     if (
-      value !== null &&
-      typeof value === "object" &&
+      isContainer(value) &&
       this.pushIfFits(value, undefined, path, level, indentLevel, chunks, isLastItem)
     ) {
       return;
@@ -201,7 +243,7 @@ export class JsonDocumentSplitter implements DocumentSplitter {
 
     if (Array.isArray(value)) {
       await this.processArray(value, path, level, indentLevel, chunks, isLastItem);
-    } else if (value !== null && typeof value === "object") {
+    } else if (isContainer(value)) {
       await this.processObject(value, path, level, indentLevel, chunks, isLastItem);
     } else {
       await this.processPrimitive(value, path, level, indentLevel, chunks, isLastItem);
@@ -304,7 +346,7 @@ export class JsonDocumentSplitter implements DocumentSplitter {
   ): Promise<void> {
     const indent = this.getIndent(indentLevel);
 
-    if (typeof value === "object" && value !== null) {
+    if (isContainer(value)) {
       // A property that fits stays in one chunk
       if (this.pushIfFits(value, key, path, level, indentLevel, chunks, isLastProperty)) {
         return;
