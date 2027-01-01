@@ -60,10 +60,10 @@ describe("search command", () => {
     searchExecute.mockResolvedValue({ results: [] });
     stdoutWriteSpy = vi
       .spyOn(process.stdout, "write")
-      .mockImplementation(stdoutWriteMock as any);
+      .mockImplementation(stdoutWriteMock as unknown as typeof process.stdout.write);
     stderrWriteSpy = vi
       .spyOn(process.stderr, "write")
-      .mockImplementation(stderrWriteMock as any);
+      .mockImplementation(stderrWriteMock as unknown as typeof process.stderr.write);
   });
 
   afterEach(() => {
@@ -78,8 +78,7 @@ describe("search command", () => {
     await parser.parse("search react hooks --version 18.x --limit 3");
 
     expect(SearchTool).toHaveBeenCalledTimes(1);
-    const mockInstance = (SearchTool as any).mock.results[0].value;
-    expect(mockInstance.execute).toHaveBeenCalledWith(
+    expect(searchExecute).toHaveBeenCalledWith(
       expect.objectContaining({
         library: "react",
         query: "hooks",

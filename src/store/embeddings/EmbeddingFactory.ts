@@ -8,9 +8,14 @@ import {
   OpenAIEmbeddings,
   type OpenAIEmbeddingsParams,
 } from "@langchain/openai";
+import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { type AppConfig, DEFAULT_CONFIG } from "../../utils/config";
 import { logger } from "../../utils/logger";
 import { MissingCredentialsError } from "../errors";
+import {
+  AbortableGoogleGenerativeAIEmbeddings,
+  AbortableVertexAIEmbeddings,
+} from "./AbortableQueryEmbeddings";
 import {
   type EmbeddingProvider,
   SUPPORTED_PROVIDERS,
@@ -190,10 +195,13 @@ function createProviderClient(
       if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
         throw new MissingCredentialsError("vertex", ["GOOGLE_APPLICATION_CREDENTIALS"]);
       }
-      return new VertexAIEmbeddings({
+      const fields = {
         ...baseConfig,
         model: model, // e.g., "text-embedding-004"
-      });
+      };
+      return settings.forQuery
+        ? new AbortableVertexAIEmbeddings(fields)
+        : new VertexAIEmbeddings(fields);
     }
 
     case "gemini": {
@@ -202,11 +210,14 @@ function createProviderClient(
       }
       // Create base embeddings and wrap with FixedDimensionEmbeddings since Gemini
       // supports MRL (Matryoshka Representation Learning) for safe truncation
-      const baseEmbeddings = new GoogleGenerativeAIEmbeddings({
+      const fields = {
         ...baseConfig,
         apiKey: process.env.GOOGLE_API_KEY,
         model: model, // e.g., "gemini-embedding-exp-03-07"
-      });
+      };
+      const baseEmbeddings = settings.forQuery
+        ? new AbortableGoogleGenerativeAIEmbeddings(fields)
+        : new GoogleGenerativeAIEmbeddings(fields);
       return new FixedDimensionEmbeddings(
         baseEmbeddings,
         vectorDimension,
@@ -254,8 +265,21 @@ function createProviderClient(
         model: model, // e.g., "amazon.titan-embed-text-v1"
         region,
         ...(credentials ? { credentials } : {}),
-        // The AWS SDK retries on its own unless the query client caps it at one attempt.
-        ...(settings.forQuery ? { clientOptions: { maxAttempts: 1 } } : {}),
+        // The AWS SDK retries on its own unless the query client caps it at one
+        // attempt, and its Node handler aborts an unanswered request at the query timeout.
+        ...(settings.forQuery
+          ? {
+              clientOptions: {
+                maxAttempts: 1,
+                requestHandler: new NodeHttpHandler({
+                  connectionTimeout: settings.timeoutMs,
+                  requestTimeout: settings.timeoutMs,
+                  socketTimeout: settings.timeoutMs,
+                  throwOnRequestTimeout: true,
+                }),
+              },
+            }
+          : {}),
       });
     }
 

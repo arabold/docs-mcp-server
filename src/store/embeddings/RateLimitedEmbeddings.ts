@@ -1,5 +1,6 @@
 import { Embeddings } from "@langchain/core/embeddings";
 import { logger } from "../../utils/logger";
+import { isAbortableQueryEmbeddings } from "./AbortableQueryEmbeddings";
 import { DEFAULT_QUERY_TIMEOUT_MS, EmbeddingQueryTimeoutError } from "./queryFailure";
 import { isRateLimitError, retryAfterMs } from "./rateLimitErrors";
 
@@ -296,7 +297,9 @@ export class RateLimitedEmbeddings extends Embeddings {
   /**
    * Embeds one query text. The call goes straight to the query client: it does not
    * wait for a pause or the token budget, it runs within `queryTimeoutMs`, and a rate
-   * limit error reaches the caller unchanged. The query counts in the token window.
+   * limit error reaches the caller unchanged. On timeout the provider request is
+   * aborted when the client supports an AbortSignal. The query counts in the token
+   * window.
    *
    * @param text - The text to embed
    * @returns The embedding vector
@@ -304,14 +307,20 @@ export class RateLimitedEmbeddings extends Embeddings {
   async embedQuery(text: string): Promise<number[]> {
     this.recordTokens([text], "query");
     const timeoutMs = this.config.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+    const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        reject(new EmbeddingQueryTimeoutError(timeoutMs));
+        const error = new EmbeddingQueryTimeoutError(timeoutMs);
+        reject(error);
+        controller.abort(error);
       }, timeoutMs);
     });
     try {
-      return await Promise.race([this.queryEmbeddings.embedQuery(text), timeout]);
+      const pending = isAbortableQueryEmbeddings(this.queryEmbeddings)
+        ? this.queryEmbeddings.embedQueryWithSignal(text, controller.signal)
+        : this.queryEmbeddings.embedQuery(text);
+      return await Promise.race([pending, timeout]);
     } finally {
       if (timer !== undefined) {
         clearTimeout(timer);

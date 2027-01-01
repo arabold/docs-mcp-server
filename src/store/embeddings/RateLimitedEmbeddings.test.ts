@@ -341,6 +341,49 @@ describe("RateLimitedEmbeddings queries", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  test("aborts an abortable query client at the query timeout", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    class AbortableQueryClient extends Embeddings {
+      constructor() {
+        super({});
+      }
+
+      async embedQuery(): Promise<number[]> {
+        return [1];
+      }
+
+      async embedDocuments(): Promise<number[][]> {
+        return [];
+      }
+
+      embedQueryWithSignal(_text: string, signal: AbortSignal): Promise<number[]> {
+        receivedSignal = signal;
+        return new Promise<number[]>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+    }
+    const limiter = new RateLimitedEmbeddings(
+      new FakeEmbeddings(),
+      { rateLimitRetryBudgetMs: 600_000, queryTimeoutMs: 100 },
+      new AbortableQueryClient(),
+    );
+
+    const result = settle(limiter.embedQuery("q"));
+    await flush();
+    expect(receivedSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(result.done()).toBe(true);
+    expect(result.rejection()).toMatchObject({
+      name: "EmbeddingQueryTimeoutError",
+      timeoutMs: 100,
+    });
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   test("admits a query when the token budget is spent", async () => {
     const fake = new FakeEmbeddings();
     const limiter = createLimiter(fake, { maxTokensPerMinute: 10 });

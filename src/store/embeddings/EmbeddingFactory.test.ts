@@ -4,9 +4,11 @@ import { BedrockEmbeddings } from "@langchain/aws";
 import { Embeddings } from "@langchain/core/embeddings";
 import { VertexAIEmbeddings } from "@langchain/google-vertexai";
 import { AzureOpenAIEmbeddings, OpenAIEmbeddings } from "@langchain/openai";
+import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { loadConfig } from "../../utils/config";
 import { MissingCredentialsError } from "../errors";
+import { isAbortableQueryEmbeddings } from "./AbortableQueryEmbeddings";
 import type { EmbeddingProvider } from "./EmbeddingConfig";
 import { createEmbeddingModel } from "./EmbeddingFactory";
 import { FixedDimensionEmbeddings } from "./FixedDimensionEmbeddings";
@@ -331,13 +333,46 @@ describe("createEmbeddingModel", () => {
         },
       );
 
-      test("the AWS query client disables SDK retries", () => {
-        const model = createEmbeddingModel(PROVIDER_CLIENTS.aws.spec, runtimeConfig);
+      test("the AWS query client caps SDK retries and aborts at the query timeout", async () => {
+        const model = createEmbeddingModel(PROVIDER_CLIENTS.aws.spec, {
+          vectorDimension: 3,
+          config: { ...appConfig.embeddings, queryTimeoutMs: 1234 },
+        });
+        const clientOptions = Reflect.get(queryClientOf(model), "clientOptions") as {
+          maxAttempts?: number;
+          requestHandler?: unknown;
+        };
 
-        expect(Reflect.get(queryClientOf(model), "clientOptions")).toMatchObject({
-          maxAttempts: 1,
+        expect(clientOptions.maxAttempts).toBe(1);
+        expect(clientOptions.requestHandler).toBeInstanceOf(NodeHttpHandler);
+        const handlerConfig = (await Reflect.get(
+          clientOptions.requestHandler as object,
+          "configProvider",
+        )) as {
+          connectionTimeout?: number;
+          requestTimeout?: number;
+          socketTimeout?: number;
+          throwOnRequestTimeout?: boolean;
+        };
+        expect(handlerConfig).toMatchObject({
+          connectionTimeout: 1234,
+          requestTimeout: 1234,
+          socketTimeout: 1234,
+          throwOnRequestTimeout: true,
         });
       });
+
+      test.each(["vertex", "gemini"] as const)(
+        "the %s query client supports aborting the provider request",
+        (provider) => {
+          const model = createEmbeddingModel(
+            PROVIDER_CLIENTS[provider].spec,
+            runtimeConfig,
+          );
+
+          expect(isAbortableQueryEmbeddings(queryClientOf(model))).toBe(true);
+        },
+      );
 
       test("times out a query that the provider does not answer", async () => {
         const server = createServer((_req, res) => {

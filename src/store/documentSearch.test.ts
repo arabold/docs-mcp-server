@@ -315,7 +315,7 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
       ),
     );
 
-    vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
     vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
       Object.assign(new Error("429 Too Many Requests"), {
         status: 429,
@@ -323,19 +323,23 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
       }),
     );
 
-    const outcome = await store.findByContentWithWarning(
-      "ratelimitedlib",
-      "1.0.0",
-      "JavaScript programming",
-      10,
-    );
+    try {
+      const outcome = await store.findByContentWithWarning(
+        "ratelimitedlib",
+        "1.0.0",
+        "JavaScript programming",
+        10,
+      );
 
-    expect(outcome.warning).toEqual({
-      message:
-        "Keyword-only results: the embedding provider is rate limiting requests (try again in 15 seconds).",
-      reason:
-        "the embedding provider is rate limiting requests (try again in 15 seconds)",
-    });
+      expect(outcome.warning).toEqual({
+        message:
+          "Keyword-only results: the embedding provider is rate limiting requests (try again in 15 seconds).",
+        reason:
+          "the embedding provider is rate limiting requests (try again in 15 seconds)",
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("returns the keyword-only warning through the retriever when embedding fails", async () => {
@@ -350,23 +354,27 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
       ),
     );
 
-    vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
     vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
       new Error("ECONNREFUSED"),
     );
 
-    const outcome = await new DocumentRetrieverService(store, appConfig).search(
-      "retrieverfallback",
-      "1.0.0",
-      "JavaScript programming",
-      10,
-    );
+    try {
+      const outcome = await new DocumentRetrieverService(store, appConfig).search(
+        "retrieverfallback",
+        "1.0.0",
+        "JavaScript programming",
+        10,
+      );
 
-    expect(outcome.results.map((r) => r.url)).toEqual(["https://example.com/js-guide"]);
-    expect(outcome.warning).toEqual({
-      message: "Keyword-only results: the embedding provider could not be reached.",
-      reason: "the embedding provider could not be reached",
-    });
+      expect(outcome.results.map((r) => r.url)).toEqual(["https://example.com/js-guide"]);
+      expect(outcome.warning).toEqual({
+        message: "Keyword-only results: the embedding provider could not be reached.",
+        reason: "the embedding provider could not be reached",
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("keeps the warning when full-text search finds nothing either", async () => {
@@ -381,23 +389,27 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
       ),
     );
 
-    vi.spyOn(logger, "warn").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
     vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
       Object.assign(new Error("Unauthorized"), { status: 401 }),
     );
 
-    const outcome = await store.findByContentWithWarning(
-      "emptyfallback",
-      "1.0.0",
-      "nonexistentword",
-      10,
-    );
+    try {
+      const outcome = await store.findByContentWithWarning(
+        "emptyfallback",
+        "1.0.0",
+        "nonexistentword",
+        10,
+      );
 
-    expect(outcome.results).toEqual([]);
-    expect(outcome.warning).toEqual({
-      message: "Keyword-only results: the embedding provider rejected the request.",
-      reason: "the embedding provider rejected the request",
-    });
+      expect(outcome.results).toEqual([]);
+      expect(outcome.warning).toEqual({
+        message: "Keyword-only results: the embedding provider rejected the request.",
+        reason: "the embedding provider rejected the request",
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it("resumes vector search on the next query after a query embedding failure", async () => {
