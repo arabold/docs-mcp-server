@@ -256,6 +256,106 @@ describe("DocumentStore - With Embeddings", () => {
       ]);
     });
 
+    describe("storing a page again", () => {
+      const url = "https://example.com/Outer.java";
+
+      /** The stored chunks in page order, with their vectors as hex. */
+      const storedChunks = () => {
+        // @ts-expect-error Accessing private property for testing
+        const db: DatabaseType = store.db;
+        return db
+          .prepare(
+            `SELECT d.content, hex(d.embedding) AS vector,
+                    (SELECT dv.embedding FROM documents_vec dv WHERE dv.rowid = d.id)
+                      IS d.embedding AS matchesIndex
+             FROM documents d ORDER BY d.sort_order`,
+          )
+          .all() as Array<{ content: string; vector: string; matchesIndex: number }>;
+      };
+
+      /** The texts sent to the provider since the last call. */
+      const takeEmbeddedTexts = () => {
+        const embedDocuments = vi.mocked(embeddingsOf(store).embedDocuments);
+        const texts = embedDocuments.mock.calls.flatMap(([batch]) => batch);
+        embedDocuments.mockClear();
+        return texts;
+      };
+
+      beforeEach(async () => {
+        await store.addDocuments("relib", "1.0.0", 1, createAnchoredPage(url));
+        takeEmbeddedTexts();
+      });
+
+      it("keeps the vectors of an unchanged page and still updates its metadata", async () => {
+        const before = storedChunks();
+
+        await store.addDocuments("relib", "1.0.0", 2, {
+          ...createAnchoredPage(url),
+          etag: '"new"',
+        });
+
+        expect(takeEmbeddedTexts()).toEqual([]);
+        expect(storedChunks()).toEqual(before);
+        const versionId = await store.resolveVersionId("relib", "1.0.0");
+        expect(await store.getPagesByVersionId(versionId)).toMatchObject([
+          { url, etag: '"new"', depth: 2 },
+        ]);
+      });
+
+      it("embeds only the changed chunk when the others move", async () => {
+        const vectors = new Map(storedChunks().map((c) => [c.content, c.vector]));
+        const page = createAnchoredPage(url);
+        const [outer, anchor, inner, end] = page.chunks;
+        const changed = { ...inner, content: "  class Inner { int lanes;\n" };
+
+        await store.addDocuments("relib", "1.0.0", 1, {
+          ...page,
+          chunks: [end, changed, anchor, outer],
+        });
+
+        expect(takeEmbeddedTexts()).toEqual([expect.stringContaining("int lanes")]);
+        const after = storedChunks();
+        expect(after.map((c) => c.content)).toEqual([
+          end.content,
+          changed.content,
+          "",
+          outer.content,
+        ]);
+        expect(after[0].vector).toBe(vectors.get(end.content));
+        expect(after[2].vector).toBe("");
+        expect(after[3].vector).toBe(vectors.get(outer.content));
+        expect([...vectors.values()]).not.toContain(after[1].vector);
+        expect(after.every((c) => c.matchesIndex === 1)).toBe(true);
+      });
+
+      it("embeds every chunk again when the title changes", async () => {
+        await store.addDocuments("relib", "1.0.0", 1, {
+          ...createAnchoredPage(url),
+          title: "Renamed.java",
+        });
+
+        expect(takeEmbeddedTexts()).toHaveLength(3);
+      });
+
+      it("embeds a chunk whose stored row has no vector", async () => {
+        // @ts-expect-error Accessing private property for testing
+        const db: DatabaseType = store.db;
+        db.prepare("UPDATE documents SET embedding = NULL WHERE sort_order = 0").run();
+
+        await store.addDocuments("relib", "1.0.0", 1, createAnchoredPage(url));
+
+        expect(takeEmbeddedTexts()).toEqual([expect.stringContaining("class Outer")]);
+        expect(storedChunks()[0]).toMatchObject({ matchesIndex: 1 });
+        expect(storedChunks()[0].vector).not.toBe("");
+      });
+
+      it("does not take vectors from the same page of another version", async () => {
+        await store.addDocuments("relib", "2.0.0", 1, createAnchoredPage(url));
+
+        expect(takeEmbeddedTexts()).toHaveLength(3);
+      });
+    });
+
     it("ranks a chunk next to an empty one first in hybrid search and never returns the empty one", async () => {
       await store.addDocuments(
         "anchorlib",

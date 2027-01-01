@@ -27,6 +27,30 @@ import {
  */
 const MIN_TRUNCATED_EMBEDDING_CHARS = 256;
 
+/**
+ * Builds the text a chunk is embedded from: a header naming the page and the
+ * section, followed by the chunk's content.
+ *
+ * Stored chunks are matched against new ones by this text, to decide which
+ * vectors a page keeps when it is written again. The store does not record the
+ * format, so vectors stored under another one pass for current ones unless a
+ * change to the format invalidates them.
+ *
+ * @param url - Page URL.
+ * @param title - Page title.
+ * @param path - Section path of the chunk.
+ * @param content - Chunk text.
+ * @returns The text to request an embedding for.
+ */
+export function buildEmbeddingInput(
+  url: string,
+  title: string,
+  path: string[] | undefined,
+  content: string,
+): string {
+  return `<title>${title}</title>\n<url>${url}</url>\n<path>${(path || []).join(" / ")}</path>\n${content}`;
+}
+
 interface EmbeddingBatchContext {
   url: string;
   batchIndex: number;
@@ -500,21 +524,24 @@ export class VectorIndex {
    * @param url - Page URL (included in chunk header and error context).
    * @param title - Page title (included in chunk header).
    * @param chunks - Chunks to embed in order.
+   * @param storedEmbeddings - Padded vectors by the input they were requested for (see
+   *   {@link buildEmbeddingInput}). Chunks with the same input take theirs from here
+   *   and are not sent to the provider.
    * @returns Padded embedding vector for each chunk, or empty array if vector search is disabled.
    */
   async embedPageChunks(
     url: string,
     title: string,
     chunks: Chunk[],
+    storedEmbeddings?: ReadonlyMap<string, number[]>,
   ): Promise<number[][]> {
     if (!this.vectorSearchEnabled || chunks.length === 0) {
       return [];
     }
 
-    const texts = chunks.map((chunk) => {
-      const header = `<title>${title}</title>\n<url>${url}</url>\n<path>${(chunk.section.path || []).join(" / ")}</path>\n`;
-      return `${header}${chunk.content}`;
-    });
+    const texts = chunks.map((chunk) =>
+      buildEmbeddingInput(url, title, chunk.section.path, chunk.content),
+    );
 
     // Compare the chunk body (without the metadata header) against maxChunkSize,
     // because the splitter's size budget applies to the content body only.
@@ -528,9 +555,10 @@ export class VectorIndex {
     }
 
     const maxBatchChars = this.embeddingBatchChars;
-    const rawEmbeddings: number[][] = [];
+    const embeddings: number[][] = new Array(texts.length);
 
     let currentBatch: string[] = [];
+    let currentBatchPositions: number[] = [];
     let currentBatchSize = 0;
     let batchCount = 0;
 
@@ -544,7 +572,9 @@ export class VectorIndex {
 
       try {
         const batchEmbeddings = await this.embedDocumentsWithRetry(batchTexts);
-        rawEmbeddings.push(...batchEmbeddings);
+        for (const [i, vector] of batchEmbeddings.entries()) {
+          embeddings[currentBatchPositions[i]] = vector;
+        }
       } catch (error) {
         throw this.createEmbeddingConnectionError(error, {
           url,
@@ -556,10 +586,17 @@ export class VectorIndex {
       }
 
       currentBatch = [];
+      currentBatchPositions = [];
       currentBatchSize = 0;
     };
 
-    for (const text of texts) {
+    for (const [position, text] of texts.entries()) {
+      const stored = storedEmbeddings?.get(text);
+      if (stored) {
+        embeddings[position] = stored;
+        continue;
+      }
+
       const textSize = text.length;
 
       if (currentBatchSize + textSize > maxBatchChars && currentBatch.length > 0) {
@@ -567,6 +604,7 @@ export class VectorIndex {
       }
 
       currentBatch.push(text);
+      currentBatchPositions.push(position);
       currentBatchSize += textSize;
 
       if (currentBatch.length >= this.embeddingBatchSize) {
@@ -578,7 +616,7 @@ export class VectorIndex {
       await processEmbeddingBatch(true);
     }
 
-    return rawEmbeddings.map((vector) => this.padVector(vector));
+    return embeddings.map((vector) => this.padVector(vector));
   }
 
   private createEmbeddingClient(vectorDimension: number): Embeddings {
@@ -886,7 +924,7 @@ export class VectorIndex {
     }
 
     try {
-      return await embeddings.embedDocuments(texts);
+      return await this.requestEmbeddings(embeddings, texts);
     } catch (error) {
       if (this.isInputSizeError(error)) {
         if (texts.length > 1) {
@@ -915,6 +953,23 @@ export class VectorIndex {
   }
 
   /**
+   * Requests one vector per text. Vectors are matched to texts by position, so
+   * a response of another length is an error.
+   */
+  private async requestEmbeddings(
+    embeddings: Embeddings,
+    texts: string[],
+  ): Promise<number[][]> {
+    const vectors = await embeddings.embedDocuments(texts);
+    if (vectors.length !== texts.length) {
+      throw new Error(
+        `Provider returned ${vectors.length} embeddings for ${texts.length} texts`,
+      );
+    }
+    return vectors;
+  }
+
+  /**
    * Embeds the beginning of a single text the provider rejected as too large.
    * Halves repeatedly down to `MIN_TRUNCATED_EMBEDDING_CHARS`.
    */
@@ -930,7 +985,7 @@ export class VectorIndex {
     let lastError: unknown;
     do {
       try {
-        return await embeddings.embedDocuments([beginning]);
+        return await this.requestEmbeddings(embeddings, [beginning]);
       } catch (error) {
         lastError = error;
         if (!this.isInputSizeError(error)) break;

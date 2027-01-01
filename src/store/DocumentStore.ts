@@ -69,7 +69,7 @@ import {
   type VersionScraperOptions,
   VersionStatus,
 } from "./types";
-import { VectorIndex } from "./VectorIndex";
+import { buildEmbeddingInput, VectorIndex } from "./VectorIndex";
 
 /**
  * Whether a competing representation should be turned away.
@@ -101,6 +101,14 @@ function losesToStoredRepresentation(
 interface PageIdRow {
   id: number;
   source_content_type: string | null;
+}
+
+/** The row `getPageEmbeddings` returns: a stored vector with the parts of the text it was requested for. */
+interface PageEmbeddingRow {
+  title: string | null;
+  content: string;
+  metadata: string;
+  embedding: Buffer;
 }
 
 /**
@@ -216,6 +224,14 @@ export class DocumentStore {
       // Returns the row shape described by `PageIdRow`.
       getPageId: this.db.prepare<[number, string]>(
         "SELECT id, source_content_type FROM pages WHERE version_id = ? AND url = ?",
+      ),
+      // The byte length leaves out chunks without a vector and vectors of another dimension.
+      getPageEmbeddings: this.db.prepare<[number, string, number]>(
+        `SELECT p.title, d.content, json(d.metadata) AS metadata, d.embedding
+         FROM pages p
+         JOIN documents d ON d.page_id = p.id
+         WHERE p.version_id = ? AND p.url = ?
+           AND typeof(d.embedding) = 'blob' AND length(d.embedding) = ?`,
       ),
       // Plain insert: callers look the library up first, inside the same transaction.
       insertLibrary: this.db.prepare<[string, string]>(
@@ -1486,7 +1502,12 @@ export class DocumentStore {
     // embed and gets no vector.
     const embeddable = chunks.filter((chunk) => chunk.content.length > 0);
     const paddedEmbeddings = this.vectorIndex.isEnabled
-      ? await this.vectorIndex.embedPageChunks(url, title, embeddable)
+      ? await this.vectorIndex.embedPageChunks(
+          url,
+          title,
+          embeddable,
+          this.getStoredEmbeddings(versionId, url),
+        )
       : [];
 
     // Insert documents in a transaction
@@ -1594,6 +1615,31 @@ export class DocumentStore {
     });
 
     transaction();
+  }
+
+  /**
+   * Reads the vectors a page holds, so writing the page again can keep those
+   * whose text is the same. Confirming a model change clears every vector, so
+   * none of the previous model is found here.
+   *
+   * @param versionId ID of the version the page belongs to.
+   * @param url URL the page is stored under.
+   * @returns Vectors by the text they were requested for, empty for a new page.
+   */
+  private getStoredEmbeddings(versionId: number, url: string): Map<string, number[]> {
+    const rows = this.statements.getPageEmbeddings.all(
+      versionId,
+      url,
+      this.vectorIndex.dimension * Float32Array.BYTES_PER_ELEMENT,
+    ) as PageEmbeddingRow[];
+    return new Map(
+      rows.map(({ title, content, metadata, embedding }) => {
+        const { path } = JSON.parse(metadata) as DbChunkMetadata;
+        // Copied, because a Buffer can start at an offset Float32Array does not accept
+        const vector = new Float32Array(new Uint8Array(embedding).buffer);
+        return [buildEmbeddingInput(url, title ?? "", path, content), Array.from(vector)];
+      }),
+    );
   }
 
   /**
