@@ -256,6 +256,24 @@ describe("MCP tools", () => {
     expect(calls[1]).toMatchObject({ replace: false });
   });
 
+  it("passes scrape_docs append mode through and leaves it unset otherwise", async () => {
+    await callTool("scrape_docs", {
+      url: "https://example.com/tutorials/",
+      library: "posthog",
+      clean: false,
+    });
+    await callTool("scrape_docs", { url: "https://example.com", library: "lib" });
+
+    const [append, rebuild] = vi
+      .mocked(mockTools.scrape.execute)
+      .mock.calls.map(([options]) => options);
+
+    // The pipeline treats `false` as "add to the version"; anything else,
+    // including an omitted flag, as the clean job it has always run.
+    expect(append.options?.clean).toBe(false);
+    expect(rebuild.options?.clean).toBeUndefined();
+  });
+
   it("tells clients that default exclude patterns apply unless excludePatterns is set", async () => {
     const client = await connectClient(createServer(mockConfig));
 
