@@ -362,6 +362,9 @@ function createMcpServerInstance(
         resources: {},
       },
       instructions,
+      // Records spans and duration metrics through the global OpenTelemetry API.
+      // Does nothing until the operator registers an OpenTelemetry SDK.
+      openTelemetry: true,
     },
   );
 
