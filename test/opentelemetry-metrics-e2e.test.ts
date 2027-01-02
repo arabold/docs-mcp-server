@@ -60,7 +60,7 @@ describe("OpenTelemetry metrics E2E", () => {
     await fs.rm(docsDir, { recursive: true, force: true });
   });
 
-  it("records the indexing job, its pages, the search and the store search", async () => {
+  it("records the indexing job, its pages and the search", async () => {
     const completed = new Promise<void>((resolve, reject) => {
       server.eventBus.on(EventType.JOB_STATUS_CHANGE, (job) => {
         if (job.status === PipelineJobStatus.COMPLETED) resolve();
@@ -92,9 +92,6 @@ describe("OpenTelemetry metrics E2E", () => {
     expect(provider.of("docs_mcp.search.requests").map((m) => m.attributes)).toEqual([
       { "docs_mcp.library": LIBRARY, "docs_mcp.version": "", "docs_mcp.outcome": "ok" },
     ]);
-    expect(provider.of("docs_mcp.store.search.duration").map((m) => m.attributes)).toEqual(
-      [{ "docs_mcp.search.mode": "fts", "docs_mcp.outcome": "ok" }],
-    );
     // The job finished, so nothing is queued or running
     expect(await provider.collect("docs_mcp.jobs.active")).toEqual([
       { value: 0, attributes: { "docs_mcp.job.status": "queued" } },

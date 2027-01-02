@@ -28,7 +28,7 @@ import { logger } from "../utils/logger";
 /** Name of the meter; the package's own name. */
 const METER_NAME = "docs-mcp-server";
 
-/** Bucket bounds, in seconds, for searches and store queries. */
+/** Bucket bounds, in seconds, for searches. */
 const SEARCH_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
 
 /** Bucket bounds, in seconds, for jobs. */
@@ -42,9 +42,6 @@ const RESULT_BUCKETS = [0, 1, 2, 3, 5, 10, 20, 50, 100];
 
 /** How a search or a call to the embedding provider ended. */
 export type Outcome = "ok" | "error";
-
-/** How a search ran: ranked by full-text alone, or fused with the vector search. */
-export type SearchMode = "fts" | "hybrid";
 
 /** What an embedding call embeds. */
 export type EmbeddingMode = "document" | "query";
@@ -103,12 +100,6 @@ function createInstruments(provider: MeterProvider) {
       description: "Number of results a successful search returns",
       unit: "{result}",
       advice: { explicitBucketBoundaries: RESULT_BUCKETS },
-    }),
-    storeSearchDuration: meter.createHistogram("docs_mcp.store.search.duration", {
-      description:
-        "Time the store takes to search a version, including embedding the query",
-      unit: "s",
-      advice: { explicitBucketBoundaries: SEARCH_BUCKETS },
     }),
     jobsFinished: meter.createCounter("docs_mcp.jobs.finished", {
       description: "Jobs that reached a final state",
@@ -186,24 +177,6 @@ export function recordSearch(
   if (outcome === "ok") {
     searchResults.record(resultCount);
   }
-}
-
-/**
- * Records one search of the store.
- *
- * @param mode - `hybrid` when the query was embedded and fused with the full-text ranking, else `fts`.
- * @param outcome - Whether the search returned or threw.
- * @param seconds - Time the search took, query embedding included.
- */
-export function recordStoreSearch(
-  mode: SearchMode,
-  outcome: Outcome,
-  seconds: number,
-): void {
-  instruments().storeSearchDuration.record(seconds, {
-    "docs_mcp.search.mode": mode,
-    "docs_mcp.outcome": outcome,
-  });
 }
 
 /**

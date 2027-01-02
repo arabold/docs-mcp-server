@@ -8,7 +8,6 @@ import {
   recordJobFinished,
   recordPage,
   recordSearch,
-  recordStoreSearch,
   safely,
 } from "./metrics";
 import { TestMeterProvider, ThrowingMeterProvider } from "./testMeterProvider";
@@ -29,7 +28,6 @@ describe("observability metrics", () => {
     it("records nothing and throws nothing", () => {
       expect(() => {
         recordSearch("react", "18.0.0", "ok", 0.1, 3);
-        recordStoreSearch("fts", "ok", 0.1);
         recordJobFinished("scrape", "completed", 2);
         recordPage("stored");
         recordEmbeddingCall("openai", "document", 0.1, 2);
@@ -128,7 +126,6 @@ describe("observability metrics", () => {
       const provider = registerProvider();
 
       recordSearch("react", "", "ok", 1, 1);
-      recordStoreSearch("hybrid", "ok", 1);
       recordJobFinished("scrape", "completed", 1);
       recordEmbeddingCall("openai", "query", 1, 1);
 
@@ -137,26 +134,11 @@ describe("observability metrics", () => {
         "docs_mcp.embedding.duration",
         "docs_mcp.jobs.duration",
         "docs_mcp.search.duration",
-        "docs_mcp.store.search.duration",
       ]);
       for (const duration of durations) {
         expect(duration.unit).toBe("s");
         expect(duration.buckets?.length).toBeGreaterThan(3);
       }
-    });
-
-    it("records a store search by mode and outcome", () => {
-      const provider = registerProvider();
-
-      recordStoreSearch("hybrid", "error", 0.5);
-
-      const [measurement, ...others] = provider.of("docs_mcp.store.search.duration");
-      expect(others).toEqual([]);
-      expect(measurement.value).toBe(0.5);
-      expect(measurement.attributes).toEqual({
-        "docs_mcp.search.mode": "hybrid",
-        "docs_mcp.outcome": "error",
-      });
     });
 
     it("records a job by kind and status, and times it only when it started", () => {
