@@ -28,7 +28,7 @@ Names are dot separated with the prefix `docs_mcp.`. The MCP SDK's names start w
 
 ### Attribute names carry the prefix
 
-Every attribute the server defines starts with `docs_mcp.` (`docs_mcp.outcome`, `docs_mcp.search.mode`, `docs_mcp.job.kind`, `docs_mcp.job.status`, `docs_mcp.embedding.provider`, `docs_mcp.embedding.mode`, plus `docs_mcp.library` and `docs_mcp.version`). Generic names such as `outcome` or `job.status` sit in namespaces that semantic conventions may claim later, and a rename after release breaks dashboards. Only `error.type` keeps its semantic-convention name, with the convention's fallback value `_OTHER`. `docs_mcp.outcome` has one set of values per instrument (`ok` or `error`, or the page outcomes), and an empty `docs_mcp.version` means no version was resolved. Both are documented, not split further.
+Every attribute the server defines starts with `docs_mcp.` (`docs_mcp.outcome`, `docs_mcp.job.kind`, `docs_mcp.job.status`, `docs_mcp.embedding.provider`, `docs_mcp.embedding.mode`, plus `docs_mcp.library` and `docs_mcp.version`). Generic names such as `outcome` or `job.status` sit in namespaces that semantic conventions may claim later, and a rename after release breaks dashboards. Only `error.type` keeps its semantic-convention name, with the convention's fallback value `_OTHER`. `docs_mcp.outcome` has one set of values per instrument (`ok` or `error`, or the page outcomes), and an empty `docs_mcp.version` means no version was resolved. Both are documented, not split further.
 
 ### Attributes come from the store
 
@@ -37,7 +37,6 @@ A caller can type any library name or version. `SearchTool` labels a search with
 ### Where each instrument is recorded
 
 - Searches: `SearchTool.execute`, around the existing body, which moves unchanged to a private method that fills the attributes in.
-- Store searches: `searchVersionContent`, where the mode is known: `hybrid` when the query was embedded and fused with the full-text ranking, `fts` otherwise, including after a failed query embedding.
 - Jobs: `PipelineManager.updateJobStatus`, the one place every state change passes, when the status moves to a final one. The duration runs from `startedAt`; a job cancelled while queued has none.
 - The jobs gauge: `PipelineManager.start` registers it and `stop` removes it, so only a process that runs jobs reports any. The callback counts the in-memory job map under `queued`, `running` and `cancelling`, the job's current status, and runs only when a reader collects.
 - Pages: `PipelineWorker`'s progress callback, with the `PageOutcome` the scraper reported.
@@ -47,9 +46,9 @@ A caller can type any library name or version. `SearchTool` labels a search with
 
 An embedding call fails with `error.type` of `rate_limit` when the limiter's own classifier says so, and `_OTHER` otherwise. The server has no classifier for oversized inputs, and a message-matching one would guess, so there is no `size` value.
 
-### Recording never changes behavior
+### Recordings are not guarded
 
-Call sites run a recording through `safely`, which logs a failure at debug level and swallows it. A recording sits inside `try` and `finally` blocks of real work (embedding calls, store searches), where a throwing instrument would otherwise turn a success into a failure.
+The OpenTelemetry API is designed never to throw, so call sites record directly and wrap nothing in `try` or `catch`. The store's own search is not timed: its duration is almost the time `docs_mcp.search.duration` already measures.
 
 ### Tests
 

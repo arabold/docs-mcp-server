@@ -15,13 +15,6 @@ The system SHALL record its metrics through `@opentelemetry/api` only. It SHALL 
 - **THEN** counter and histogram measurements made afterwards SHALL reach that provider
 - **AND** the jobs gauge SHALL stay on the provider that was registered when the job manager started
 
-### Requirement: Recording Never Changes Behavior
-A failure while recording a measurement SHALL NOT change the result of the work it measures.
-
-#### Scenario: Meter throws
-- **WHEN** an instrument throws while a search, a store search, a job or an embedding call is recorded
-- **THEN** the search, the job or the embedding call SHALL return or fail exactly as it would without the failure
-
 ### Requirement: Measured Searches
 The system SHALL count searches as `docs_mcp.search.requests` with the attributes `docs_mcp.library`, `docs_mcp.version` and `docs_mcp.outcome` (`ok` or `error`). It SHALL time them as `docs_mcp.search.duration` (seconds, attribute `docs_mcp.outcome`) and record the result count of a successful search as `docs_mcp.search.results`.
 
@@ -34,17 +27,6 @@ The system SHALL count searches as `docs_mcp.search.requests` with the attribute
 - **WHEN** a search fails
 - **THEN** it SHALL be counted with `docs_mcp.outcome` of `error`
 - **AND** no result count SHALL be recorded
-
-### Requirement: Measured Store Searches
-The system SHALL time each search of a library version in the store as `docs_mcp.store.search.duration` (seconds), with the attributes `docs_mcp.search.mode` and `docs_mcp.outcome`. The mode SHALL be `hybrid` when the query was embedded and fused with the full-text ranking, and `fts` otherwise.
-
-#### Scenario: Vector search is off
-- **WHEN** the store has no embedding model
-- **THEN** the search SHALL be recorded with `docs_mcp.search.mode` of `fts`
-
-#### Scenario: Query embedding fails
-- **WHEN** embedding the query fails and the search falls back to full-text ranking
-- **THEN** the search SHALL be recorded with `docs_mcp.search.mode` of `fts` and `docs_mcp.outcome` of `ok`
 
 ### Requirement: Measured Jobs
 The system SHALL count each job that reaches a final state as `docs_mcp.jobs.finished` and time it as `docs_mcp.jobs.duration` (seconds), with the attributes `docs_mcp.job.kind` (`scrape` or `refresh`) and `docs_mcp.job.status` (`completed`, `failed` or `cancelled`). A job that never started SHALL be counted without a duration, and a job SHALL be counted once.

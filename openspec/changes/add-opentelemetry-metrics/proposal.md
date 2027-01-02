@@ -8,11 +8,11 @@ The MCP SDK already records its own request durations through `@opentelemetry/ap
 
 ## What Changes
 
-- The server records searches, store searches, jobs, pages and embedding calls as OpenTelemetry metrics, and reports the jobs a process holds through an observable gauge.
+- The server records searches, jobs, pages and embedding calls as OpenTelemetry metrics, and reports the jobs a process holds through an observable gauge.
 - Attribute values never come from caller input. A library is named only after the store confirmed it, a version only as the store resolved it, and histograms carry neither.
-- Without an SDK the API hands out no-op instruments. Recording then does nothing measurable: no timer runs, the store is not read, and the gauge callback never runs. A failing instrument never changes the result of a search, job or embedding call.
+- Without an SDK the API hands out no-op instruments. Recording then does nothing measurable: no timer runs, the store is not read, and the gauge callback never runs.
 - `@opentelemetry/api` becomes a declared dependency with the range the MCP SDK uses.
-- A new page, `docs/infrastructure/metrics.md`, lists every instrument.
+- `docs/infrastructure/opentelemetry.md` lists every instrument.
 
 ## Capabilities
 
@@ -22,7 +22,7 @@ The MCP SDK already records its own request durations through `@opentelemetry/ap
 ## Impact
 
 - `src/observability/metrics.ts` (new): the instruments and the functions call sites record through. `src/observability/testMeterProvider.ts` (new): an in-memory meter provider for tests.
-- Call sites: `SearchTool`, `documentSearch`, `PipelineManager`, `PipelineWorker`, `RateLimitedEmbeddings`, `EmbeddingFactory`.
-- `package.json`, `package-lock.json`: `@opentelemetry/api` `~1.9.0` in `dependencies`. It is already in the lockfile as a dependency of the MCP SDK.
-- `docs/infrastructure/metrics.md` (new), `README.md`, `ARCHITECTURE.md`.
+- Call sites: `SearchTool`, `PipelineManager`, `PipelineWorker`, `RateLimitedEmbeddings`, `EmbeddingFactory`.
+- `package.json`, `package-lock.json`: `@opentelemetry/api` `~1.9.0` moves from `devDependencies` to `dependencies`. It is already in the lockfile as a dependency of the MCP SDK.
+- `docs/infrastructure/opentelemetry.md`.
 - No schema migration, no new setting, no new route. Responses and tool outputs are unchanged.
