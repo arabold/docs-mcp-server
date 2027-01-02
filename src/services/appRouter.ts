@@ -22,6 +22,7 @@ import {
 } from "../store/trpc/router";
 import { RemoveTool } from "../tools/RemoveTool";
 import { SearchTool } from "../tools/SearchTool";
+import type { AppConfig } from "../utils/config";
 import {
   createSystemHealthRouter,
   type SystemHealthTrpcContext,
@@ -37,7 +38,10 @@ import type { SystemInfo } from "./systemInfo";
 export type AppRouterContext = PipelineTrpcContext &
   DataTrpcContext &
   EventsTrpcContext &
-  SystemHealthTrpcContext;
+  SystemHealthTrpcContext & {
+    /** The `search` settings that rank results from several libraries; the defaults when unset. */
+    searchConfig?: Pick<AppConfig, "search">;
+  };
 
 /** Shape of the values a caller must provide to create a request context. */
 export interface AppRouterContextDeps {
@@ -48,6 +52,8 @@ export interface AppRouterContextDeps {
   systemInfo: SystemInfo;
   /** Cheap, synchronous check for remote worker connectivity (remote worker mode only). */
   isWorkerConnected?: () => boolean;
+  /** The server's configuration, for the `search` settings. */
+  searchConfig?: Pick<AppConfig, "search">;
 }
 
 const t = initTRPC.context<AppRouterContext>().create({
@@ -110,26 +116,29 @@ export function buildAppRouter() {
   // Runs the MCP search tool, so the web UI gets what an MCP client gets
   const searchRouter = tt.router({
     /**
-     * Searches a library as `search_docs` does: the version resolves to the
-     * best stored match first, and an omitted or empty one to the newest. The
-     * data router's `search` stays literal, since remote clients send it a
-     * version the tool has already resolved.
+     * Searches as `search_docs` does: the version resolves to the best stored
+     * match first, and an omitted or empty one to the newest; the library is a
+     * name, a list or a prefix glob, and every library when omitted. The data
+     * router's `search` stays literal, since remote clients send it a version
+     * the tool has already resolved.
      */
     searchDocs: tt.procedure
       .input(
         z.object({
-          library: nonEmpty,
+          library: nonEmpty.optional(),
           version: optionalVersion,
           query: nonEmpty,
           limit: z.number().int().positive().max(50).optional(),
+          perLibrary: z.number().int().positive().max(50).optional(),
         }),
       )
       .query(({ ctx, input }) =>
-        new SearchTool(ctx.docService).execute({
+        new SearchTool(ctx.docService, ctx.searchConfig).execute({
           library: input.library,
           version: input.version ?? undefined,
           query: input.query,
           limit: input.limit,
+          perLibrary: input.perLibrary,
         }),
       ),
   });
@@ -163,5 +172,6 @@ export function createAppRouterContext(deps: AppRouterContextDeps): AppRouterCon
     eventBus: deps.eventBus,
     systemInfo: deps.systemInfo,
     isWorkerConnected: deps.isWorkerConnected,
+    searchConfig: deps.searchConfig,
   };
 }

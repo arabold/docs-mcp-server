@@ -72,6 +72,10 @@ export interface DbChunkRank {
   score: number;
   vec_rank?: number;
   fts_rank?: number;
+  /** Vector similarity, `1 / (1 + distance)`. Absent when the chunk missed the vector leg. */
+  vec_score?: number;
+  /** Negated BM25, higher is better. Absent when the chunk missed the full-text leg. */
+  fts_score?: number;
 }
 
 /**
@@ -95,7 +99,18 @@ export interface StoreSearchResult {
    */
   contentUrl?: string | null;
   content: string;
+  /**
+   * Relevance within the searched library: Reciprocal Rank Fusion over the
+   * ranks inside that library, or BM25 without vector search. Not comparable
+   * across libraries; see `vecScore` and `ftsScore`.
+   */
   score: number | null;
+  /** Vector similarity of the best chunk behind this result, comparable across libraries. */
+  vecScore?: number;
+  /** Negated BM25 of the best chunk behind this result, comparable across libraries. */
+  ftsScore?: number;
+  /** The library the result comes from. Set when a search spans more than one library. */
+  library?: string;
   mimeType?: string | null;
   sourceMimeType?: string | null;
 }

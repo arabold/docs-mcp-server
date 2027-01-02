@@ -10,6 +10,7 @@ import {
   LibraryAlreadyExistsError,
   LibraryBusyError,
   LibraryNotFoundInStoreError,
+  VersionNotFoundInStoreError,
 } from "../errors";
 import { MAX_CONTEXT_LINES } from "../pageLines";
 import type {
@@ -38,6 +39,17 @@ function toRenameError(error: unknown): unknown {
           : null;
   return code && error instanceof Error
     ? new TRPCError({ code, message: error.message, cause: error })
+    : error;
+}
+
+/**
+ * Maps a missing library or version to a `NOT_FOUND` code, so a remote caller
+ * can tell it from a failure. Anything else passes through unchanged.
+ */
+function toLookupError(error: unknown): unknown {
+  return error instanceof LibraryNotFoundInStoreError ||
+    error instanceof VersionNotFoundInStoreError
+    ? new TRPCError({ code: "NOT_FOUND", message: error.message, cause: error })
     : error;
 }
 
@@ -79,11 +91,15 @@ export function createDataRouter(trpc: unknown) {
           ctx: DataTrpcContext;
           input: { library: string; targetVersion?: string };
         }) => {
-          const result = await ctx.docService.findBestVersion(
-            input.library,
-            input.targetVersion,
-          );
-          return result as FindVersionResult;
+          try {
+            const result = await ctx.docService.findBestVersion(
+              input.library,
+              input.targetVersion,
+            );
+            return result as FindVersionResult;
+          } catch (error) {
+            throw toLookupError(error);
+          }
         },
       ),
 
@@ -91,7 +107,11 @@ export function createDataRouter(trpc: unknown) {
       .input(z.object({ library: nonEmpty }))
       .mutation(
         async ({ ctx, input }: { ctx: DataTrpcContext; input: { library: string } }) => {
-          await ctx.docService.validateLibraryExists(input.library);
+          try {
+            await ctx.docService.validateLibraryExists(input.library);
+          } catch (error) {
+            throw toLookupError(error);
+          }
           return { ok: true } as const;
         },
       ),
