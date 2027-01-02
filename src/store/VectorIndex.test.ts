@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Embeddings } from "@langchain/core/embeddings";
+import type { Database as DatabaseType } from "better-sqlite3";
 import {
   afterEach,
   beforeEach,
@@ -20,7 +21,12 @@ import { EmbeddingConfig } from "./embeddings/EmbeddingConfig";
 import { createEmbeddingModel } from "./embeddings/EmbeddingFactory";
 import { FixedDimensionEmbeddings } from "./embeddings/FixedDimensionEmbeddings";
 import { RateLimitedEmbeddings } from "./embeddings/RateLimitedEmbeddings";
-import { DimensionError, EmbeddingModelChangedError, StoreError } from "./errors";
+import {
+  DimensionError,
+  EmbeddingError,
+  EmbeddingModelChangedError,
+  StoreError,
+} from "./errors";
 
 const mockEmbeddingDimension = vi.hoisted(() => ({ value: 1536 }));
 const mockEmbeddingCalls = vi.hoisted(() => ({ query: 0, documents: 0 }));
@@ -168,6 +174,57 @@ describe("VectorIndex - Batch Processing and Retry", () => {
       const results = await store.findByContent("batchtest", "1.0.0", "Batch", 10);
       expect(results).toHaveLength(5);
       expect(results.every((result) => result.fts_rank !== undefined)).toBe(true);
+    });
+
+    it("matches new vectors to their chunks when reused ones lie between them across batches", async () => {
+      // @ts-expect-error Accessing private property for testing
+      const db: DatabaseType = store.db;
+      const vectorsOf = (version: string) =>
+        db
+          .prepare(
+            `SELECT hex(d.embedding) FROM documents d
+             JOIN pages p ON d.page_id = p.id JOIN versions v ON p.version_id = v.id
+             WHERE v.name = ? ORDER BY d.sort_order`,
+          )
+          .pluck()
+          .all(version);
+      const pageOf = (letters: string) => {
+        const page = createScrapeResult("Guide", "https://example.com/big-page", "");
+        page.chunks = Array.from(letters, (letter, i) => ({
+          types: ["text"],
+          // The mocked vector depends on the sum of the character codes modulo 100
+          content: letter.repeat(14_999),
+          section: { level: 0, path: [`part${i}`] },
+        }));
+        return page;
+      };
+      await store.addDocuments("mixed", "1.0.0", 1, pageOf("abcdefg"));
+      mockEmbedDocuments.mockClear();
+
+      await store.addDocuments("mixed", "1.0.0", 1, pageOf("tbudvwx"));
+
+      const batches = mockEmbedDocuments.mock.calls.map(([texts]) => texts);
+      expect(batches.length).toBeGreaterThan(1);
+      expect(batches.flat()).toHaveLength(5);
+      await store.addDocuments("mixed", "2.0.0", 1, pageOf("tbudvwx"));
+      const vectors = vectorsOf("1.0.0");
+      expect(new Set(vectors).size).toBe(7);
+      expect(vectors).toEqual(vectorsOf("2.0.0"));
+    });
+
+    it("rejects a response with fewer vectors than texts and stores no document", async () => {
+      mockEmbedDocuments.mockResolvedValueOnce([]);
+
+      await expect(
+        store.addDocuments(
+          "shortlib",
+          "1.0.0",
+          1,
+          createScrapeResult("Short", "https://example.com/short", "Some text"),
+        ),
+      ).rejects.toThrow(EmbeddingError);
+
+      expect(await store.checkDocumentExists("shortlib", "1.0.0")).toBe(false);
     });
 
     it("should include proper document headers in embedding text", async () => {
