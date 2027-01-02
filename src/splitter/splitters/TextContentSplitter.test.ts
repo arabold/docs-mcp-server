@@ -296,6 +296,17 @@ Line 6 with multiple blank lines above`,
           /> ```\n> ```sh\n/g,
         ],
         [
+          // Only the first piece has the marker; more would add items to the list.
+          "fence on the line of a list marker",
+          [
+            "1.  ```sh",
+            ...lines.map((line) => `    ${line}`),
+            "    ```",
+            "2.  Next.",
+          ].join("\n"),
+          / {4}```\n {4}```sh\n/g,
+        ],
+        [
           "code line longer than chunkSize",
           ["```txt", `${"word ".repeat(60)}end`, "```"].join("\n"),
           /\n```\n```txt\n/g,
@@ -357,6 +368,17 @@ Line 6 with multiple blank lines above`,
         expect.soft(c.length).toBeLessThanOrEqual(100);
       }
       expect(chunks.join("")).toBe(text);
+    });
+
+    it("emits no blank chunk after a fenced block larger than chunkSize", async () => {
+      const splitter = new TextContentSplitter({ chunkSize: 60, maxChunkSize: 200 });
+      const code = Array.from({ length: 6 }, (_, i) => `x${i} = "value ${i}";`);
+      const block = ["```py", ...code, "```"].join("\n");
+      const long = `${"word ".repeat(11)}end`;
+
+      const chunks = await splitter.split(`${block}\n\n    \n${long}`);
+
+      expect(chunks).toEqual([`${block}\n\n    \n`, long]);
     });
 
     it("keeps a document with an unclosed fence within chunkSize", async () => {

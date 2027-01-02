@@ -131,6 +131,19 @@ export class SemanticMarkdownSplitter implements DocumentSplitter {
     });
     this.turndownService.use([taskListItems, looseTaskListItems]);
 
+    // Turndown overlooks indented fences when it picks the fence for a code block,
+    // so a code block in a list item could be closed by a line of its own code.
+    this.turndownService.addRule("fencedCodeBlock", {
+      filter: (node) => node.nodeName === "PRE" && node.firstChild?.nodeName === "CODE",
+      replacement: (_content, node) => {
+        const codeElement = node.firstChild as HTMLElement;
+        const language = codeElement.className.match(/language-(\S+)/)?.[1] ?? "";
+        const code = (codeElement.textContent ?? "").replace(/\n$/, "");
+        const fence = fenceFor(code);
+        return `\n\n${fence}${language}\n${code}\n${fence}\n\n`;
+      },
+    });
+
     // Add table rule to preserve markdown table format
     this.turndownService.addRule("table", {
       filter: ["table"],

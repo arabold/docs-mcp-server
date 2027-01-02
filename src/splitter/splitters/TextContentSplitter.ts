@@ -130,12 +130,16 @@ export class TextContentSplitter implements ContentSplitter {
     );
 
     // Every piece opens with the block's opener line, and every piece but the
-    // last closes the fence. A piece cut from the middle of a line ends without
-    // a newline, so the closer goes on a line of its own.
+    // last closes the fence. Only the first piece keeps a list marker on that
+    // line, since a repeated one would start another item. A piece cut from the
+    // middle of a line ends without a newline, so the closer goes on a line of
+    // its own.
+    const reopenerLine = `${opener.prefix}${openerLine.slice(opener.prefix.length)}`;
     return pieces.map((piece, index) => {
-      if (index === pieces.length - 1) return `${openerLine}${piece}`;
+      const open = index === 0 ? openerLine : reopenerLine;
+      if (index === pieces.length - 1) return `${open}${piece}`;
       const close = piece.endsWith("\n") ? closerLine : `\n${closerLine}`;
-      return `${openerLine}${piece}${close}`;
+      return `${open}${piece}${close}`;
     });
   }
 
@@ -231,6 +235,8 @@ export class TextContentSplitter implements ContentSplitter {
   /**
    * Attempts to merge small chunks with previous chunks to minimize fragmentation.
    * Only merges if the combined size is within `limit`, which defaults to `chunkSize`.
+   * A blank chunk also joins a block that was kept whole past `limit`, as long as
+   * both fit in `maxChunkSize`, rather than stand alone.
    * The chunks are joined as they are, since each keeps its own newlines.
    */
   protected mergeChunks(chunks: string[], limit = this.options.chunkSize): string[] {
@@ -246,7 +252,10 @@ export class TextContentSplitter implements ContentSplitter {
       const currentChunkSize = this.getChunkSize(currentChunk);
       const nextChunkSize = this.getChunkSize(chunk);
 
-      if (currentChunkSize + nextChunkSize <= limit) {
+      const size = currentChunkSize + nextChunkSize;
+      const isBlankAfterBlock = currentChunkSize > limit && chunk.trim() === "";
+
+      if (size <= limit || (isBlankAfterBlock && size <= this.maxChunkSize)) {
         // Merge chunks
         currentChunk = `${currentChunk}${chunk}`;
       } else {

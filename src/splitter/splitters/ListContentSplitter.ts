@@ -1,3 +1,4 @@
+import { FenceTracker } from "./fenceState";
 import { TextContentSplitter } from "./TextContentSplitter";
 import type { ContentSplitter, ContentSplitterOptions } from "./types";
 
@@ -45,10 +46,16 @@ export class ListContentSplitter implements ContentSplitter {
 
     // Regex for list item start: optional whitespace, then -, *, or 1., then space
     const listItemRegex = /^\s*([-*]|\d+\.)\s/;
+    let fences = new FenceTracker();
 
     for (const line of lines) {
-      if (listItemRegex.test(line)) {
+      // Code can look like a list item, as a YAML sequence or a diff does. A line
+      // indented less than the open fence is outside the item the fence is in, so
+      // it starts a new item even when the fence was never closed.
+      const isCode = fences.indent !== null && line.search(/\S/) >= fences.indent;
+      if (!isCode && listItemRegex.test(line)) {
         // Start of new item
+        fences = new FenceTracker();
         if (currentItem) {
           items.push(currentItem);
         }
@@ -63,6 +70,7 @@ export class ListContentSplitter implements ContentSplitter {
           currentItem = line;
         }
       }
+      fences.feed(`${line}\n`);
     }
 
     if (currentItem) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SemanticMarkdownSplitter } from "./SemanticMarkdownSplitter";
+import { hasOpenFenceAtEnd } from "./splitters/fenceState";
 
 describe("SemanticMarkdownSplitter", () => {
   it("should handle empty markdown", async () => {
@@ -796,6 +797,81 @@ Text paragraph.
       expect.soft(chunk.content.length).toBeLessThanOrEqual(1200);
     }
     expect(tooLarge.filter((c) => c.content.includes("```ts")).length).toBeGreaterThan(1);
+  });
+
+  it("keeps a code block in a list item whole when its code looks like Markdown", async () => {
+    const splitter = new SemanticMarkdownSplitter(400, 1200);
+    const yaml = [
+      "steps:",
+      ...Array.from(
+        { length: 16 },
+        (_, i) => `- name: Step ${i}\n  run: npm run task-${i}`,
+      ),
+    ].join("\n");
+    const diff = [
+      "--- a/package.json",
+      "+++ b/package.json",
+      ...Array.from(
+        { length: 16 },
+        (_, i) => `-  "v${i}": "1.0.0",\n+  "v${i}": "2.0.0",`,
+      ),
+    ].join("\n");
+    const indent = (width: number, text: string) =>
+      text.replace(/^(?=.)/gm, " ".repeat(width));
+    const text = "Some words before the code. ".repeat(6).trim();
+
+    const cases: Array<[label: string, code: string, list: string]> = [
+      [
+        "fence after text",
+        yaml,
+        `1. ${text}\n\n${indent(3, `\`\`\`yaml\n${yaml}\n\`\`\``)}\n\n2. Next.`,
+      ],
+      [
+        "fence on the line of the list marker",
+        yaml,
+        `1. ${indent(3, `\`\`\`yaml\n${yaml}\n\`\`\``).trim()}\n\n2. ${text}\n3. Next.`,
+      ],
+      [
+        "tilde fence in a nested item",
+        diff,
+        `- ${text}\n  1. Inner.\n\n${indent(5, `~~~diff\n${diff}\n~~~`)}\n- Next.`,
+      ],
+      [
+        "fence of the outer item after a nested list",
+        yaml,
+        `- ${text}\n  - Inner.\n\n${indent(2, `\`\`\`\n${yaml}\n\`\`\``)}\n- Next.`,
+      ],
+      [
+        "longer fence around a shorter one",
+        `\`\`\`yaml\n${yaml}\n\`\`\``,
+        `- ${text}\n\n${indent(2, `\`\`\`\`md\n\`\`\`yaml\n${yaml}\n\`\`\`\n\`\`\`\``)}\n- Next.`,
+      ],
+      [
+        "indented fence inside the code",
+        `1. Run\n\n   \`\`\`sh\n   ls\n   \`\`\`\n${yaml}`,
+        `- ${text}\n\n${indent(2, `~~~md\n1. Run\n\n   \`\`\`sh\n   ls\n   \`\`\`\n${yaml}\n~~~`)}\n- Next.`,
+      ],
+      ["indented code", yaml, `- ${text}\n\n${indent(6, yaml)}\n\n- Next.`],
+    ];
+
+    for (const [label, code, list] of cases) {
+      const chunks = (await splitter.splitText(list)).map((chunk) => chunk.content);
+      const withoutIndent = chunks.map((chunk) => chunk.replace(/^ +/gm, ""));
+
+      expect.soft(chunks.length, `${label}: split`).toBeGreaterThan(1);
+      expect
+        .soft(
+          withoutIndent.filter((chunk) => chunk.includes(code.replace(/^ +/gm, "")))
+            .length,
+          `${label}: whole in one chunk`,
+        )
+        .toBe(1);
+      expect.soft(chunks.join("\n"), `${label}: next item`).toContain("Next.");
+      for (const chunk of chunks) {
+        expect.soft(chunk.length, `${label}: within the limit`).toBeLessThanOrEqual(1200);
+        expect.soft(hasOpenFenceAtEnd(chunk), `${label}: no open fence`).toBe(false);
+      }
+    }
   });
 
   it("keeps the checked state of task list items", async () => {
