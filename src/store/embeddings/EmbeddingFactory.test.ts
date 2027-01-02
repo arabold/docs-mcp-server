@@ -5,6 +5,7 @@ import { Embeddings } from "@langchain/core/embeddings";
 import { VertexAIEmbeddings } from "@langchain/google-vertexai";
 import { AzureOpenAIEmbeddings, OpenAIEmbeddings } from "@langchain/openai";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { TestMeterProvider } from "../../observability/testMeterProvider";
 import { loadConfig } from "../../utils/config";
 import { MissingCredentialsError } from "../errors";
 import type { EmbeddingProvider } from "./EmbeddingConfig";
@@ -203,6 +204,28 @@ describe("createEmbeddingModel", () => {
       });
 
       expect(unwrap(model)).toBeInstanceOf(OpenAIEmbeddings);
+    });
+
+    test("labels its metrics with the provider, not the model", async () => {
+      const provider = new TestMeterProvider();
+      provider.register();
+      try {
+        const model = createEmbeddingModel("gemini:text-embedding-004", {
+          vectorDimension: 768,
+        });
+        vi.spyOn(unwrap(model), "embedQuery").mockResolvedValue([1]);
+
+        await model.embedQuery("q");
+
+        expect(provider.of("docs_mcp.embedding.requests")[0].attributes).toMatchObject({
+          "docs_mcp.embedding.provider": "gemini",
+          "docs_mcp.embedding.mode": "query",
+          "docs_mcp.outcome": "ok",
+        });
+        expect(JSON.stringify(provider.measurements)).not.toContain("text-embedding-004");
+      } finally {
+        provider.unregister();
+      }
     });
 
     test("applies the limits of the given config", async () => {

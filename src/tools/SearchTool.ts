@@ -1,6 +1,12 @@
+import { recordSearch } from "../observability/metrics";
 import { VersionNotFoundInStoreError } from "../store";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
-import { libraryNamesMatch, type StoreSearchResult } from "../store/types";
+import {
+  libraryNamesMatch,
+  normalizeLibraryName,
+  normalizeVersionLabel,
+  type StoreSearchResult,
+} from "../store/types";
 import { logger } from "../utils/logger";
 import { ValidationError } from "./errors";
 
@@ -40,6 +46,43 @@ export class SearchTool {
   }
 
   async execute(options: SearchToolOptions): Promise<SearchToolResult> {
+    // Metric attributes: filled in only with what the store confirmed, never with
+    // what the caller typed, so the number of series is bounded by what is indexed.
+    const labels = { library: "", version: "" };
+    const startedAt = performance.now();
+    let result: SearchToolResult;
+    try {
+      result = await this.search(options, labels);
+    } catch (error) {
+      recordSearch(
+        labels.library,
+        labels.version,
+        "error",
+        (performance.now() - startedAt) / 1000,
+        0,
+      );
+      throw error;
+    }
+    recordSearch(
+      labels.library,
+      labels.version,
+      "ok",
+      (performance.now() - startedAt) / 1000,
+      result.results.length,
+    );
+    return result;
+  }
+
+  /**
+   * Validates the request and searches.
+   * @param options - The search request.
+   * @param labels - Receives the metric attributes once the store has confirmed them:
+   *   the library after validation, the version the search ran against.
+   */
+  private async search(
+    options: SearchToolOptions,
+    labels: { library: string; version: string },
+  ): Promise<SearchToolResult> {
     const { library, version, query, limit = 5, exactMatch = false } = options;
 
     // Validate required inputs
@@ -71,6 +114,7 @@ export class SearchTool {
     if (exactMatch && (!version || version === "latest")) {
       // Get available *detailed* versions for error message
       await this.docService.validateLibraryExists(library);
+      labels.library = normalizeLibraryName(library);
       // Fetch detailed versions using listLibraries and find the specific library
       const allLibraries = await this.docService.listLibraries();
       const libraryInfo = allLibraries.find((lib) =>
@@ -98,6 +142,7 @@ export class SearchTool {
     try {
       // 1. Validate library exists first
       await this.docService.validateLibraryExists(library);
+      labels.library = normalizeLibraryName(library);
 
       // 2. Proceed with version finding and searching
       let versionToSearch: string | null | undefined = resolvedVersion;
@@ -112,6 +157,7 @@ export class SearchTool {
         // bestMatch is null only when nothing resolved and unversioned content
         // exists; searchStore normalizes null to "" and searches that bucket.
         versionToSearch = versionResult.bestMatch;
+        labels.version = versionResult.bestMatch ?? "";
       }
       // If exactMatch is true, versionToSearch remains the originally provided version.
 
@@ -123,6 +169,10 @@ export class SearchTool {
         query,
         limit,
       );
+      if (exactMatch && results.length > 0) {
+        // The version exists in the store: the search found content under it
+        labels.version = normalizeVersionLabel(version);
+      }
       logger.info(`✅ Found ${results.length} matching results`);
 
       return { results };

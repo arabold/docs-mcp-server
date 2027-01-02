@@ -1,4 +1,10 @@
 import { Embeddings } from "@langchain/core/embeddings";
+import {
+  type EmbeddingErrorType,
+  type EmbeddingMode,
+  recordEmbeddingCall,
+  recordEmbeddingRetry,
+} from "../../observability/metrics";
 import { logger } from "../../utils/logger";
 import { isRateLimitError, retryAfterMs } from "./rateLimitErrors";
 
@@ -61,9 +67,15 @@ export class RateLimitedEmbeddings extends Embeddings {
   private probePending = false;
   private probeCall: QueuedCall | null = null;
 
+  /**
+   * @param embeddings - The client of the provider
+   * @param config - The limits to enforce
+   * @param provider - The provider of the configured model spec; it labels the metrics
+   */
   constructor(
     private readonly embeddings: Embeddings,
     private readonly config: RateLimitConfig,
+    private readonly provider: string = "unknown",
   ) {
     super({});
   }
@@ -85,6 +97,43 @@ export class RateLimitedEmbeddings extends Embeddings {
       total += Math.ceil(text.length / 4);
     }
     return total;
+  }
+
+  /**
+   * Records one call to the provider in the metrics. A retried call counts again.
+   * A failure that is not a rate limit, or that cannot be classified, counts as
+   * `_OTHER`. The classification is guarded, not the meter: the caller of this
+   * method must still settle the call with the original error.
+   *
+   * @param mode - Whether documents or a query were embedded
+   * @param textCount - The number of texts sent
+   * @param startedAt - The `performance.now()` reading when the call started
+   * @param failure - What the provider call threw; omit it when the call succeeded
+   */
+  private recordCall(
+    mode: EmbeddingMode,
+    textCount: number,
+    startedAt: number,
+    failure?: { error: unknown },
+  ): void {
+    let errorType: EmbeddingErrorType | undefined;
+    if (failure) {
+      errorType = "_OTHER";
+      try {
+        if (isRateLimitError(failure.error)) {
+          errorType = "rate_limit";
+        }
+      } catch {
+        // Counted as `_OTHER`
+      }
+    }
+    recordEmbeddingCall(
+      this.provider,
+      mode,
+      (performance.now() - startedAt) / 1000,
+      textCount,
+      errorType,
+    );
   }
 
   private purgeTokenWindow(now: number): void {
@@ -223,9 +272,13 @@ export class RateLimitedEmbeddings extends Embeddings {
    * Runs an admitted call and settles it. A rate limit re-queues the call.
    */
   private async execute(call: QueuedCall): Promise<void> {
+    const startedAt = performance.now();
     try {
-      call.resolve(await this.embeddings.embedDocuments(call.texts));
+      const vectors = await this.embeddings.embedDocuments(call.texts);
+      this.recordCall("document", call.texts.length, startedAt);
+      call.resolve(vectors);
     } catch (error) {
+      this.recordCall("document", call.texts.length, startedAt, { error });
       try {
         this.handleError(call, error);
       } catch {
@@ -281,6 +334,7 @@ export class RateLimitedEmbeddings extends Embeddings {
     }
 
     call.rateLimitAttempt++;
+    recordEmbeddingRetry(this.provider);
     this.documentQueue.unshift(call);
   }
 
@@ -294,7 +348,15 @@ export class RateLimitedEmbeddings extends Embeddings {
    */
   async embedQuery(text: string): Promise<number[]> {
     this.recordTokens([text], "query");
-    return this.embeddings.embedQuery(text);
+    const startedAt = performance.now();
+    try {
+      const vector = await this.embeddings.embedQuery(text);
+      this.recordCall("query", 1, startedAt);
+      return vector;
+    } catch (error) {
+      this.recordCall("query", 1, startedAt, { error });
+      throw error;
+    }
   }
 
   /**

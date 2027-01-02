@@ -9,6 +9,7 @@ import {
 } from "vitest";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
+import { TestMeterProvider } from "../observability/testMeterProvider";
 import { ScraperService } from "../scraper";
 import {
   PageOutcome,
@@ -29,6 +30,7 @@ import { logger } from "../utils/logger";
 import { PipelineStateError } from "./errors";
 import { interruptedAfterMs, PipelineManager } from "./PipelineManager";
 import {
+  type InternalPipelineJob,
   type InterruptedJobs,
   type PipelineJob,
   PipelineJobStatus,
@@ -1096,6 +1098,198 @@ describe("PipelineManager", () => {
       await expect(manager.waitForJobCompletion("unknown")).rejects.toBeInstanceOf(
         PipelineStateError,
       );
+    });
+  });
+
+  describe("job metrics", () => {
+    let provider: TestMeterProvider;
+
+    beforeEach(() => {
+      provider = new TestMeterProvider();
+      provider.register();
+    });
+
+    afterEach(() => {
+      provider.unregister();
+    });
+
+    /** How many jobs of one kind ended in one status. */
+    function finished(kind: string, status: string): number {
+      return provider.sum("docs_mcp.jobs.finished", {
+        "docs_mcp.job.kind": kind,
+        "docs_mcp.job.status": status,
+      });
+    }
+
+    /** How many durations were recorded for one kind and status. */
+    function timed(kind: string, status: string): number {
+      return provider.of("docs_mcp.jobs.duration", {
+        "docs_mcp.job.kind": kind,
+        "docs_mcp.job.status": status,
+      }).length;
+    }
+
+    it("counts a completed scrape and times it", async () => {
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.waitForJobCompletion(jobId);
+
+      expect(finished("scrape", "completed")).toBe(1);
+      expect(timed("scrape", "completed")).toBe(1);
+    });
+
+    it("counts a failed scrape and times it", async () => {
+      scrape.mockRejectedValue(new Error("fail"));
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await expect(manager.waitForJobCompletion(jobId)).rejects.toThrow("fail");
+
+      expect(finished("scrape", "failed")).toBe(1);
+      expect(timed("scrape", "failed")).toBe(1);
+      expect(finished("scrape", "completed")).toBe(0);
+    });
+
+    it("counts a job cancelled while queued, with no duration since it never started", async () => {
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+
+      await manager.cancelJob(jobId);
+
+      expect(finished("scrape", "cancelled")).toBe(1);
+      expect(timed("scrape", "cancelled")).toBe(0);
+    });
+
+    it("counts a job cancelled while running, with its duration", async () => {
+      holdScrapes();
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await reachStatus(jobId, PipelineJobStatus.RUNNING);
+
+      await manager.cancelJob(jobId);
+      await manager.waitForJobCompletion(jobId);
+
+      expect(finished("scrape", "cancelled")).toBe(1);
+      expect(timed("scrape", "cancelled")).toBe(1);
+    });
+
+    it("counts a refresh under its own kind", async () => {
+      await seedVersion("libA", "1.0", VersionStatus.COMPLETED, {
+        pages: [{ url: `${SOURCE_URL}/page`, depth: 0, etag: null }],
+      });
+      await manager.start();
+
+      const jobId = await manager.enqueueRefreshJob("libA", "1.0");
+      await manager.waitForJobCompletion(jobId);
+
+      expect(finished("refresh", "completed")).toBe(1);
+      expect(timed("refresh", "completed")).toBe(1);
+      expect(finished("scrape", "completed")).toBe(0);
+    });
+
+    it("counts a job once when its final status is set again", async () => {
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.waitForJobCompletion(jobId);
+      // No public path sets a final status twice. The guard is what keeps a
+      // repeat from counting a job again, so this drives the private step.
+      const internals = manager as unknown as {
+        jobMap: Map<string, InternalPipelineJob>;
+        updateJobStatus(
+          job: InternalPipelineJob,
+          status: PipelineJobStatus,
+        ): Promise<void>;
+      };
+      const job = internals.jobMap.get(jobId);
+      if (!job) throw new Error("the job is not tracked");
+
+      await internals.updateJobStatus(job, PipelineJobStatus.COMPLETED);
+
+      expect(finished("scrape", "completed")).toBe(1);
+    });
+
+    it("carries nothing the caller supplied: no library, version or URL", async () => {
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob(
+        "secretlib",
+        "9.9.9",
+        scrapeOptions("secretlib", "9.9.9"),
+      );
+      await manager.waitForJobCompletion(jobId);
+
+      expect(JSON.stringify(provider.measurements)).not.toMatch(
+        /secretlib|9\.9\.9|example\.com/,
+      );
+    });
+
+    it("counts each page under the outcome the scraper reported", async () => {
+      const events = [
+        storedPage("/a"),
+        storedPage("/b"),
+        { ...progress(3, 4), outcome: PageOutcome.Unchanged },
+        { ...progress(4, 4), outcome: PageOutcome.Skipped },
+      ];
+      scrape.mockImplementation(async (_options, onProgress) => {
+        for (const event of events) {
+          await onProgress(event);
+        }
+        return { rejections: [] };
+      });
+      await manager.start();
+
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.waitForJobCompletion(jobId);
+
+      const pages = provider.of("docs_mcp.pages.processed");
+      expect(pages.map((m) => m.attributes)).toEqual([
+        { "docs_mcp.outcome": "stored" },
+        { "docs_mcp.outcome": "stored" },
+        { "docs_mcp.outcome": "unchanged" },
+        { "docs_mcp.outcome": "skipped" },
+      ]);
+      expect(pages.every((m) => m.value === 1)).toBe(true);
+    });
+
+    it("reports queued, running and cancelling jobs to a reader, and stops when the manager stops", async () => {
+      holdScrapes();
+      const jobA = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await manager.enqueueScrapeJob("libB", "1.0", scrapeOptions("libB"));
+      expect(provider.observables.has("docs_mcp.jobs.active")).toBe(false);
+
+      await manager.start();
+      await reachStatus(jobA, PipelineJobStatus.RUNNING);
+
+      // Concurrency is 1 in this suite: one job runs and the other waits
+      const observed = await provider.collect("docs_mcp.jobs.active");
+      expect(observed).toEqual([
+        { value: 1, attributes: { "docs_mcp.job.status": "queued" } },
+        { value: 1, attributes: { "docs_mcp.job.status": "running" } },
+        { value: 0, attributes: { "docs_mcp.job.status": "cancelling" } },
+      ]);
+
+      await manager.stop();
+      expect(await provider.collect("docs_mcp.jobs.active")).toEqual([]);
+    });
+
+    it("counts a job under cancelling from the cancel until it ends", async () => {
+      const write = holdPageWrite();
+      await manager.start();
+      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
+      await write.writing;
+
+      await manager.cancelJob(jobId);
+
+      expect(await provider.collect("docs_mcp.jobs.active")).toEqual([
+        { value: 0, attributes: { "docs_mcp.job.status": "queued" } },
+        { value: 0, attributes: { "docs_mcp.job.status": "running" } },
+        { value: 1, attributes: { "docs_mcp.job.status": "cancelling" } },
+      ]);
+
+      write.release();
+      await manager.waitForJobCompletion(jobId).catch(() => {});
+      expect(await provider.collect("docs_mcp.jobs.active")).toEqual([
+        { value: 0, attributes: { "docs_mcp.job.status": "queued" } },
+        { value: 0, attributes: { "docs_mcp.job.status": "running" } },
+        { value: 0, attributes: { "docs_mcp.job.status": "cancelling" } },
+      ]);
     });
   });
 
