@@ -24,4 +24,21 @@ describe("buildDefaultInstructions", () => {
       for (const phrase of absent) expect.soft(text, mode).not.toContain(phrase);
     }
   });
+
+  it("leaves out the sentences that name a disabled tool", () => {
+    const text = buildDefaultInstructions(false, ["fetch_url", "list_libraries"]);
+
+    expect(text).not.toContain("`fetch_url`");
+    expect(text).not.toContain("`list_libraries`");
+    expect(text).toContain("`search_docs`");
+    expect(text).toContain("`scrape_docs`");
+    expect(text).toContain("`get_job_info`");
+  });
+
+  it("keeps the read-only notice when fetch_url is disabled", () => {
+    const text = buildDefaultInstructions(true, ["fetch_url"]);
+
+    expect(text).toContain("cannot index new documentation");
+    expect(text).not.toContain("`fetch_url`");
+  });
 });

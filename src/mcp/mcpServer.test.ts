@@ -23,14 +23,19 @@ vi.mock("../telemetry", async (importOriginal) => ({
 
 const mockConfig = {
   app: { readOnly: false },
-  server: { name: "docs-mcp-server" },
+  server: { name: "docs-mcp-server", disabledTools: [] },
   scraper: { maxPages: 100, maxDepth: 3 },
 } as unknown as AppConfig;
 
 const mockReadOnlyConfig = {
   app: { readOnly: true },
-  server: { name: "docs-mcp-server" },
+  server: { name: "docs-mcp-server", disabledTools: [] },
   scraper: { maxPages: 100, maxDepth: 3 },
+} as unknown as AppConfig;
+
+const mockDisabledToolsConfig = {
+  ...mockConfig,
+  server: { name: "docs-mcp-server", disabledTools: ["fetch_url"] },
 } as unknown as AppConfig;
 
 const mockTools = {
@@ -442,6 +447,25 @@ describe("MCP tool advertisement over protocol 2026-07-28", () => {
     ]);
   });
 
+  it("leaves disabled tools out of the tool list", async () => {
+    const tools = await listToolsOverTheWire(mockDisabledToolsConfig);
+
+    const names = tools.map((tool) => tool.name);
+    expect(names).not.toContain("fetch_url");
+    expect(names).toContain("search_docs");
+  });
+
+  it("fails at startup when a disabled tool name is unknown", () => {
+    const config = {
+      ...mockConfig,
+      server: { name: "docs-mcp-server", disabledTools: ["fetch_url", "no_such_tool"] },
+    } as unknown as AppConfig;
+
+    expect(() => createMcpServerFactory(mockTools, config)).toThrow(
+      /server\.disabledTools names unknown tool: "no_such_tool".*fetch_url/,
+    );
+  });
+
   it("advertises pattern arguments as a string or an array of strings", async () => {
     const tools = await listToolsOverTheWire(mockConfig);
     const scrape = tools.find((tool) => tool.name === "scrape_docs");
@@ -478,6 +502,7 @@ describe("MCP Server instructions", () => {
   it.each([
     { mode: "normal", config: mockConfig },
     { mode: "read-only", config: mockReadOnlyConfig },
+    { mode: "normal with a disabled tool", config: mockDisabledToolsConfig },
   ])(
     "names only registered tools in the built-in instructions ($mode mode)",
     async ({ config }) => {

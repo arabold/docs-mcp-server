@@ -85,6 +85,7 @@ Boolean settings read `false`, `0`, `no`, `off` and an empty value as false, and
 ```bash
 export DOCS_MCP_SCRAPER_SECURITY_NETWORK_ALLOWED_HOSTS='["docs.internal.example","wiki.corp.local"]'
 export DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS='["$DOCUMENTS", "/srv/docs"]'
+export DOCS_MCP_SERVER_DISABLED_TOOLS='["fetch_url"]'
 ```
 
 `scraper.gitea.hosts` also takes hosts separated by commas: `DOCS_MCP_SCRAPER_GITEA_HOSTS=git.example.org,forge.example.org`. `scraper.gitea.tokens` maps hosts to environment variable names, written in upper case, such as `GITEA_TOKEN`. Its environment variable takes a JSON object or `host=ENV_NAME` pairs separated by commas: `DOCS_MCP_SCRAPER_GITEA_TOKENS=git.example.org=GITEA_TOKEN,forge.example.org=FORGE_TOKEN`.
@@ -205,6 +206,7 @@ Settings for the HTTP server and the MCP endpoint.
 | `title` | - | Human-readable server title reported to MCP clients alongside `name`. Clients that support it display the title; others fall back to `name`. The same name labels the server in the OAuth protected resource metadata when authentication is enabled. |
 | `instructions` | built-in | Instructions text sent to MCP clients during initialization. Clients inject it into the model's context, so use it to describe what this server indexes and how to use it. When neither `instructions` nor `instructionsFile` is set, the server sends built-in instructions that explain how its tools work together; configured text replaces them entirely. Mutually exclusive with `instructionsFile`. |
 | `instructionsFile` | - | Path to a file whose contents are used as `instructions`. Use an absolute path: relative paths resolve against the working directory, which is often unpredictable when a desktop client launches the server over stdio. Read once at startup; a missing or unreadable file fails startup. Setting both `instructions` and `instructionsFile` also fails startup. |
+| `disabledTools` | `[]` | MCP tools not to register, such as `["fetch_url"]` on an isolated network where it cannot reach anything. A disabled tool is left out of `tools/list`, and the built-in instructions stop mentioning it. Startup fails when an entry names no tool. This only hides tools from MCP clients: the web interface and the API still offer scraping and removing, so it does not replace `app.readOnly`. |
 | `protocol` | `auto` | `stdio`, `http` or `auto`, for the default command and `mcp`. `auto` selects stdio when neither stdin nor stdout is a terminal, as when an MCP client starts the server, and HTTP otherwise. |
 | `host` | `127.0.0.1` | Host interface to bind to. Use `0.0.0.0` to listen on all IPv4 interfaces. |
 | `publicUrl` | - | The URL clients use to reach the server, optionally with a path, such as `https://example.com/docs`. Every advertised URL derives from it, and the server serves its routes under the path. Required when authentication is enabled. See [Reverse Proxy Deployment](../infrastructure/reverse-proxy.md). |
