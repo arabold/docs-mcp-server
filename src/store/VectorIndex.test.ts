@@ -27,6 +27,7 @@ import {
   EmbeddingModelChangedError,
   StoreError,
 } from "./errors";
+import { QUERY_EMBEDDING_CACHE_SIZE } from "./VectorIndex";
 
 const mockEmbeddingDimension = vi.hoisted(() => ({ value: 1536 }));
 const mockEmbeddingCalls = vi.hoisted(() => ({ query: 0, documents: 0 }));
@@ -578,6 +579,58 @@ describe("VectorIndex - Batch Processing and Retry", () => {
       await expect(embedQuery("reverse proxy")).rejects.toThrow("429 Too Many Requests");
       await expect(embedQuery("reverse proxy")).resolves.toHaveLength(1536);
       expect(queryEmbeddings).toHaveBeenCalledTimes(2);
+    });
+
+    it("embeds each of several queries once when searches over several libraries run at the same time", async () => {
+      const queries = ["reverse proxy", "cache control", "rate limit"];
+      const libraries = 5;
+
+      // Interleaved like concurrent searches: each library asks for each query.
+      const vectors = await Promise.all(
+        Array.from({ length: libraries }, () =>
+          queries.map((query) => embedQuery(query)),
+        ).flat(),
+      );
+
+      expect(queryEmbeddings).toHaveBeenCalledTimes(queries.length);
+      expect(vectors).toHaveLength(libraries * queries.length);
+    });
+
+    it("does not keep a failed request when another query is asked meanwhile", async () => {
+      queryEmbeddings.mockRejectedValueOnce(new Error("429 Too Many Requests"));
+
+      const failed = embedQuery("reverse proxy");
+      const other = embedQuery("cache control");
+
+      await expect(failed).rejects.toThrow("429 Too Many Requests");
+      await other;
+      await embedQuery("reverse proxy");
+      await embedQuery("cache control");
+
+      // reverse proxy (failed), cache control, reverse proxy again; cache control stays cached.
+      expect(queryEmbeddings).toHaveBeenCalledTimes(3);
+    });
+
+    it("drops the least recently used query once the cache is full", async () => {
+      const queries = Array.from(
+        { length: QUERY_EMBEDDING_CACHE_SIZE + 1 },
+        (_, index) => `query ${index}`,
+      );
+      for (const query of queries.slice(0, QUERY_EMBEDDING_CACHE_SIZE)) {
+        await embedQuery(query);
+      }
+      // Using the oldest query again makes the second one the least recently used.
+      await embedQuery(queries[0]);
+      expect(queryEmbeddings).toHaveBeenCalledTimes(QUERY_EMBEDDING_CACHE_SIZE);
+
+      await embedQuery(queries[QUERY_EMBEDDING_CACHE_SIZE]);
+      expect(queryEmbeddings).toHaveBeenCalledTimes(QUERY_EMBEDDING_CACHE_SIZE + 1);
+
+      await embedQuery(queries[0]);
+      expect(queryEmbeddings).toHaveBeenCalledTimes(QUERY_EMBEDDING_CACHE_SIZE + 1);
+
+      await embedQuery(queries[1]);
+      expect(queryEmbeddings).toHaveBeenCalledTimes(QUERY_EMBEDDING_CACHE_SIZE + 2);
     });
   });
 

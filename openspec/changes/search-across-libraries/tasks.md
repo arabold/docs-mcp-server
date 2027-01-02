@@ -10,7 +10,7 @@
 - [x] 1.6 Make `library` optional and add `perLibrary` to `search_docs`, the CLI `search` and the web API `searchDocs`; pass the `search` settings to `SearchTool`
 - [x] 1.7 Name the library of each result in the `search_docs` output
 - [x] 1.8 Leave out a library that has nothing to search, also through a remote worker: map missing library and version to `NOT_FOUND` in the data router
-- [x] 1.9 Embed the query once per search: `VectorIndex.embedQuery` remembers the last query
+- [x] 1.9 Embed the query once per search: `VectorIndex.embedQuery` remembers the last 20 queries
 
 ## 2. Tests
 

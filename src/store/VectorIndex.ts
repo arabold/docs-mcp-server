@@ -28,6 +28,13 @@ import {
 const MIN_TRUNCATED_EMBEDDING_CHARS = 256;
 
 /**
+ * How many recent query embeddings {@link VectorIndex.embedQuery} keeps. Searches
+ * that run at the same time push each other out of a smaller cache and embed the
+ * same query again; 20 covers the queries of a busy server at a few vectors each.
+ */
+export const QUERY_EMBEDDING_CACHE_SIZE = 20;
+
+/**
  * Builds the text a chunk is embedded from: a header naming the page and the
  * section, followed by the chunk's content.
  *
@@ -81,12 +88,15 @@ export class VectorIndex {
   private dbDimension: number;
   private modelDimension: number | null = null;
   private vectorSearchEnabled = false;
-  /** The last query embedded, so a search over several libraries embeds it once. */
-  private lastQuery: {
-    embeddings: Embeddings;
-    query: string;
-    vector: Promise<number[]>;
-  } | null = null;
+  /**
+   * The most recent query embeddings by query text, oldest first, so a search over
+   * several libraries, or several searches at once, embed each query once. Holds
+   * at most {@link QUERY_EMBEDDING_CACHE_SIZE} entries.
+   */
+  private readonly queryCache = new Map<
+    string,
+    { embeddings: Embeddings; vector: Promise<number[]> }
+  >();
 
   /**
    * Creates a vector-index manager bound to an open SQLite database.
@@ -511,8 +521,10 @@ export class VectorIndex {
 
   /**
    * Embeds a search query string and pads it to the database vector dimension.
-   * The last query is remembered, so searching several libraries for the same
-   * text costs one embedding request; a failed request is not remembered.
+   * The last {@link QUERY_EMBEDDING_CACHE_SIZE} queries are remembered, and a query
+   * that is already being embedded is shared, so searching several libraries for
+   * the same text, or running several searches at once, costs one embedding request
+   * per query. A failed request is not remembered.
    *
    * @param query - User search query.
    * @returns Padded embedding vector.
@@ -522,18 +534,30 @@ export class VectorIndex {
     if (!this.vectorSearchEnabled || embeddings === null) {
       throw new StoreError("Embeddings are not initialized");
     }
-    let last = this.lastQuery;
-    if (last?.embeddings !== embeddings || last.query !== query) {
+    let entry = this.queryCache.get(query);
+    if (entry?.embeddings === embeddings) {
+      // Move to the newest position.
+      this.queryCache.delete(query);
+      this.queryCache.set(query, entry);
+    } else {
       const vector = embeddings.embedQuery(query).then((raw) => this.padVector(raw));
-      last = { embeddings, query, vector };
-      this.lastQuery = last;
+      const created = { embeddings, vector };
+      entry = created;
+      this.queryCache.delete(query);
+      this.queryCache.set(query, created);
+      if (this.queryCache.size > QUERY_EMBEDDING_CACHE_SIZE) {
+        const oldest = this.queryCache.keys().next();
+        if (!oldest.done) {
+          this.queryCache.delete(oldest.value);
+        }
+      }
       vector.catch(() => {
-        if (this.lastQuery === last) {
-          this.lastQuery = null;
+        if (this.queryCache.get(query) === created) {
+          this.queryCache.delete(query);
         }
       });
     }
-    return [...(await last.vector)];
+    return [...(await entry.vector)];
   }
 
   /**

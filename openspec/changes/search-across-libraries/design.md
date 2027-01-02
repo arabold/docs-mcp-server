@@ -74,7 +74,7 @@ A remote worker reports the same errors as a tRPC `NOT_FOUND`, which loses the s
 
 ### One query embedding per search, libraries searched in sequence
 
-Each library goes through `searchStore`. `VectorIndex.embedQuery` remembers the last query it embedded, with the embedding client it used, and shares the pending request, so a search over N libraries makes one embedding request and every library ranks with the same vector. A failed request is forgotten, so the next call asks again. Libraries are searched one after another, which keeps the single-library path untouched and the order deterministic. Over a remote worker each library still costs a few round trips.
+Each library goes through `searchStore`. `VectorIndex.embedQuery` remembers the last 20 queries it embedded, each with the embedding client it used, and shares the pending request, so a search over N libraries makes one embedding request and every library ranks with the same vector. Searches that run at the same time do not push each other's queries out. A failed request is forgotten, so the next call asks again. Libraries are searched one after another, which keeps the single-library path untouched and the order deterministic. Over a remote worker each library still costs a few round trips.
 
 ### The weights reach `SearchTool` by its constructor
 
@@ -91,7 +91,7 @@ Each library goes through `searchStore`. `VectorIndex.embedQuery` remembers the 
 ```
 src/store/
 ~   documentSearch.ts              # exports calculateRRF; returns vec_score and fts_score
-~   VectorIndex.ts                 # embedQuery remembers the last query
+~   VectorIndex.ts                 # embedQuery remembers the last 20 queries
 ~   trpc/router.ts                 # findBestVersion, validateLibraryExists: missing library or version -> NOT_FOUND
 ~   DocumentRetrieverService.ts    # result takes vecScore and ftsScore from its best chunk
 ~   types.ts                       # DbChunkRank and StoreSearchResult carry the scores; result has library

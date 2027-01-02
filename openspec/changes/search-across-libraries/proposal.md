@@ -26,7 +26,7 @@ The obvious merge, sorting every library's results by `score`, does not work. `s
 - `src/tools/libraryPattern.ts` (new): resolves the `library` argument to library names.
 - `src/tools/rankMergedResults.ts` (new): the cross-library ranking.
 - `src/store/documentSearch.ts`, `src/store/DocumentRetrieverService.ts`, `src/store/types.ts`: the absolute scores reach the result; `calculateRRF` is exported for the merge.
-- `src/store/VectorIndex.ts`: remembers the last query embedding, so one search embeds its query once.
+- `src/store/VectorIndex.ts`: remembers the last 20 query embeddings, so one search, or several at once, embeds each query once.
 - `src/store/trpc/router.ts`: `findBestVersion` and `validateLibraryExists` answer a missing library or version with `NOT_FOUND`.
 - `src/mcp/mcpServer.ts`, `src/cli/commands/search.ts`, `src/services/appRouter.ts` and the code that wires the `search` settings to `SearchTool`: the new arguments.
 - `docs/guides/mcp-clients.md`, `docs/guides/basic-usage.md`, `docs/concepts/data-storage.md`, `ARCHITECTURE.md`, `README.md`, `skills/docs-search/SKILL.md`, `docs/admin-ui-backlog.md`: the new arguments and ranking.
