@@ -325,4 +325,64 @@ describe("selectPageLines", () => {
     expect(selection.blocks).toEqual([{ startLine: 2, endLine: 3 }]);
     expect(JSON.stringify(selection)).not.toContain("row");
   });
+
+  describe("contains through Markdown escapes", () => {
+    /** The numbers of the lines that `contains` selects, without context. */
+    function matched(text: string, contains: string): number[] {
+      const { selection } = selectPageLines(text, { contains, contextLines: 0 });
+      return selection.blocks.map((block) => block.startLine);
+    }
+
+    it("finds MY_API_KEY in a line stored as MY\\_API\\_KEY and returns the stored line", () => {
+      const { content, selection } = selectPageLines(
+        "intro\nSet MY\\_API\\_KEY first\n",
+        {
+          contains: "MY_API_KEY",
+          contextLines: 0,
+        },
+      );
+
+      expect(content).toBe("> Lines 2-2\n2: Set MY\\_API\\_KEY first");
+      expect(selection.matchCount).toBe(1);
+    });
+
+    it.each([
+      ["a*b", "x a\\*b y"],
+      ["[link]", "see \\[link\\] here"],
+      ["foo_bar()", "call foo\\_bar\\(\\) now"],
+    ])("finds %s in its escaped form", (search, stored) => {
+      expect(matched(`first\n${stored}\n`, search)).toEqual([2]);
+    });
+
+    it("still finds the escaped form typed as stored", () => {
+      expect(matched("Set MY\\_API\\_KEY first\n", "MY\\_API\\_KEY")).toEqual([1]);
+    });
+
+    it("reads a doubled backslash in a stored line as one backslash", () => {
+      expect(matched("path C:\\\\temp\n", "C:\\temp")).toEqual([1]);
+    });
+
+    it("ignores case in both forms", () => {
+      expect(matched("set my\\_api\\_key\n", "MY_API_KEY")).toEqual([1]);
+    });
+
+    it("does not treat a backslash before a letter as an escape", () => {
+      expect(matched("a\\nb\n", "anb")).toEqual([]);
+      expect(matched("a\\nb\n", "a\\nb")).toEqual([1]);
+    });
+
+    it("behaves as before for lines without escapes", () => {
+      expect(matched("plain text\nMY_API_KEY\nother\n", "my_api_key")).toEqual([2]);
+      expect(matched("plain text\n", "missing")).toEqual([]);
+    });
+
+    it("counts a line once when both forms match", () => {
+      const { selection } = selectPageLines("a\\_b a_b\nnone\n", {
+        contains: "a_b",
+        contextLines: 0,
+      });
+
+      expect(selection.matchCount).toBe(1);
+    });
+  });
 });

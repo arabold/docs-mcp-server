@@ -334,7 +334,7 @@ function createToolInputSchemas(config: AppConfig) {
         .min(1)
         .optional()
         .describe(
-          "Only return lines that contain this text, ignoring case, with context. Combine with lineStart and lineEnd to search a range.",
+          "Only return lines that contain this text, ignoring case, with context. Markdown backslash escapes in the stored text are ignored, so MY_API_KEY finds MY\\_API\\_KEY. Combine with lineStart and lineEnd to search a range.",
         ),
       contextLines: z
         .number()

@@ -11,8 +11,8 @@
 
 ## 2. Tests
 
-- [x] 2.1 Line selection: range, clamped end, start past the end, context, merged windows, restricted range, case, text with regular expression characters, more than 500 matches, budget with several blocks, a first line longer than the budget cut at it (single-line script included), continuation, `\r\n`
-- [x] 2.2 `getPageContent`: source page, `lineEnd` alone, Markdown page, single-line script cut at `maxChars`, unchanged result without line options
+- [x] 2.1 Line selection: range, clamped end, start past the end, context, merged windows, restricted range, case, text with regular expression characters, Markdown backslash escapes, more than 500 matches, budget with several blocks, a first line longer than the budget cut at it (single-line script included), continuation, `\r\n`
+- [x] 2.2 `getPageContent`: source page, `lineEnd` alone, Markdown page, a match through stored escapes, single-line script cut at `maxChars`, unchanged result without line options
 - [x] 2.3 Router: bounds, valid options reach the service
 - [x] 2.4 `ReadPageTool`: `startChunk` with a line option, `contextLines` without `contains`
 - [x] 2.5 MCP responses: range with continuation, `lineEnd` passed on and repeated in the continuation, text search blocks, a match count above 500, no match, a cut first line, start past the end, no line options sent by default

@@ -18,7 +18,7 @@
 - **THEN** the response SHALL say that line 50 is past the end of the page and that the page has 10 lines, and SHALL NOT be an error
 
 ### Requirement: Filter a page by text
-When `contains` is given, `read_page` SHALL return the lines that contain that text, ignoring case, with `contextLines` lines around each, in blocks that name their line range, and SHALL state the match count. `contains` SHALL be a plain non-empty text. `contextLines` SHALL be 0 to 20 (default 2) and only valid with `contains`. `lineStart` and `lineEnd` SHALL restrict the search.
+When `contains` is given, `read_page` SHALL return the lines that contain that text, ignoring case and Markdown backslash escapes in the stored line, with `contextLines` lines around each, in blocks that name their line range, and SHALL state the match count. `contains` SHALL be a plain non-empty text. `contextLines` SHALL be 0 to 20 (default 2) and only valid with `contains`. `lineStart` and `lineEnd` SHALL restrict the search.
 
 #### Scenario: Match with default context
 - **WHEN** only line 5 of a 10-line page contains the text and `contextLines` is not given
@@ -43,6 +43,11 @@ When `contains` is given, `read_page` SHALL return the lines that contain that t
 #### Scenario: Code is found literally
 - **WHEN** a caller searches for `foo(bar)`, `items[0]` or `a|b`
 - **THEN** only lines that contain that exact text, ignoring case, SHALL match
+
+#### Scenario: Markdown escapes in stored text are ignored
+- **WHEN** a stored line is `Set MY\_API\_KEY first` and a caller searches for `MY_API_KEY`
+- **THEN** the line SHALL match and SHALL be returned as stored, with its escapes
+- **AND** a search for `MY\_API\_KEY` SHALL match it too, and a line SHALL count once when both forms match
 
 #### Scenario: Many matches
 - **WHEN** more than 500 lines contain the text

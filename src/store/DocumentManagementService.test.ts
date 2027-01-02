@@ -935,6 +935,18 @@ describe("DocumentManagementService", () => {
       expect(result.lines).toMatchObject({ totalLines: 6, matchCount: 1 });
     });
 
+    it("finds text in a Markdown page through the escapes of its stored lines", async () => {
+      await addPageToRead("https://x.dev/env", ["# Setup", "Set MY\\_API\\_KEY first"]);
+
+      const result = await docService.getPageContent(library, "1.0.0", "/env", {
+        contains: "MY_API_KEY",
+        contextLines: 0,
+      });
+
+      expect(result.content).toBe("> Lines 3-3\n3: Set MY\\_API\\_KEY first");
+      expect(result.lines).toMatchObject({ matchCount: 1 });
+    });
+
     it("cuts a minified script that is one line at maxChars in line mode", async () => {
       const minified = `!function(){${"a=1;".repeat(2000)}}();`;
       await addPageToRead(

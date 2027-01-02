@@ -27,7 +27,7 @@ export interface SelectPageLinesOptions {
   lineStart?: number;
   /** Last line to read, inclusive (default: the last line). */
   lineEnd?: number;
-  /** Selects the lines that contain this text, with their context, instead of the whole range. Compared without regard to case. */
+  /** Selects the lines that contain this text, with their context, instead of the whole range. Compared without regard to case, and also against each line with its Markdown backslash escapes removed. */
   contains?: string;
   /** Lines of context before and after each match. */
   contextLines: number;
@@ -68,8 +68,23 @@ function blockHeader(
     : `> Lines ${startLine}-${endLine} of ${totalLines}`;
 }
 
+/** A Markdown backslash escape: a backslash before an ASCII punctuation character. */
+const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~])/g;
+
 /**
- * Finds the lines of `lines` between `start` and `end` that contain `needle`.
+ * Removes Markdown backslash escapes from a line: a backslash followed by an
+ * ASCII punctuation character becomes that character, so `MY\_API\_KEY` reads
+ * `MY_API_KEY` and `\\` reads `\`. Any other backslash stays.
+ */
+function removeMarkdownEscapes(line: string): string {
+  return line.replace(MARKDOWN_ESCAPE, "$1");
+}
+
+/**
+ * Finds the lines of `lines` between `start` and `end` that contain `needle`,
+ * as stored or with their Markdown escapes removed. Stored Markdown escapes
+ * punctuation, so a text typed as `MY_API_KEY` is stored as `MY\_API\_KEY`.
+ * Each line counts once, whichever form matches.
  *
  * @param needle The search text, already lower-cased.
  * @returns The numbers of the matching lines.
@@ -82,7 +97,10 @@ function findMatches(
 ): number[] {
   const matchLines: number[] = [];
   for (let line = start; line <= end; line++) {
-    if (lines[line - 1].toLowerCase().includes(needle)) matchLines.push(line);
+    const text = lines[line - 1].toLowerCase();
+    if (text.includes(needle) || removeMarkdownEscapes(text).includes(needle)) {
+      matchLines.push(line);
+    }
   }
   return matchLines;
 }
