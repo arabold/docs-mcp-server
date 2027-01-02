@@ -72,7 +72,15 @@ describe("fenceState", () => {
       length: 4,
     });
     expect(parseFenceOpener("~~~")).toEqual({ prefix: "", delimiter: "~", length: 3 });
+    // The fence of a code block that comes first in a list item.
+    expect(parseFenceOpener("> 10. - ```ts")).toEqual({
+      prefix: ">       ",
+      delimiter: "`",
+      length: 3,
+    });
     expect(parseFenceOpener("`` not a fence")).toBeNull();
+    // Inline code: the text after a backtick fence cannot contain a backtick.
+    expect(parseFenceOpener("``` `a` and ``b`` ```")).toBeNull();
   });
 
   it("fenceFor returns a fence that no line of the code closes", () => {

@@ -82,4 +82,14 @@ describe("ListContentSplitter", () => {
       expect(fences % 2).toBe(0);
     }
   });
+
+  it("ends an unclosed fence with the list item it is in", async () => {
+    const list = ["- One", "    ```", "    - code", "- Two", "- Three", "- Four"].join(
+      "\n",
+    );
+
+    const chunks = await new ListContentSplitter({ chunkSize: 26 }).split(list);
+
+    expect(chunks).toEqual(["- One\n    ```\n    - code", "- Two\n- Three\n- Four"]);
+  });
 });

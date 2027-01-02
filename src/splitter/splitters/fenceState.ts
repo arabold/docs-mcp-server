@@ -19,11 +19,22 @@
 // treat the literal ``` / ~~~ as a fence. For our balance invariant we
 // recognise any leading indentation/blockquote-prefix combination.
 const FENCE_PREFIX = "[ \\t]*(?:>[ \\t]*)*";
-const FENCE_OPENER = new RegExp(`^(${FENCE_PREFIX})(\`{3,}|~{3,})`);
+const BACKTICK_RUN = new RegExp(`^${FENCE_PREFIX}(\`{3,})`);
+
+// An opener can also follow the marker of a list item that starts with a code
+// block, as in "1.  ```sh". A closing fence cannot. The text after a backtick
+// fence has no backtick, or the line is inline code.
+const LIST_MARKER = "(?:[-*+]|\\d+[.)])(?=[ \\t])";
+const FENCE_OPENER = new RegExp(
+  `^([ \\t]*(?:(?:>|${LIST_MARKER})[ \\t]*)*)(\`{3,}(?=[^\`]*$)|~{3,})`,
+);
 
 /** A fence opener read from a single line. */
 export interface FenceOpener {
-  /** Indentation and blockquote markers before the fence characters. */
+  /**
+   * Indentation and blockquote markers before the fence characters. List markers
+   * are replaced with spaces, which is how the lines after the opener start.
+   */
   prefix: string;
   /** The fence character, a backtick or a tilde. */
   delimiter: string;
@@ -40,7 +51,11 @@ export interface FenceOpener {
 export function parseFenceOpener(line: string): FenceOpener | null {
   const match = FENCE_OPENER.exec(line);
   if (!match) return null;
-  return { prefix: match[1], delimiter: match[2][0], length: match[2].length };
+  return {
+    prefix: match[1].replace(/[^>\s]/g, " "),
+    delimiter: match[2][0],
+    length: match[2].length,
+  };
 }
 
 /**
@@ -54,9 +69,9 @@ export function parseFenceOpener(line: string): FenceOpener | null {
 export function fenceFor(code: string): string {
   let length = 3;
   for (const line of code.split("\n")) {
-    const inner = parseFenceOpener(line);
-    if (inner?.delimiter === "`" && inner.length >= length) {
-      length = inner.length + 1;
+    const inner = BACKTICK_RUN.exec(line);
+    if (inner && inner[1].length >= length) {
+      length = inner[1].length + 1;
     }
   }
   return "`".repeat(length);
@@ -70,6 +85,14 @@ function closingFencePattern(opener: FenceOpener): RegExp {
   return new RegExp(`^${FENCE_PREFIX}\\${opener.delimiter}{${opener.length},}[ \\t]*$`);
 }
 
+/** The fence a `FenceTracker` is inside of. */
+interface OpenFence {
+  /** Matches the line that closes the fence. */
+  closer: RegExp;
+  /** Number of characters before the fence on its opener line. */
+  indent: number;
+}
+
 /**
  * Follows fence state across consecutive pieces of one text.
  *
@@ -78,9 +101,13 @@ function closingFencePattern(opener: FenceOpener): RegExp {
  * unclosed fence linear instead of quadratic.
  */
 export class FenceTracker {
-  /** Matches the line that closes the open fence, or null while none is open. */
-  private closer: RegExp | null = null;
+  private openFence: OpenFence | null = null;
   private partialLine = "";
+
+  /** How far the open fence is indented, or null while none is open. */
+  get indent(): number | null {
+    return this.openFence?.indent ?? null;
+  }
 
   /**
    * Adds the next piece of the text.
@@ -91,7 +118,7 @@ export class FenceTracker {
     const lines = `${this.partialLine}${text}`.split("\n");
     this.partialLine = lines.pop() ?? "";
     for (const line of lines) {
-      this.closer = this.next(this.closer, line);
+      this.openFence = this.next(this.openFence, line);
     }
   }
 
@@ -102,18 +129,20 @@ export class FenceTracker {
    * @returns True when a fence is open at the end of the text.
    */
   isOpen(): boolean {
-    const closer = this.partialLine
-      ? this.next(this.closer, this.partialLine)
-      : this.closer;
-    return closer !== null;
+    const openFence = this.partialLine
+      ? this.next(this.openFence, this.partialLine)
+      : this.openFence;
+    return openFence !== null;
   }
 
-  private next(closer: RegExp | null, line: string): RegExp | null {
-    if (closer === null) {
+  private next(openFence: OpenFence | null, line: string): OpenFence | null {
+    if (openFence === null) {
       const opener = parseFenceOpener(line);
-      return opener ? closingFencePattern(opener) : null;
+      return opener
+        ? { closer: closingFencePattern(opener), indent: opener.prefix.length }
+        : null;
     }
-    return closer.test(line) ? null : closer;
+    return openFence.closer.test(line) ? null : openFence;
   }
 }
 
