@@ -59,6 +59,83 @@ describe("ReadPageTool", () => {
     expect(mockDocService.getPageContent).not.toHaveBeenCalled();
   });
 
+  it("rejects a startChunk above 0 together with a line option and names both", async () => {
+    const cases: Array<{ label: string; input: Partial<ReadPageToolOptions> }> = [
+      { label: "lineStart", input: { lineStart: 1 } },
+      { label: "lineEnd", input: { lineEnd: 5 } },
+      { label: "contains", input: { contains: "hook" } },
+    ];
+
+    for (const { label, input } of cases) {
+      await expect
+        .soft(
+          tool.execute({ library: "react", pathOrUrl: "/docs", startChunk: 2, ...input }),
+          label,
+        )
+        .rejects.toThrow(/startChunk.*(lineStart|contains)/);
+    }
+    expect(mockDocService.getPageContent).not.toHaveBeenCalled();
+  });
+
+  it("accepts startChunk 0 with a line option", async () => {
+    await tool.execute({
+      library: "react",
+      pathOrUrl: "/docs",
+      startChunk: 0,
+      lineStart: 3,
+    });
+
+    expect(mockDocService.getPageContent).toHaveBeenCalledOnce();
+  });
+
+  it("rejects contextLines without contains and out-of-range line options", async () => {
+    const cases: Array<{ label: string; input: Partial<ReadPageToolOptions> }> = [
+      { label: "contextLines without contains", input: { contextLines: 2 } },
+      { label: "contextLines 21", input: { contains: "a", contextLines: 21 } },
+      { label: "negative contextLines", input: { contains: "a", contextLines: -1 } },
+      { label: "lineStart 0", input: { lineStart: 0 } },
+      { label: "fractional lineEnd", input: { lineEnd: 2.5 } },
+      { label: "lineEnd below lineStart", input: { lineStart: 5, lineEnd: 4 } },
+      { label: "empty contains", input: { contains: "" } },
+    ];
+
+    for (const { label, input } of cases) {
+      await expect
+        .soft(tool.execute({ library: "react", pathOrUrl: "/docs", ...input }), label)
+        .rejects.toThrow(ValidationError);
+    }
+    await expect(
+      tool.execute({ library: "react", pathOrUrl: "/docs", contextLines: 2 }),
+    ).rejects.toThrow(/contextLines.*contains/);
+    expect(mockDocService.getPageContent).not.toHaveBeenCalled();
+  });
+
+  it("hands the store the line options", async () => {
+    await tool.execute({
+      library: "react",
+      pathOrUrl: "/docs",
+      lineStart: 10,
+      lineEnd: 20,
+      contains: "use(foo)[0]|x",
+      contextLines: 1,
+      maxChars: 500,
+    });
+
+    expect(mockDocService.getPageContent).toHaveBeenLastCalledWith(
+      "react",
+      undefined,
+      "/docs",
+      {
+        startChunk: undefined,
+        maxChars: 500,
+        lineStart: 10,
+        lineEnd: 20,
+        contains: "use(foo)[0]|x",
+        contextLines: 1,
+      },
+    );
+  });
+
   it("hands the store the cleaned path and the reading options", async () => {
     const noOptions = { startChunk: undefined, maxChars: undefined };
     const cases: Array<{

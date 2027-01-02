@@ -11,6 +11,7 @@ import {
   LibraryBusyError,
   LibraryNotFoundInStoreError,
 } from "../errors";
+import { MAX_CONTEXT_LINES } from "../pageLines";
 import type {
   DbVersionWithLibrary,
   EmbeddingConfigInfo,
@@ -141,7 +142,30 @@ export function createDataRouter(trpc: unknown) {
             .object({
               startChunk: z.number().int().nonnegative().optional(),
               maxChars: z.number().positive().optional(),
+              lineStart: z.number().int().min(1).optional(),
+              lineEnd: z.number().int().min(1).optional(),
+              contains: z.string().min(1).optional(),
+              contextLines: z.number().int().min(0).max(MAX_CONTEXT_LINES).optional(),
             })
+            .refine(
+              (options) =>
+                options.lineStart === undefined ||
+                options.lineEnd === undefined ||
+                options.lineEnd >= options.lineStart,
+              "lineEnd must not be less than lineStart",
+            )
+            .refine(
+              (options) => options.contextLines === undefined || options.contains,
+              "contextLines requires contains",
+            )
+            .refine(
+              (options) =>
+                !options.startChunk ||
+                (options.lineStart === undefined &&
+                  options.lineEnd === undefined &&
+                  options.contains === undefined),
+              "startChunk cannot be combined with lineStart, lineEnd or contains",
+            )
             .optional(),
         }),
       )

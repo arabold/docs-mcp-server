@@ -31,6 +31,7 @@ import {
   StoreError,
   VersionNotFoundInStoreError,
 } from "./errors";
+import { DEFAULT_CONTEXT_LINES, selectPageLines } from "./pageLines";
 import type {
   ActivityHistory,
   CompactResult,
@@ -1039,10 +1040,15 @@ export class DocumentManagementService {
    * so the content never ends inside a code block; `nextChunk` tells the caller
    * where to continue.
    *
+   * With `lineStart`, `lineEnd` or `contains`, the page is read by line instead:
+   * all chunks are assembled once, and `content` holds the numbered lines that
+   * were selected, with the selection itself in `lines`.
+   *
    * @param library Library name.
    * @param version Version or version range, resolved like `findBestVersion`.
    * @param pathOrUrl Page URL or path.
-   * @param options `startChunk` to continue reading, `maxChars` to bound the size.
+   * @param options `startChunk` to continue reading, `maxChars` to bound the size;
+   *   `lineStart`, `lineEnd`, `contains` and `contextLines` to read by line.
    * @returns The assembled window and its position within the page.
    * @throws PageNotFoundInStoreError when no page matches, with similar pages as suggestions.
    * @throws AmbiguousPageInStoreError when a path matches more than one page.
@@ -1058,6 +1064,30 @@ export class DocumentManagementService {
     const chunks = await this.store.findChunksByUrl(library, resolved.version, url);
     const contentType = chunks[0]?.content_type ?? null;
     const strategy = createContentAssemblyStrategy(contentType, this.appConfig);
+
+    if (
+      options.lineStart !== undefined ||
+      options.lineEnd !== undefined ||
+      options.contains !== undefined
+    ) {
+      const { content, selection } = selectPageLines(strategy.assembleContent(chunks), {
+        lineStart: options.lineStart,
+        lineEnd: options.lineEnd,
+        contains: options.contains,
+        contextLines: options.contextLines ?? DEFAULT_CONTEXT_LINES,
+        maxChars: options.maxChars,
+      });
+      return {
+        url,
+        title: chunks[0]?.title ?? null,
+        contentType,
+        content,
+        startChunk: 0,
+        totalChunks: chunks.length,
+        nextChunk: null,
+        lines: selection,
+      };
+    }
 
     const startChunk = options.startChunk ?? 0;
     const maxChars = options.maxChars ?? Number.POSITIVE_INFINITY;

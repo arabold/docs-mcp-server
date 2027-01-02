@@ -2,7 +2,8 @@ import fs from "node:fs";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { PipelineJobStatus } from "../pipeline/types";
-import { libraryNamesMatch } from "../store/types";
+import { MAX_CONTEXT_LINES } from "../store/pageLines";
+import { libraryNamesMatch, type PageLineSelection } from "../store/types";
 import {
   extractHostname,
   extractProtocol,
@@ -118,6 +119,81 @@ function decodeUriVariable(value: string | string[]): string {
   } catch {
     return raw;
   }
+}
+
+/** The line options of a `read_page` call, as the caller sent them. */
+interface LineReadRequest {
+  lineStart?: number;
+  lineEnd?: number;
+  contains?: string;
+  contextLines?: number;
+}
+
+/**
+ * Words the call that continues a cut line read. The options the caller set
+ * are repeated, so following the hint literally keeps the selection.
+ * @param request The line options the caller sent.
+ * @param nextLine The `lineStart` to continue from.
+ */
+function describeContinuation(request: LineReadRequest, nextLine: number): string {
+  const parts: string[] = [];
+  if (request.contains !== undefined) parts.push("the same contains text");
+  if (request.contextLines !== undefined) {
+    parts.push(`contextLines: ${request.contextLines}`);
+  }
+  if (request.lineEnd !== undefined) parts.push(`lineEnd: ${request.lineEnd}`);
+  parts.push(`lineStart: ${nextLine}`);
+  const last = parts.pop();
+  const options = parts.length > 0 ? `${parts.join(", ")} and ${last}` : last;
+  return `To continue, call read_page again with ${options}.`;
+}
+
+/**
+ * Formats the response of `read_page` when the page was read by line: the
+ * source, the numbered lines in blocks, and a notice that says how many lines
+ * matched or how to continue.
+ * @param url The page URL.
+ * @param content The formatted lines.
+ * @param lines The line selection behind `content`.
+ * @param request The line options the caller sent.
+ * @returns The response text.
+ */
+function formatLineReadResponse(
+  url: string,
+  content: string,
+  lines: PageLineSelection,
+  request: LineReadRequest,
+): string {
+  const { totalLines, blocks, matchCount, nextLine, cutLine } = lines;
+  const firstLine = request.lineStart ?? 1;
+
+  if (firstLine > totalLines) {
+    return `lineStart ${firstLine} is past the end of ${url}, which has ${totalLines} lines.`;
+  }
+  if (request.contains !== undefined && matchCount === 0) {
+    return `No lines contain ${request.contains} in ${url} (${totalLines} lines).`;
+  }
+
+  const firstBlock = blocks[0];
+  const lastBlock = blocks[blocks.length - 1];
+  if (!firstBlock || !lastBlock) {
+    return `No lines selected in ${url} (${totalLines} lines).`;
+  }
+  const continuation = nextLine !== null ? describeContinuation(request, nextLine) : "";
+
+  const notes: string[] = [];
+  if (request.contains !== undefined) {
+    notes.push(`${matchCount} matching lines in ${totalLines} lines.`);
+  } else if (continuation || cutLine !== null) {
+    notes.push(
+      `Showing lines ${firstBlock.startLine}-${lastBlock.endLine} of ${totalLines}.`,
+    );
+  }
+  if (cutLine !== null)
+    notes.push(`Line ${cutLine} is longer than maxChars and was cut.`);
+  if (continuation) notes.push(continuation);
+  const notice = notes.length > 0 ? `\n\n> ${notes.join(" ")}` : "";
+  return `> Source: ${url}\n\n${content}${notice}`;
 }
 
 /**
@@ -237,8 +313,36 @@ function createToolInputSchemas(config: AppConfig) {
         .optional()
         .default(30000)
         .describe(
-          "Maximum characters to return (default 30000). Only whole chunks are returned, so a single longer chunk is returned on its own.",
+          "Maximum characters to return (default 30000). Only whole chunks are returned, so a single longer chunk is returned on its own. With line options, whole lines are returned, and a first line longer than this is cut.",
         ),
+      lineStart: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe(
+          "First line to return, 1-based. Reads the page by line; startChunk must then be 0.",
+        ),
+      lineEnd: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe("Last line to return, inclusive (default: the last line)."),
+      contains: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Only return lines that contain this text, ignoring case, with context. Markdown backslash escapes in the stored text are ignored, so MY_API_KEY finds MY\\_API\\_KEY. Combine with lineStart and lineEnd to search a range.",
+        ),
+      contextLines: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_CONTEXT_LINES)
+        .optional()
+        .describe("Lines of context around each match (default 2). Only with contains."),
     }),
     listPages: z.object({
       library: z.string().trim().describe("Library name."),
@@ -557,7 +661,9 @@ ${r.content}\n`,
     {
       description:
         "Read the full content of an indexed documentation page, for example a URL returned by `search_docs` or `list_pages`. " +
-        "Long pages are returned in parts; the response says how to continue.",
+        "Long pages are returned in parts; the response says how to continue. " +
+        "To read part of a page, set `lineStart` and `lineEnd`, or set `contains` to get only the lines that contain a text, with context; lines are numbered. " +
+        "For source code the line numbers are those of the original file; for other content they count lines of the page as stored.",
       inputSchema: schemas.readPage,
       annotations: {
         title: "Read Documentation Page",
@@ -565,7 +671,17 @@ ${r.content}\n`,
         destructiveHint: false,
       },
     },
-    async ({ library, pathOrUrl, version, startChunk, maxChars }) => {
+    async ({
+      library,
+      pathOrUrl,
+      version,
+      startChunk,
+      maxChars,
+      lineStart,
+      lineEnd,
+      contains,
+      contextLines,
+    }) => {
       telemetry.track(TelemetryEvent.TOOL_USED, {
         tool: "read_page",
         context: "mcp_server",
@@ -580,7 +696,22 @@ ${r.content}\n`,
           version,
           startChunk,
           maxChars,
+          lineStart,
+          lineEnd,
+          contains,
+          contextLines,
         });
+
+        if (result.lines) {
+          return createResponse(
+            formatLineReadResponse(result.url, result.content, result.lines, {
+              lineStart,
+              lineEnd,
+              contains,
+              contextLines,
+            }),
+          );
+        }
 
         if (result.startChunk >= result.totalChunks && result.totalChunks > 0) {
           return createResponse(

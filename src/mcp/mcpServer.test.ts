@@ -142,6 +142,246 @@ describe("MCP tools", () => {
     expect(text).toContain("3 chunks");
   });
 
+  it("shows numbered lines and tells the agent where to continue a cut line range", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/code.ts",
+      title: "Code",
+      contentType: "text/x-typescript",
+      content: "> Lines 3-4 of 10\n3: const a = 1;\n4: const b = 2;",
+      startChunk: 0,
+      totalChunks: 2,
+      nextChunk: null,
+      lines: {
+        totalLines: 10,
+        blocks: [{ startLine: 3, endLine: 4 }],
+        matchCount: null,
+        nextLine: 5,
+        cutLine: null,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/code.ts",
+      lineStart: 3,
+      maxChars: 60,
+    });
+
+    expect(mockTools.readPage.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ lineStart: 3, maxChars: 60 }),
+    );
+    expect(text).toBe(
+      "> Source: https://example.com/code.ts\n\n" +
+        "> Lines 3-4 of 10\n3: const a = 1;\n4: const b = 2;\n\n" +
+        "> Showing lines 3-4 of 10. To continue, call read_page again with lineStart: 5.",
+    );
+  });
+
+  it("passes lineEnd to the tool and repeats it in the continuation", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/code.ts",
+      title: "Code",
+      contentType: "text/x-typescript",
+      content: "> Lines 3-4 of 10\n3: const a = 1;\n4: const b = 2;",
+      startChunk: 0,
+      totalChunks: 2,
+      nextChunk: null,
+      lines: {
+        totalLines: 10,
+        blocks: [{ startLine: 3, endLine: 4 }],
+        matchCount: null,
+        nextLine: 5,
+        cutLine: null,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/code.ts",
+      lineStart: 3,
+      lineEnd: 8,
+      maxChars: 60,
+    });
+
+    expect(mockTools.readPage.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ lineStart: 3, lineEnd: 8 }),
+    );
+    expect(text).toContain(
+      "> Showing lines 3-4 of 10. To continue, call read_page again with lineEnd: 8 and lineStart: 5.",
+    );
+  });
+
+  it("states the real match count when more matches follow a cut response", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/code.ts",
+      title: "Code",
+      contentType: "text/x-typescript",
+      content: "> Lines 1-500\n1: hit",
+      startChunk: 0,
+      totalChunks: 2,
+      nextChunk: null,
+      lines: {
+        totalLines: 900,
+        blocks: [{ startLine: 1, endLine: 500 }],
+        matchCount: 900,
+        nextLine: 501,
+        cutLine: null,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/code.ts",
+      contains: "hit",
+      lineEnd: 900,
+    });
+
+    expect(text).toContain(
+      "> 900 matching lines in 900 lines. " +
+        "To continue, call read_page again with the same contains text, lineEnd: 900 and lineStart: 501.",
+    );
+  });
+
+  it("shows block headers, separators and the match count for a text search", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/code.ts",
+      title: "Code",
+      contentType: "text/x-typescript",
+      content: "> Lines 2-4\n2: a\n3: TODO\n4: b\n---\n> Lines 9-10\n9: TODO\n10: c",
+      startChunk: 0,
+      totalChunks: 2,
+      nextChunk: null,
+      lines: {
+        totalLines: 12,
+        blocks: [
+          { startLine: 2, endLine: 4 },
+          { startLine: 9, endLine: 10 },
+        ],
+        matchCount: 2,
+        nextLine: 11,
+        cutLine: null,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/code.ts",
+      contains: "todo",
+      contextLines: 1,
+    });
+
+    expect(mockTools.readPage.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ contains: "todo", contextLines: 1 }),
+    );
+    expect(text).toContain("> Lines 2-4\n2: a\n3: TODO\n4: b\n---\n> Lines 9-10\n");
+    expect(text).toContain(
+      "> 2 matching lines in 12 lines. To continue, call read_page again with the same contains text, contextLines: 1 and lineStart: 11.",
+    );
+  });
+
+  it("says when no line contains the text", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/code.ts",
+      title: "Code",
+      contentType: "text/x-typescript",
+      content: "",
+      startChunk: 0,
+      totalChunks: 2,
+      nextChunk: null,
+      lines: {
+        totalLines: 10,
+        blocks: [],
+        matchCount: 0,
+        nextLine: null,
+        cutLine: null,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/code.ts",
+      contains: "missing",
+    });
+
+    expect(text).toBe(
+      "No lines contain missing in https://example.com/code.ts (10 lines).",
+    );
+  });
+
+  it("tells the agent that the first line was cut at maxChars", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/app.min.js",
+      title: "App",
+      contentType: "text/javascript",
+      content: "> Lines 1-1 of 3\n1: var a=1;",
+      startChunk: 0,
+      totalChunks: 4,
+      nextChunk: null,
+      lines: {
+        totalLines: 3,
+        blocks: [{ startLine: 1, endLine: 1 }],
+        matchCount: null,
+        nextLine: 2,
+        cutLine: 1,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/app.min.js",
+      lineStart: 1,
+      maxChars: 40,
+    });
+
+    expect(text).toBe(
+      "> Source: https://example.com/app.min.js\n\n" +
+        "> Lines 1-1 of 3\n1: var a=1;\n\n" +
+        "> Showing lines 1-1 of 3. Line 1 is longer than maxChars and was cut. To continue, call read_page again with lineStart: 2.",
+    );
+  });
+
+  it("says when lineStart is past the end of the page", async () => {
+    vi.mocked(mockTools.readPage.execute).mockResolvedValueOnce({
+      url: "https://example.com/code.ts",
+      title: "Code",
+      contentType: "text/x-typescript",
+      content: "",
+      startChunk: 0,
+      totalChunks: 2,
+      nextChunk: null,
+      lines: {
+        totalLines: 10,
+        blocks: [],
+        matchCount: null,
+        nextLine: null,
+        cutLine: null,
+      },
+    });
+
+    const text = await callTool("read_page", {
+      library: "lib",
+      pathOrUrl: "/code.ts",
+      lineStart: 50,
+    });
+
+    expect(text).toBe(
+      "lineStart 50 is past the end of https://example.com/code.ts, which has 10 lines.",
+    );
+  });
+
+  it("sends no line options and formats as before when the call has none", async () => {
+    const text = await callTool("read_page", { library: "lib", pathOrUrl: "/page" });
+
+    const [sent] = vi.mocked(mockTools.readPage.execute).mock.calls[0] as unknown as [
+      Record<string, unknown>,
+    ];
+    expect(sent.lineStart).toBeUndefined();
+    expect(sent.lineEnd).toBeUndefined();
+    expect(sent.contains).toBeUndefined();
+    expect(sent.contextLines).toBeUndefined();
+    expect(text).toBe("> Source: https://example.com\n\n# Test");
+  });
+
   it("lists pages as escaped links with their depth", async () => {
     vi.mocked(mockTools.listPages.execute).mockResolvedValueOnce({
       library: "react",
