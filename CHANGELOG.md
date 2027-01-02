@@ -1,3 +1,26 @@
+# [3.9.0](https://github.com/arabold/docs-mcp-server/compare/v3.8.0...v3.9.0) (2027-01-02)
+
+### Features
+
+- Scraping now supports repositories on configured Gitea and Forgejo hosts, including Codeberg, with ref and folder selection and refresh support. Set `scraper.gitea.hosts` to enable hosts and `scraper.gitea.tokens` to map hosts to token environment variables; defaults leave existing scraping unchanged. ([#740](https://github.com/arabold/docs-mcp-server/issues/740), [#704](https://github.com/arabold/docs-mcp-server/issues/704))
+- Library favicons found during scraping are saved and remain available afterward. ([#787](https://github.com/arabold/docs-mcp-server/issues/787))
+
+### Bug fixes
+
+- Scraping now handles any order of HTML `meta` charset attributes and detects UTF-8 and UTF-16 byte-order marks. ([#744](https://github.com/arabold/docs-mcp-server/issues/744))
+- Invalid `Last-Modified` headers no longer stop a scrape. ([#765](https://github.com/arabold/docs-mcp-server/issues/765))
+- Starting a scrape from `llms.txt` now includes its parsed links. ([#767](https://github.com/arabold/docs-mcp-server/issues/767))
+- Archive paths containing `..` in a filename are no longer mistaken for directory traversal. ([#768](https://github.com/arabold/docs-mcp-server/issues/768))
+- Redirected child pages stay within the allowed scope, and redirects to non-HTTP(S) URLs are rejected. ([#766](https://github.com/arabold/docs-mcp-server/issues/766), [#774](https://github.com/arabold/docs-mcp-server/issues/774))
+- If an `llms.txt` Markdown variant is empty, scraping falls back to the HTML page. ([#775](https://github.com/arabold/docs-mcp-server/issues/775))
+- File paths containing `#` or `%` are indexed correctly. ([#750](https://github.com/arabold/docs-mcp-server/issues/750))
+- GitHub credentials are sent only to GitHub, and wiki pages remain stored if a refresh cannot fetch them. ([#776](https://github.com/arabold/docs-mcp-server/issues/776))
+- Balanced parentheses in `llms.txt` links are preserved, so those pages can be crawled. ([#779](https://github.com/arabold/docs-mcp-server/issues/779))
+- Include and exclude patterns now match percent-decoded URL paths. ([#781](https://github.com/arabold/docs-mcp-server/issues/781))
+- Markdown titles no longer pick up comments from code blocks or frontmatter. ([#777](https://github.com/arabold/docs-mcp-server/issues/777))
+- JSON numbers retain their original written form when indexed, preserving values that could otherwise change during parsing. ([#788](https://github.com/arabold/docs-mcp-server/issues/788))
+- Indexed times are reported in UTC consistently in the CLI, web interface, and MCP library listing. ([#789](https://github.com/arabold/docs-mcp-server/issues/789))
+
 # [3.8.0](https://github.com/arabold/docs-mcp-server/compare/v3.7.1...v3.8.0) (2026-12-29)
 
 ### Breaking changes
