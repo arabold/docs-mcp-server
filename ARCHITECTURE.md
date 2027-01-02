@@ -326,6 +326,7 @@ The headline metrics fail the run when they regress against a checked-in baselin
 - [Reverse Proxy Deployment](docs/infrastructure/reverse-proxy.md) - Serving under a public URL and path behind nginx or Traefik
 - [Security](docs/infrastructure/security.md) - Network and file access policy for scraping, and deployment controls
 - [Telemetry](docs/infrastructure/telemetry.md) - Privacy-first telemetry architecture
+- [OpenTelemetry](docs/infrastructure/opentelemetry.md) - MCP tool call metrics and traces through the operator's OpenTelemetry SDK
 
 ### Setup and Guides
 

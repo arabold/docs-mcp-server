@@ -114,6 +114,7 @@ Deployment:
 - [Authentication](docs/infrastructure/authentication.md): protect the MCP endpoint with OAuth2/OIDC.
 - [Security](docs/infrastructure/security.md): trust boundaries and limits on what the scraper may reach.
 - [Telemetry](docs/infrastructure/telemetry.md): the usage events the server sends, and how to turn them off.
+- [OpenTelemetry](docs/infrastructure/opentelemetry.md): record MCP tool call durations and errors, with Prometheus as the example.
 
 Internals:
 

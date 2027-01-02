@@ -9,6 +9,13 @@ import os from "node:os";
 import path from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, type McpServer } from "@modelcontextprotocol/server";
+import {
+  type Attributes,
+  createNoopMeter,
+  type Histogram,
+  type Meter,
+  metrics,
+} from "@opentelemetry/api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VersionAlreadyExistsError } from "../store/errors";
 import { telemetry } from "../telemetry";
@@ -711,6 +718,35 @@ describe("MCP tool advertisement over protocol 2026-07-28", () => {
     for (const [name, property] of Object.entries(search?.inputSchema.properties ?? {})) {
       expect((property as { description?: string }).description, name).toBeTruthy();
     }
+  });
+});
+
+describe("MCP OpenTelemetry instrumentation", () => {
+  afterEach(() => {
+    metrics.disable();
+  });
+
+  it("records a duration metric for each tool call once a meter provider is registered", async () => {
+    const records: Array<{ name: string; attributes?: Attributes }> = [];
+    const meter: Meter = Object.assign(Object.create(createNoopMeter()) as Meter, {
+      createHistogram: (name: string): Histogram => ({
+        record: (_value: number, attributes?: Attributes) => {
+          records.push({ name, attributes });
+        },
+      }),
+    });
+    metrics.setGlobalMeterProvider({ getMeter: () => meter });
+    const client = await connectClient(createServer(mockConfig));
+
+    await client.callTool({ name: "list_libraries", arguments: {} });
+
+    expect(records).toContainEqual({
+      name: "mcp.server.operation.duration",
+      attributes: expect.objectContaining({
+        "mcp.method.name": "tools/call",
+        "gen_ai.tool.name": "list_libraries",
+      }),
+    });
   });
 });
 
