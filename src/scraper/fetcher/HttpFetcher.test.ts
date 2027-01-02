@@ -450,6 +450,34 @@ describe("HttpFetcher", () => {
       expect(mockedAxios.get).toHaveBeenCalledTimes(1);
     });
 
+    it("returns a 300 Multiple Choices response without Location as a final response", async () => {
+      mockedAxios.get.mockResolvedValue({
+        status: 300,
+        headers: { "content-type": "text/html" },
+        data: Readable.from(["<html><h1>Choices</h1></html>"]),
+      });
+
+      const result = await fetcher.fetch(PAGE_URL);
+
+      expect(result.status).toBe(FetchStatus.SUCCESS);
+      expect(result.content.toString()).toBe("<html><h1>Choices</h1></html>");
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+    });
+
+    it("follows a 300 Multiple Choices response when a Location header is present", async () => {
+      mockedAxios.get
+        .mockResolvedValueOnce(redirect("/preferred", 300))
+        .mockResolvedValueOnce(
+          ok("<html>preferred</html>", { "content-type": "text/html" }),
+        );
+
+      const result = await fetcher.fetch("https://example.com/start");
+
+      expect(result.status).toBe(FetchStatus.SUCCESS);
+      expect(result.source).toBe("https://example.com/preferred");
+      expect(result.content.toString()).toBe("<html>preferred</html>");
+    });
+
     it("rejects after five hops and does not retry", async () => {
       mockedAxios.get.mockImplementation(async () => redirect("/again"));
 
