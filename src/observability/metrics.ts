@@ -23,7 +23,6 @@
 
 import { type Attributes, type MeterProvider, metrics } from "@opentelemetry/api";
 import type { PageOutcome } from "../scraper/types";
-import { logger } from "../utils/logger";
 
 /** Name of the meter; the package's own name. */
 const METER_NAME = "docs-mcp-server";
@@ -67,20 +66,6 @@ const ACTIVE_JOB_STATUSES: readonly ActiveJobStatus[] = [
 
 /** Counts the jobs in a state. Runs only when a reader collects. */
 export type CountJobs = (status: ActiveJobStatus) => number;
-
-/**
- * Runs a recording and swallows what it throws, so that measuring can never
- * change what the server does. A failure is logged at debug level.
- *
- * @param recording - A call to one of the recording functions.
- */
-export function safely(recording: () => void): void {
-  try {
-    recording();
-  } catch (error) {
-    logger.debug(`Recording a metric failed: ${error}`);
-  }
-}
 
 /** The instruments of one meter provider. */
 function createInstruments(provider: MeterProvider) {
@@ -255,30 +240,24 @@ export function recordEmbeddingRetry(provider: string): void {
  * replaces this one. Load the SDK before the job manager starts.
  *
  * Call it only in a process that runs jobs: a process that hands its jobs to a
- * remote worker has none to report. A failure to set the gauge up is logged and
- * leaves a function that does nothing.
+ * remote worker has none to report.
  *
  * @param countJobs - Counts the jobs in a state.
  * @returns A function that stops the reports.
  */
 export function observeActiveJobs(countJobs: CountJobs): () => void {
-  try {
-    const { meter } = instruments();
-    const gauge = meter.createObservableGauge("docs_mcp.jobs.active", {
-      description: "Jobs in this process that are queued, running or cancelling",
-      unit: "{job}",
-    });
-    const callback = (result: {
-      observe: (value: number, attributes?: Attributes) => void;
-    }) => {
-      for (const status of ACTIVE_JOB_STATUSES) {
-        result.observe(countJobs(status), { "docs_mcp.job.status": status });
-      }
-    };
-    gauge.addCallback(callback);
-    return () => safely(() => gauge.removeCallback(callback));
-  } catch (error) {
-    logger.debug(`Setting up the jobs gauge failed: ${error}`);
-    return () => {};
-  }
+  const { meter } = instruments();
+  const gauge = meter.createObservableGauge("docs_mcp.jobs.active", {
+    description: "Jobs in this process that are queued, running or cancelling",
+    unit: "{job}",
+  });
+  const callback = (result: {
+    observe: (value: number, attributes?: Attributes) => void;
+  }) => {
+    for (const status of ACTIVE_JOB_STATUSES) {
+      result.observe(countJobs(status), { "docs_mcp.job.status": status });
+    }
+  };
+  gauge.addCallback(callback);
+  return () => gauge.removeCallback(callback);
 }

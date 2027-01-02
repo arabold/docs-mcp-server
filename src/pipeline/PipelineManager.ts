@@ -15,7 +15,6 @@ import {
   type JobFinalStatus,
   observeActiveJobs,
   recordJobFinished,
-  safely,
 } from "../observability/metrics";
 import { ScraperRegistry, ScraperService } from "../scraper";
 import type { ScraperOptions, ScraperProgressEvent } from "../scraper/types";
@@ -1105,12 +1104,10 @@ export class PipelineManager implements IPipeline {
       default:
         return;
     }
-    safely(() =>
-      recordJobFinished(
-        job.scraperOptions.isRefresh ? "refresh" : "scrape",
-        finalStatus,
-        job.startedAt ? (Date.now() - job.startedAt.getTime()) / 1000 : undefined,
-      ),
+    recordJobFinished(
+      job.scraperOptions.isRefresh ? "refresh" : "scrape",
+      finalStatus,
+      job.startedAt ? (Date.now() - job.startedAt.getTime()) / 1000 : undefined,
     );
   }
 

@@ -1,4 +1,4 @@
-import { recordSearch, safely } from "../observability/metrics";
+import { recordSearch } from "../observability/metrics";
 import { VersionNotFoundInStoreError } from "../store";
 import type { IDocumentManagement } from "../store/trpc/interfaces";
 import {
@@ -54,27 +54,21 @@ export class SearchTool {
     try {
       result = await this.search(options, labels);
     } catch (error) {
-      safely(() =>
-        recordSearch(
-          labels.library,
-          labels.version,
-          "error",
-          (performance.now() - startedAt) / 1000,
-          0,
-        ),
-      );
-      throw error;
-    }
-    // Recorded outside the try and through `safely`, so a failure while
-    // recording cannot turn a finished search into an error
-    safely(() =>
       recordSearch(
         labels.library,
         labels.version,
-        "ok",
+        "error",
         (performance.now() - startedAt) / 1000,
-        result.results.length,
-      ),
+        0,
+      );
+      throw error;
+    }
+    recordSearch(
+      labels.library,
+      labels.version,
+      "ok",
+      (performance.now() - startedAt) / 1000,
+      result.results.length,
     );
     return result;
   }

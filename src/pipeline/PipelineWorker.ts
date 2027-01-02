@@ -1,4 +1,4 @@
-import { recordPage, safely } from "../observability/metrics";
+import { recordPage } from "../observability/metrics";
 import type { ScraperService } from "../scraper";
 import {
   PageOutcome,
@@ -91,7 +91,7 @@ export class PipelineWorker {
           await callbacks.onJobProgress?.(job, progress);
           // The outcome the scraper reported. A page whose store write fails
           // below is still counted under it; the failure is logged and reported.
-          safely(() => recordPage(progress.outcome));
+          recordPage(progress.outcome);
 
           // Branch on the reported outcome rather than inferring one from a null
           // result: `Unchanged` and `Empty` both arrive without content but mean

@@ -1,10 +1,7 @@
 import { Embeddings } from "@langchain/core/embeddings";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-  TestMeterProvider,
-  ThrowingMeterProvider,
-} from "../../observability/testMeterProvider";
+import { TestMeterProvider } from "../../observability/testMeterProvider";
 import { logger } from "../../utils/logger";
 import { type RateLimitConfig, RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 import { rethrowRateLimitErrors } from "./rateLimitErrors";
@@ -1197,53 +1194,5 @@ describe("RateLimitedEmbeddings metrics", () => {
     await limiter.embedDocuments(["a secret document"]);
 
     expect(JSON.stringify(provider.measurements)).not.toContain("secret");
-  });
-
-  test("returns the vectors of a document call although the meter throws", async () => {
-    new ThrowingMeterProvider().register();
-    const fake = new FakeEmbeddings();
-    const limiter = limiterFor(fake, "openai");
-
-    await expect(limiter.embedDocuments(["a", "b"])).resolves.toEqual([[1], [1]]);
-
-    expect(fake.calls).toHaveLength(1);
-  });
-
-  test("returns the vector of a query although the meter throws", async () => {
-    new ThrowingMeterProvider().register();
-    const fake = new FakeEmbeddings();
-    const limiter = limiterFor(fake, "openai");
-
-    await expect(limiter.embedQuery("q")).resolves.toEqual([1]);
-
-    expect(fake.calls).toHaveLength(1);
-  });
-
-  test("still retries a rate-limited call although the meter throws", async () => {
-    new ThrowingMeterProvider().register();
-    const fake = new FakeEmbeddings();
-    fake.behave = (_call, n) => {
-      if (n === 1) {
-        throw rateLimited();
-      }
-    };
-    const limiter = limiterFor(fake, "openai");
-
-    const result = limiter.embedDocuments(["a"]);
-    await vi.advanceTimersByTimeAsync(1000);
-
-    await expect(result).resolves.toEqual([[1]]);
-    expect(fake.calls).toHaveLength(2);
-  });
-
-  test("passes a failure of the provider on unchanged although the meter throws", async () => {
-    new ThrowingMeterProvider().register();
-    const fake = new FakeEmbeddings();
-    fake.behave = () => {
-      throw new Error("provider down");
-    };
-    const limiter = limiterFor(fake, "openai");
-
-    await expect(limiter.embedQuery("q")).rejects.toThrow("provider down");
   });
 });

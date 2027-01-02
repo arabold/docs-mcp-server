@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import {
-  TestMeterProvider,
-  ThrowingMeterProvider,
-} from "../observability/testMeterProvider";
+import { TestMeterProvider } from "../observability/testMeterProvider";
 import {
   type DocumentManagementService,
   LibraryNotFoundInStoreError,
@@ -370,22 +367,5 @@ describe("SearchTool metrics", () => {
     const without = await searchTool.execute({ library: "react", query: "q" });
 
     expect(withProvider).toEqual(without);
-  });
-
-  it("returns the results and rethrows the original error although the meter throws", async () => {
-    (mockDocService.findBestVersion as Mock).mockResolvedValue({
-      bestMatch: "1.0.0",
-      hasUnversioned: false,
-    });
-    (mockDocService.searchStore as Mock).mockResolvedValue([result]);
-    const expected = await searchTool.execute({ library: "react", query: "q" });
-    new ThrowingMeterProvider().register();
-
-    await expect(searchTool.execute({ library: "react", query: "q" })).resolves.toEqual(
-      expected,
-    );
-    await expect(searchTool.execute({ library: "", query: "q" })).rejects.toThrow(
-      "Library name is required",
-    );
   });
 });

@@ -4,7 +4,6 @@ import {
   type EmbeddingMode,
   recordEmbeddingCall,
   recordEmbeddingRetry,
-  safely,
 } from "../../observability/metrics";
 import { logger } from "../../utils/logger";
 import { isRateLimitError, retryAfterMs } from "./rateLimitErrors";
@@ -102,8 +101,9 @@ export class RateLimitedEmbeddings extends Embeddings {
 
   /**
    * Records one call to the provider in the metrics. A retried call counts again.
-   * A failure that cannot be classified counts as `_OTHER`: the caller still
-   * gets the original error.
+   * A failure that is not a rate limit, or that cannot be classified, counts as
+   * `_OTHER`. The classification is guarded, not the meter: the caller of this
+   * method must still settle the call with the original error.
    *
    * @param mode - Whether documents or a query were embedded
    * @param textCount - The number of texts sent
@@ -127,14 +127,12 @@ export class RateLimitedEmbeddings extends Embeddings {
         // Counted as `_OTHER`
       }
     }
-    safely(() =>
-      recordEmbeddingCall(
-        this.provider,
-        mode,
-        (performance.now() - startedAt) / 1000,
-        textCount,
-        errorType,
-      ),
+    recordEmbeddingCall(
+      this.provider,
+      mode,
+      (performance.now() - startedAt) / 1000,
+      textCount,
+      errorType,
     );
   }
 
@@ -336,7 +334,7 @@ export class RateLimitedEmbeddings extends Embeddings {
     }
 
     call.rateLimitAttempt++;
-    safely(() => recordEmbeddingRetry(this.provider));
+    recordEmbeddingRetry(this.provider);
     this.documentQueue.unshift(call);
   }
 

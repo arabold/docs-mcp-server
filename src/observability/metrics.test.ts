@@ -8,9 +8,8 @@ import {
   recordJobFinished,
   recordPage,
   recordSearch,
-  safely,
 } from "./metrics";
-import { TestMeterProvider, ThrowingMeterProvider } from "./testMeterProvider";
+import { TestMeterProvider } from "./testMeterProvider";
 
 afterEach(() => {
   metrics.disable();
@@ -221,45 +220,6 @@ describe("observability metrics", () => {
       expect(others).toEqual([]);
       expect(retry.value).toBe(1);
       expect(retry.attributes).toEqual({ "docs_mcp.embedding.provider": "gemini" });
-    });
-  });
-
-  describe("a failing meter", () => {
-    it("is swallowed by safely when an instrument records", () => {
-      new ThrowingMeterProvider().register();
-
-      expect(() => {
-        safely(() => recordPage("stored"));
-        safely(() => recordSearch("react", "", "ok", 0.1, 1));
-      }).not.toThrow();
-    });
-
-    it("is swallowed when the instruments cannot be created", () => {
-      new ThrowingMeterProvider("create").register();
-
-      expect(() => safely(() => recordPage("stored"))).not.toThrow();
-    });
-
-    it("lets the recording functions throw, so callers must go through safely", () => {
-      new ThrowingMeterProvider().register();
-
-      expect(() => recordPage("stored")).toThrow("The meter failed");
-    });
-
-    it("leaves a gauge that does nothing when the gauge cannot be set up", () => {
-      new ThrowingMeterProvider("create").register();
-
-      const stop = observeActiveJobs(() => 1);
-
-      expect(() => stop()).not.toThrow();
-    });
-
-    it("runs a recording that succeeds", () => {
-      const provider = registerProvider();
-
-      safely(() => recordPage("stored"));
-
-      expect(provider.sum("docs_mcp.pages.processed")).toBe(1);
     });
   });
 

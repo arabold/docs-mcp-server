@@ -9,10 +9,7 @@ import {
 } from "vitest";
 import { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
-import {
-  TestMeterProvider,
-  ThrowingMeterProvider,
-} from "../observability/testMeterProvider";
+import { TestMeterProvider } from "../observability/testMeterProvider";
 import { ScraperService } from "../scraper";
 import {
   PageOutcome,
@@ -1293,16 +1290,6 @@ describe("PipelineManager", () => {
         { value: 0, attributes: { "docs_mcp.job.status": "running" } },
         { value: 0, attributes: { "docs_mcp.job.status": "cancelling" } },
       ]);
-    });
-
-    it("finishes a job although the meter throws", async () => {
-      new ThrowingMeterProvider().register();
-      await manager.start();
-      const jobId = await manager.enqueueScrapeJob("libA", "1.0", scrapeOptions("libA"));
-
-      await manager.waitForJobCompletion(jobId);
-
-      expect(await statusOf(jobId)).toBe(PipelineJobStatus.COMPLETED);
     });
   });
 
