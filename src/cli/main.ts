@@ -23,30 +23,36 @@ import {
 
 let isShuttingDown = false;
 
+/** Signals that start a graceful shutdown. */
+const SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"] as const;
+
 /**
- * Graceful shutdown handler for SIGINT
+ * Graceful shutdown handler for SIGINT and SIGTERM. Only the first signal starts
+ * a shutdown; later ones are ignored while it runs.
+ *
+ * @param signal - The signal that arrived, named in the log lines
  */
-const sigintHandler = async (): Promise<void> => {
+const shutdownHandler = async (signal: NodeJS.Signals): Promise<void> => {
   if (isShuttingDown) return;
   isShuttingDown = true;
 
-  logger.debug("Received SIGINT. Shutting down gracefully...");
+  logger.debug(`Received ${signal}. Shutting down gracefully...`);
 
   try {
     const appServer = getActiveAppServer();
     if (appServer) {
-      logger.debug("SIGINT: Stopping AppServer...");
+      logger.debug(`${signal}: Stopping AppServer...`);
       await appServer.stop();
       setActiveAppServer(null);
-      logger.debug("SIGINT: AppServer stopped.");
+      logger.debug(`${signal}: AppServer stopped.`);
     }
 
     const mcpServer = getActiveMcpStdioServer();
     if (mcpServer) {
-      logger.debug("SIGINT: Stopping MCP server...");
+      logger.debug(`${signal}: Stopping MCP server...`);
       await mcpServer.close();
       setActiveMcpStdioServer(null);
-      logger.debug("SIGINT: MCP server stopped.");
+      logger.debug(`${signal}: MCP server stopped.`);
     }
 
     // The servers have stopped, so nothing uses the backend any more
@@ -56,7 +62,7 @@ const sigintHandler = async (): Promise<void> => {
     // Only shutdown analytics if no AppServer was running
     if (!appServer && telemetry.isEnabled()) {
       await telemetry.shutdown();
-      logger.debug("SIGINT: Analytics shut down.");
+      logger.debug(`${signal}: Analytics shut down.`);
     }
 
     logger.info("✅ Graceful shutdown completed");
@@ -66,6 +72,15 @@ const sigintHandler = async (): Promise<void> => {
     process.exit(1);
   }
 };
+
+/**
+ * Removes the shutdown handler from every signal it listens on.
+ */
+function removeShutdownHandlers(): void {
+  for (const signal of SHUTDOWN_SIGNALS) {
+    process.removeListener(signal, shutdownHandler);
+  }
+}
 
 /**
  * Waits until stdout and stderr have written everything queued so far. Writes
@@ -87,8 +102,8 @@ export async function cleanupCliCommand(): Promise<void> {
   if (!isShuttingDown) {
     logger.debug("CLI command executed. Cleaning up...");
 
-    // Remove SIGINT handler since command completed successfully
-    process.removeListener("SIGINT", sigintHandler);
+    // Remove the signal handlers since the command completed successfully
+    removeShutdownHandlers();
 
     // Shutdown analytics for non-server CLI commands to ensure clean exit
     await telemetry.shutdown();
@@ -110,9 +125,11 @@ export async function runCli(): Promise<void> {
   // Reset shutdown state for new execution
   isShuttingDown = false;
 
-  // Ensure only one SIGINT handler is active
-  process.removeListener("SIGINT", sigintHandler);
-  process.on("SIGINT", sigintHandler);
+  // Ensure only one handler is active per signal
+  removeShutdownHandlers();
+  for (const signal of SHUTDOWN_SIGNALS) {
+    process.on(signal, shutdownHandler);
+  }
 
   try {
     const cli = createCli(process.argv);
@@ -193,7 +210,7 @@ export async function runCli(): Promise<void> {
 if (import.meta.hot) {
   import.meta.hot.on("vite:beforeFullReload", async () => {
     logger.info("🔥 Hot reload detected");
-    process.removeListener("SIGINT", sigintHandler);
+    removeShutdownHandlers();
 
     const wasAlreadyShuttingDown = isShuttingDown;
     isShuttingDown = true;

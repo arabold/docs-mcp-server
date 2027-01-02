@@ -51,4 +51,4 @@ To send metrics and traces to an OpenTelemetry collector instead, set `OTEL_EXPO
 
 ## Stopping the Server
 
-The `register` module handles `SIGTERM` by shutting down the OpenTelemetry SDK, and the process then keeps running. Stop the server with `SIGINT` (Ctrl+C), which the server handles itself. In a container, start it with `docker run --stop-signal SIGINT`, or the orchestrator waits for its kill timeout.
+The server shuts down cleanly on `SIGINT` (Ctrl+C) and on `SIGTERM`, the signal `docker stop` and most orchestrators send. With the `register` module loaded, its own `SIGTERM` handler shuts the OpenTelemetry SDK down while the server stops, and the process then exits with code 0. No `--stop-signal` setting is needed in a container.
