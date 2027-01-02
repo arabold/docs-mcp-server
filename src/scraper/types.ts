@@ -208,6 +208,8 @@ export interface ScrapeResult {
   contentUrl?: string;
   /** Page title */
   title: string;
+  /** Absolute favicon URL resolved from this page, when the pipeline found one. */
+  faviconUrl?: string | null;
   /** Original MIME type of the fetched resource before pipeline processing */
   sourceContentType: string;
   /** MIME type of the stored content after pipeline processing */

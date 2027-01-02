@@ -171,7 +171,9 @@ describe("Database Migrations", () => {
     const librariesColumnNames = (librariesColumns as ColumnInfo[]).map(
       (col) => col.name,
     );
-    expect(librariesColumnNames).toEqual(expect.arrayContaining(["id", "name"]));
+    expect(librariesColumnNames).toEqual(
+      expect.arrayContaining(["id", "name", "favicon_url"]),
+    );
 
     // Check versions table exists and has correct schema
     expect(tableNames).toContain("versions");
@@ -786,8 +788,9 @@ describe("Database Migrations", () => {
     const MIGRATION_017 = "017-add-library-display-name.sql";
 
     /**
-     * Applies every migration, then puts `libraries` back into its pre-017 shape and forgets 017, so the
-     * next `applyMigrations` call runs 017 against rows seeded in the old shape.
+     * Applies every migration, then puts `libraries` back into its pre-017 shape
+     * and forgets 017 and later library-column migrations, so the next
+     * `applyMigrations` call rebuilds the table from the old shape.
      */
     async function prepareLegacyLibraries(): Promise<void> {
       await applyMigrations(db);

@@ -6,7 +6,6 @@ Open follow-ups for the React web interface in `src/web/client/`, and the reques
 
 - [#449](https://github.com/arabold/docs-mcp-server/issues/449): atomic library removal. No procedure removes all versions of a library in one transaction, so the Libraries page has no library-level Remove action. The Library Detail page removes single versions, and removing the last version removes the library.
 - [#450](https://github.com/arabold/docs-mcp-server/issues/450): per-chunk token counts. The schema stores no token counts, so the UI shows character counts, and `tokenCount` and `avgTokensPerChunk` are always `null`.
-- [#451](https://github.com/arabold/docs-mcp-server/issues/451): favicons stored at scrape time. `LibIcon` tries the site's `/favicon.ico` in the browser and falls back to a monogram.
 - [#14](https://github.com/arabold/docs-mcp-server/issues/14): cross-library search. The `search` procedure takes one library, so the Search page searches one library at a time.
 
 ## Open

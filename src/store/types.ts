@@ -322,6 +322,8 @@ export interface VersionSummary {
 export interface LibrarySummary {
   library: string;
   versions: VersionSummary[];
+  /** Favicon resolved at scrape time, or null when none is stored. */
+  faviconUrl?: string | null;
 }
 
 /**
@@ -474,6 +476,7 @@ export interface DbLibraryVersion {
   documentCount: number;
   uniqueUrlCount: number;
   indexedAt: string | null;
+  faviconUrl: string | null;
 }
 
 /**

@@ -680,6 +680,22 @@ describe("DocumentManagementService", () => {
       });
     });
 
+    it("includes a stored library favicon in the listing", async () => {
+      await addPage("icon-lib", "1.0.0", "https://docs.example.com/");
+      const versionId = await docService.ensureVersion({
+        library: "icon-lib",
+        version: "1.0.0",
+      });
+      await docService.setLibraryFaviconByVersionId(
+        versionId,
+        "https://docs.example.com/apple.png",
+      );
+
+      const [library] = await docService.listLibraries();
+
+      expect(library.faviconUrl).toBe("https://docs.example.com/apple.png");
+    });
+
     it("reports whether a version was scraped with URL hashes preserved", async () => {
       const preserving = await docService.ensureVersion({
         library: "lib",

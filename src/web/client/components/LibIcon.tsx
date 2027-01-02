@@ -1,18 +1,18 @@
 /**
  * Library "avatar" matching the mockup's `.lib-ico`: a two-letter monogram
- * derived from the library name, upgraded to the site's real favicon when
- * one loads successfully. The monogram is the always-present fallback —
- * favicon loading is best-effort only (no favicon service/API dependency;
- * it just tries `https://{host}/favicon.ico` and silently keeps the
- * monogram on any error).
+ * derived from the library name, upgraded to a stored favicon when one is
+ * available, or to the site's `/favicon.ico` if the stored icon is absent or fails.
+ * The monogram is the always-present fallback.
  */
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
 export interface LibIconProps {
   /** Library name, used to derive the two-letter monogram (e.g. "react" -> "Re"). */
   name: string;
   /** Source URL or hostname to try a favicon for. Omit to always show the monogram. */
   url?: string | null;
+  /** Favicon stored at scrape time. Preferred over guessing `/favicon.ico`. */
+  faviconUrl?: string | null;
   /** Larger `.lib-ico.big` variant (library detail header). */
   big?: boolean;
   className?: string;
@@ -24,10 +24,11 @@ function monogramFor(name: string): string {
   return (trimmed[0]?.toUpperCase() ?? "?") + (trimmed[1]?.toLowerCase() ?? "");
 }
 
-function hostFor(url: string | null | undefined): string | null {
+function originFor(url: string | null | undefined): URL | null {
   if (!url) return null;
   try {
-    return new URL(url.includes("://") ? url : `https://${url}`).hostname;
+    const source = new URL(url.includes("://") ? url : `https://${url}`);
+    return source.protocol === "http:" || source.protocol === "https:" ? source : null;
   } catch {
     return null;
   }
@@ -36,32 +37,36 @@ function hostFor(url: string | null | undefined): string | null {
 /**
  * @example <LibIcon name="react" url="https://react.dev/reference" />
  */
-export function LibIcon({ name, url, big = false, className }: LibIconProps) {
-  const host = useMemo(() => hostFor(url), [url]);
-  const [state, setState] = useState<"loading" | "loaded" | "failed">("loading");
-
-  const showImage = host !== null && state !== "failed";
+export function LibIcon({ name, url, faviconUrl, big = false, className }: LibIconProps) {
+  const source = originFor(url);
+  const [failed, setFailed] = useState<string[]>([]);
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const imageSrc = [faviconUrl, source ? `${source.origin}/favicon.ico` : null].find(
+    (candidate): candidate is string => Boolean(candidate && !failed.includes(candidate)),
+  );
+  const showLoaded = Boolean(imageSrc && loaded === imageSrc);
   const classes = [
     "lib-ico",
     big ? "big" : "",
-    state === "loaded" ? "lib-ico--fav" : "",
+    showLoaded ? "lib-ico--fav" : "",
     className ?? "",
   ]
     .filter(Boolean)
     .join(" ");
 
   return (
-    <div className={classes} data-host={host ?? undefined}>
-      {showImage ? (
+    <div className={classes} data-host={source?.hostname}>
+      {imageSrc ? (
         <img
-          src={`https://${host}/favicon.ico`}
+          key={imageSrc}
+          src={imageSrc}
           alt=""
-          style={{ display: state === "loaded" ? "block" : "none" }}
-          onLoad={() => setState("loaded")}
-          onError={() => setState("failed")}
+          style={{ display: showLoaded ? "block" : "none" }}
+          onLoad={() => setLoaded(imageSrc)}
+          onError={() => setFailed((previous) => [...previous, imageSrc])}
         />
       ) : null}
-      {state !== "loaded" ? monogramFor(name) : null}
+      {!showLoaded ? monogramFor(name) : null}
     </div>
   );
 }
