@@ -92,6 +92,16 @@ export function reportCliWarning(message: string): void {
   logger.warn(message);
 }
 
+/**
+ * Writes a notice to stderr without touching stdout, so structured output
+ * stays parseable. Shown regardless of the configured log level.
+ *
+ * @param message - The notice text.
+ */
+export function renderWarningOutput(message: string): void {
+  process.stderr.write(`⚠️  ${message}\n`);
+}
+
 export function reportCliInfo(message: string): void {
   logger.info(message);
 }

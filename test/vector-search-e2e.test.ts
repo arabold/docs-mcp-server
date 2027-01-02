@@ -12,6 +12,8 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { HttpResponse, http } from "msw";
 import { openDatabase } from "../src/store/openDatabase";
 import * as sqliteVec from "sqlite-vec";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -21,9 +23,11 @@ import { LibraryNotFoundInStoreError } from "../src/store";
 import { ScrapeTool } from "../src/tools/ScrapeTool";
 import { SearchTool } from "../src/tools/SearchTool";
 import { loadConfig } from "../src/utils/config";
+import { server } from "./mock-server";
 
 const LIBRARY = "search-fixtures";
 const VERSION = "1.0.0";
+const EMBEDDINGS_URL = "https://api.openai.com/v1/embeddings";
 
 /** The pages the suite indexes, one topic each. */
 const PAGES: Record<string, string> = {
@@ -69,7 +73,7 @@ describe("Vector search E2E", () => {
     for (const [name, content] of Object.entries(PAGES)) {
       writeFileSync(path.join(docsDir, name), content);
     }
-    docsUrl = `file://${docsDir}`;
+    docsUrl = pathToFileURL(docsDir).href;
 
     const appConfig = loadConfig();
     appConfig.app.storePath = tempDir;
@@ -164,6 +168,72 @@ describe("Vector search E2E", () => {
     });
 
     expect(results).toEqual([]);
+  });
+
+  it("returns keyword-only results with one request when the embedding provider rejects the query", async () => {
+    let requests = 0;
+    server.use(
+      http.post(EMBEDDINGS_URL, () => {
+        requests++;
+        return HttpResponse.json(
+          { error: { message: "Unauthorized: invalid key sk-secret" } },
+          { status: 401 },
+        );
+      }),
+    );
+
+    const result = await searchTool.execute({
+      library: LIBRARY,
+      version: VERSION,
+      query: "revoked at any time",
+    });
+
+    expect(requests).toBe(1);
+    expect(result.results[0]?.url).toBe(`${docsUrl}/authentication.md`);
+    expect(result.warning).toBe(
+      "Keyword-only results: the embedding provider rejected the request.",
+    );
+    expect(JSON.stringify(result)).not.toContain("sk-secret");
+  });
+
+  it("names the retry time in the keyword-only warning for a rate-limited query", async () => {
+    server.use(
+      http.post(EMBEDDINGS_URL, () =>
+        HttpResponse.json(
+          { error: { message: "Rate limit reached" } },
+          { status: 429, headers: { "retry-after": "9" } },
+        ),
+      ),
+    );
+
+    const result = await searchTool.execute({
+      library: LIBRARY,
+      version: VERSION,
+      query: "revoked at any time",
+    });
+
+    expect(result.results[0]?.url).toBe(`${docsUrl}/authentication.md`);
+    expect(result.warning).toBe(
+      "Keyword-only results: the embedding provider is rate limiting requests (try again in 9 seconds).",
+    );
+  });
+
+  it("fails with the fallback reason when keyword search finds nothing either", async () => {
+    server.use(
+      http.post(EMBEDDINGS_URL, () =>
+        HttpResponse.json({ error: { message: "Unauthorized" } }, { status: 401 }),
+      ),
+    );
+
+    await expect(
+      searchTool.execute({
+        library: LIBRARY,
+        version: VERSION,
+        query: "autentication tokn",
+      }),
+    ).rejects.toThrow(
+      "No matching documentation found and semantic search is unavailable: the embedding provider rejected the request.",
+    );
   });
 
   it("suggests the closest library name when the library is unknown", async () => {

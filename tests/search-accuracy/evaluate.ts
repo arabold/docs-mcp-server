@@ -342,7 +342,7 @@ export async function evaluateMode(
           chunks.map((chunk) => ({ url: chunk.url, content: chunk.content })),
         ),
       );
-      const results = await retriever.search(
+      const { results } = await retriever.search(
         query.library,
         "",
         query.query,

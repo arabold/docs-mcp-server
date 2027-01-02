@@ -77,7 +77,7 @@ describe("DocumentRetrieverService", () => {
   it("returns no results when nothing matches the query", async () => {
     await addPage("https://example.com/guide", [{ content: "Install it", path: ["A"] }]);
 
-    expect(await service.search(LIBRARY, VERSION, "zebra")).toEqual([]);
+    expect(await service.search(LIBRARY, VERSION, "zebra")).toEqual({ results: [] });
   });
 
   it("assembles hits with their parent and neighbouring chunks in page order, each chunk once", async () => {
@@ -94,7 +94,7 @@ describe("DocumentRetrieverService", () => {
       { content: "# Reference", path: ["Reference"] },
     ]);
 
-    const results = await service.search(LIBRARY, VERSION, "zebra");
+    const { results } = await service.search(LIBRARY, VERSION, "zebra");
 
     // One preceding and two subsequent siblings per hit by default; the shared
     // parent leads once even though the store returns it after the hits.
@@ -113,7 +113,7 @@ describe("DocumentRetrieverService", () => {
       { content: "Upgrade", path: ["Guide", "Upgrade"] },
     ]);
 
-    const results = await service.search(LIBRARY, VERSION, "zebra");
+    const { results } = await service.search(LIBRARY, VERSION, "zebra");
 
     // Three children by default; a grandchild is not a child
     expect(results.map((r) => r.content)).toEqual([
@@ -148,7 +148,7 @@ describe("DocumentRetrieverService", () => {
         { contentType },
       );
 
-      const results = await service.search(LIBRARY, VERSION, "zebra");
+      const { results } = await service.search(LIBRARY, VERSION, "zebra");
 
       expect
         .soft(
@@ -170,7 +170,8 @@ describe("DocumentRetrieverService", () => {
       },
     );
 
-    const [result] = await service.search(LIBRARY, VERSION, "zebra");
+    const { results } = await service.search(LIBRARY, VERSION, "zebra");
+    const [result] = results;
 
     expect(result).toMatchObject({
       url: "https://example.com/converted",
@@ -183,8 +184,8 @@ describe("DocumentRetrieverService", () => {
   it("returns at most ten results by default, or the requested number", async () => {
     await addMatchingPages(11);
 
-    expect(await service.search(LIBRARY, VERSION, "zebra")).toHaveLength(10);
-    expect(await service.search(LIBRARY, VERSION, "zebra", 3)).toHaveLength(3);
+    expect((await service.search(LIBRARY, VERSION, "zebra")).results).toHaveLength(10);
+    expect((await service.search(LIBRARY, VERSION, "zebra", 3)).results).toHaveLength(3);
   });
 
   it("searches the unversioned documentation when no version is given", async () => {
@@ -194,7 +195,7 @@ describe("DocumentRetrieverService", () => {
       { version: "" },
     );
 
-    const results = await service.search(LIBRARY, null, "zebra");
+    const { results } = await service.search(LIBRARY, null, "zebra");
 
     expect(results.map((r) => r.content)).toEqual(["Unversioned zebra"]);
   });
@@ -237,11 +238,11 @@ describe("DocumentRetrieverService", () => {
 
     it("merges hits on one page that lie within maxChunkDistance and splits the others", async () => {
       // maxChunkDistance is 3: Section 0 and 2 are 2 apart, Section 2 and 8 are 6 apart
-      vi.spyOn(store, "findByContent").mockResolvedValue(
-        await hits({ "Section 0": 0.8, "Section 2": 0.9, "Section 8": 0.7 }),
-      );
+      vi.spyOn(store, "findByContentWithWarning").mockResolvedValue({
+        results: await hits({ "Section 0": 0.8, "Section 2": 0.9, "Section 8": 0.7 }),
+      });
 
-      const results = await service.search(LIBRARY, VERSION, "section");
+      const { results } = await service.search(LIBRARY, VERSION, "section");
 
       // Page order within a result, with the best score of its merged hits
       expect(results.map((r) => [r.content, r.score])).toEqual([
@@ -253,11 +254,11 @@ describe("DocumentRetrieverService", () => {
     it("should sort final results by score", async () => {
       // Section 8 is split from Section 0, so its page yields a weak result
       // ahead of the other page's in page order.
-      vi.spyOn(store, "findByContent").mockResolvedValue(
-        await hits({ "Section 0": 0.5, "Section 8": 0.9, "Other 0": 0.7 }),
-      );
+      vi.spyOn(store, "findByContentWithWarning").mockResolvedValue({
+        results: await hits({ "Section 0": 0.5, "Section 8": 0.9, "Other 0": 0.7 }),
+      });
 
-      const results = await service.search(LIBRARY, VERSION, "section");
+      const { results } = await service.search(LIBRARY, VERSION, "section");
 
       expect(results.map((r) => r.content)).toEqual([
         "Section 8",

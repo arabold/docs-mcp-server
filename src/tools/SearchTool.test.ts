@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import {
   type DocumentManagementService,
   LibraryNotFoundInStoreError,
+  SearchUnavailableError,
   VersionNotFoundInStoreError,
 } from "../store";
 import type { StoreSearchResult } from "../store/types";
@@ -43,7 +44,9 @@ describe("SearchTool", () => {
   ];
 
   it("searches the exact version with the default or given limit", async () => {
-    (mockDocService.searchStore as Mock).mockResolvedValue(mockSearchResults);
+    (mockDocService.searchStore as Mock).mockResolvedValue({
+      results: mockSearchResults,
+    });
     const cases: Array<{ label: string; limit?: number; expectedLimit: number }> = [
       { label: "default limit", expectedLimit: 5 },
       { label: "given limit", limit: 10, expectedLimit: 10 },
@@ -142,7 +145,9 @@ describe("SearchTool", () => {
   });
 
   it("searches the version findBestVersion resolves the request to", async () => {
-    (mockDocService.searchStore as Mock).mockResolvedValue(mockSearchResults);
+    (mockDocService.searchStore as Mock).mockResolvedValue({
+      results: mockSearchResults,
+    });
     const cases: Array<{
       label: string;
       version?: string;
@@ -192,6 +197,53 @@ describe("SearchTool", () => {
     }
   });
 
+  it("returns keyword-only results together with their warning", async () => {
+    (mockDocService.validateLibraryExists as Mock).mockResolvedValue(undefined);
+    (mockDocService.findBestVersion as Mock).mockResolvedValue({
+      bestMatch: "1.0.0",
+      hasUnversioned: false,
+    });
+    const warning = {
+      message: "Keyword-only results: the embedding provider rejected the request.",
+      reason: "the embedding provider rejected the request",
+    };
+    (mockDocService.searchStore as Mock).mockResolvedValue({
+      results: mockSearchResults,
+      warning,
+    });
+
+    const result = await searchTool.execute(baseOptions);
+
+    expect(result).toEqual({
+      results: mockSearchResults,
+      warning: "Keyword-only results: the embedding provider rejected the request.",
+    });
+  });
+
+  it("throws the fallback reason when keyword search finds nothing either", async () => {
+    (mockDocService.validateLibraryExists as Mock).mockResolvedValue(undefined);
+    (mockDocService.findBestVersion as Mock).mockResolvedValue({
+      bestMatch: "1.0.0",
+      hasUnversioned: false,
+    });
+    const reason =
+      "the embedding provider is rate limiting requests (try again in 30 seconds)";
+    (mockDocService.searchStore as Mock).mockResolvedValue({
+      results: [],
+      warning: {
+        message: `Keyword-only results: ${reason}.`,
+        reason,
+      },
+    });
+
+    const failure = searchTool.execute(baseOptions);
+
+    await expect(failure).rejects.toBeInstanceOf(SearchUnavailableError);
+    await expect(failure).rejects.toThrow(
+      `No matching documentation found and semantic search is unavailable: ${reason}.`,
+    );
+  });
+
   it("passes a store error on unchanged", async () => {
     const cases: Array<{
       method: "validateLibraryExists" | "findBestVersion" | "searchStore";
@@ -214,7 +266,7 @@ describe("SearchTool", () => {
         bestMatch: "1.0.0",
         hasUnversioned: false,
       });
-      (mockDocService.searchStore as Mock).mockResolvedValue([]);
+      (mockDocService.searchStore as Mock).mockResolvedValue({ results: [] });
       (mockDocService[method] as Mock).mockRejectedValueOnce(error);
 
       await expect.soft(searchTool.execute(baseOptions), method).rejects.toBe(error);

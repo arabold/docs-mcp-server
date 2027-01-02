@@ -160,7 +160,7 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
     }));
     await store.addDocuments("grouping", "1.0.0", 1, page);
 
-    const results = await new DocumentRetrieverService(store, appConfig).search(
+    const { results } = await new DocumentRetrieverService(store, appConfig).search(
       "grouping",
       "1.0.0",
       "hooks",
@@ -255,6 +255,158 @@ describe("documentSearch - Hybrid Search with Embeddings", () => {
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringMatching(/^⚠️ {2}.*falling back to full-text search.*ECONNREFUSED/),
       );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("returns a keyword-only warning without the provider message and logs the provider error", async () => {
+    await store.addDocuments(
+      "fallbacklib",
+      "1.0.0",
+      1,
+      createScrapeResult(
+        "JavaScript Programming Guide",
+        "https://example.com/js-guide",
+        "JavaScript programming tutorial with code examples and functions",
+      ),
+    );
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
+      Object.assign(new Error("invalid key sk-secret at http://10.0.0.5:8080"), {
+        status: 401,
+      }),
+    );
+
+    try {
+      const outcome = await store.findByContentWithWarning(
+        "fallbacklib",
+        "1.0.0",
+        "JavaScript programming",
+        10,
+      );
+
+      expect(outcome.results.map((r) => r.url)).toEqual(["https://example.com/js-guide"]);
+      expect(outcome.results[0].fts_rank).toBe(1);
+      expect(outcome.warning).toEqual({
+        message: "Keyword-only results: the embedding provider rejected the request.",
+        reason: "the embedding provider rejected the request",
+      });
+      expect(JSON.stringify(outcome.warning)).not.toContain("sk-secret");
+      expect(JSON.stringify(outcome.warning)).not.toContain("10.0.0.5");
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("sk-secret at http://10.0.0.5:8080"),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("names the retry time in the keyword-only warning for a rate-limited query", async () => {
+    await store.addDocuments(
+      "ratelimitedlib",
+      "1.0.0",
+      1,
+      createScrapeResult(
+        "JavaScript Programming Guide",
+        "https://example.com/js-guide",
+        "JavaScript programming tutorial with code examples and functions",
+      ),
+    );
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
+      Object.assign(new Error("429 Too Many Requests"), {
+        status: 429,
+        headers: { "retry-after": "15" },
+      }),
+    );
+
+    try {
+      const outcome = await store.findByContentWithWarning(
+        "ratelimitedlib",
+        "1.0.0",
+        "JavaScript programming",
+        10,
+      );
+
+      expect(outcome.warning).toEqual({
+        message:
+          "Keyword-only results: the embedding provider is rate limiting requests (try again in 15 seconds).",
+        reason:
+          "the embedding provider is rate limiting requests (try again in 15 seconds)",
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("returns the keyword-only warning through the retriever when embedding fails", async () => {
+    await store.addDocuments(
+      "retrieverfallback",
+      "1.0.0",
+      1,
+      createScrapeResult(
+        "JavaScript Programming Guide",
+        "https://example.com/js-guide",
+        "JavaScript programming tutorial with code examples and functions",
+      ),
+    );
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
+      new Error("ECONNREFUSED"),
+    );
+
+    try {
+      const outcome = await new DocumentRetrieverService(store, appConfig).search(
+        "retrieverfallback",
+        "1.0.0",
+        "JavaScript programming",
+        10,
+      );
+
+      expect(outcome.results.map((r) => r.url)).toEqual(["https://example.com/js-guide"]);
+      expect(outcome.warning).toEqual({
+        message: "Keyword-only results: the embedding provider could not be reached.",
+        reason: "the embedding provider could not be reached",
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("keeps the warning when full-text search finds nothing either", async () => {
+    await store.addDocuments(
+      "emptyfallback",
+      "1.0.0",
+      1,
+      createScrapeResult(
+        "JavaScript Programming Guide",
+        "https://example.com/js-guide",
+        "JavaScript programming tutorial with code examples and functions",
+      ),
+    );
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.mocked(embeddingsOf(store).embedQuery).mockRejectedValueOnce(
+      Object.assign(new Error("Unauthorized"), { status: 401 }),
+    );
+
+    try {
+      const outcome = await store.findByContentWithWarning(
+        "emptyfallback",
+        "1.0.0",
+        "nonexistentword",
+        10,
+      );
+
+      expect(outcome.results).toEqual([]);
+      expect(outcome.warning).toEqual({
+        message: "Keyword-only results: the embedding provider rejected the request.",
+        reason: "the embedding provider rejected the request",
+      });
     } finally {
       warnSpy.mockRestore();
     }
@@ -410,7 +562,7 @@ describe("documentSearch - FTS-only Search and Stop Words", () => {
       }));
       await store.addDocuments("grouping", "1.0.0", 1, page);
 
-      const results = await new DocumentRetrieverService(store, appConfig).search(
+      const { results } = await new DocumentRetrieverService(store, appConfig).search(
         "grouping",
         "1.0.0",
         "hooks",

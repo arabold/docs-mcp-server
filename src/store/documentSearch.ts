@@ -1,6 +1,7 @@
 import type { Database as DatabaseType } from "better-sqlite3";
 import { logger } from "../utils/logger";
-import type { DbChunk, DbChunkRank, DbPageChunk } from "./types";
+import { describeQueryEmbeddingFailure } from "./embeddings/queryFailure";
+import type { DbChunk, DbChunkRank, DbPageChunk, SearchFallbackWarning } from "./types";
 
 /**
  * How many full-text candidates are sorted by score alone before the
@@ -90,8 +91,16 @@ export interface SearchVersionParams {
   query: string;
   limit: number;
   searchConfig: SearchConfig;
+  /** Configured timeout of a query embedding attempt, named in the timeout warning. */
+  queryTimeoutMs?: number;
   /** When provided, runs hybrid vector + FTS search, falling back to FTS-only if embedding fails. */
   embedQuery?: (query: string) => Promise<number[]>;
+}
+
+/** Ranked chunks from one version, with a warning when only full-text results were returned. */
+export interface VersionSearchResult {
+  results: (DbPageChunk & DbChunkRank)[];
+  warning?: SearchFallbackWarning;
 }
 
 /**
@@ -274,24 +283,29 @@ function assignRanks(
 /**
  * Searches one resolved library version using hybrid vector + FTS5 Reciprocal
  * Rank Fusion when `embedQuery` is supplied, falling back to FTS5-only ranking
- * when `embedQuery` is omitted or fails.
+ * when `embedQuery` is omitted or fails. A failed embedder logs the provider
+ * error and returns keyword-only results with a short user-facing warning.
  *
  * @param db - Open better-sqlite3 database handle.
  * @param params - Version identifiers, query text, limit, search weights, and optional embedder.
- * @returns Ranked page chunks matching the query.
+ * @returns Ranked page chunks matching the query, and a warning when embedding failed.
  */
 export async function searchVersionContent(
   db: DatabaseType,
   params: SearchVersionParams,
-): Promise<(DbPageChunk & DbChunkRank)[]> {
-  const { libraryId, versionId, query, limit, searchConfig, embedQuery } = params;
+): Promise<VersionSearchResult> {
+  const { libraryId, versionId, query, limit, searchConfig, queryTimeoutMs, embedQuery } =
+    params;
   const ftsQuery = escapeFtsQuery(query);
 
   let embedding: number[] | null = null;
+  let warning: SearchFallbackWarning | undefined;
   if (embedQuery) {
     try {
       embedding = await embedQuery(query);
     } catch (error) {
+      const failure = describeQueryEmbeddingFailure(error, queryTimeoutMs);
+      warning = { message: failure.message, reason: failure.reason };
       logger.warn(
         `⚠️  Query embedding failed; falling back to full-text search: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -390,20 +404,22 @@ export async function searchVersionContent(
       .sort((a, b) => b.rrf_score - a.rrf_score || compareTies(a, b))
       .slice(0, limit);
 
-    return topResults.map((row) => {
-      const result: DbPageChunk = {
-        ...parseMetadata(row),
-        url: row.url || "",
-        title: row.title || null,
-        source_content_type: row.source_content_type || null,
-        content_type: row.content_type || null,
-      };
-      return Object.assign(result, {
-        score: row.rrf_score,
-        vec_rank: row.vec_rank,
-        fts_rank: row.fts_rank,
-      });
-    });
+    return {
+      results: topResults.map((row) => {
+        const result: DbPageChunk = {
+          ...parseMetadata(row),
+          url: row.url || "",
+          title: row.title || null,
+          source_content_type: row.source_content_type || null,
+          content_type: row.content_type || null,
+        };
+        return Object.assign(result, {
+          score: row.rrf_score,
+          vec_rank: row.vec_rank,
+          fts_rank: row.fts_rank,
+        });
+      }),
+    };
   }
 
   const stmt = db.prepare(`
@@ -435,17 +451,20 @@ export async function searchVersionContent(
     fts_score: number;
   })[];
 
-  return rawResults.map((row, index) => {
-    const result: DbPageChunk = {
-      ...parseMetadata(row),
-      url: row.url || "",
-      title: row.title || null,
-      source_content_type: row.source_content_type || null,
-      content_type: row.content_type || null,
-    };
-    return Object.assign(result, {
-      score: -row.fts_score,
-      fts_rank: index + 1,
-    });
-  });
+  return {
+    results: rawResults.map((row, index) => {
+      const result: DbPageChunk = {
+        ...parseMetadata(row),
+        url: row.url || "",
+        title: row.title || null,
+        source_content_type: row.source_content_type || null,
+        content_type: row.content_type || null,
+      };
+      return Object.assign(result, {
+        score: -row.fts_score,
+        fts_rank: index + 1,
+      });
+    }),
+    ...(warning ? { warning } : {}),
+  };
 }

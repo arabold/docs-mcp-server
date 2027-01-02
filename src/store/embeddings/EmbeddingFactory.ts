@@ -8,9 +8,14 @@ import {
   OpenAIEmbeddings,
   type OpenAIEmbeddingsParams,
 } from "@langchain/openai";
+import { NodeHttpHandler } from "@smithy/node-http-handler";
 import { type AppConfig, DEFAULT_CONFIG } from "../../utils/config";
 import { logger } from "../../utils/logger";
 import { MissingCredentialsError } from "../errors";
+import {
+  AbortableGoogleGenerativeAIEmbeddings,
+  AbortableVertexAIEmbeddings,
+} from "./AbortableQueryEmbeddings";
 import {
   type EmbeddingProvider,
   SUPPORTED_PROVIDERS,
@@ -21,7 +26,10 @@ import {
   resolveEmbeddingRequestOptions,
 } from "./EmbeddingRequestOptions";
 import { FixedDimensionEmbeddings } from "./FixedDimensionEmbeddings";
-import { PerModeOpenAIEmbeddings } from "./PerModeOpenAIEmbeddings";
+import {
+  PerModeOpenAIEmbeddings,
+  RequestParamsOpenAIEmbeddings,
+} from "./PerModeOpenAIEmbeddings";
 import { RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 import { rethrowRateLimitErrors } from "./rateLimitErrors";
 
@@ -97,67 +105,36 @@ export function areCredentialsAvailable(provider: EmbeddingProvider): boolean {
   }
 }
 
+/** Settings for one provider client built by the factory. */
+interface ProviderClientSettings {
+  /** Request timeout handed to providers whose client accepts one. */
+  timeoutMs?: number;
+  /** Retries of the LangChain caller; omitted keeps the client default. */
+  maxRetries?: number;
+  /** True for the client that embeds search queries only. */
+  forQuery: boolean;
+}
+
 /**
- * Creates an embedding model instance based on the specified provider and model name.
- * The provider and model name should be specified in the format "provider:model_name"
- * (e.g., "google:text-embedding-004"). If no provider is specified (i.e., just "model_name"),
- * OpenAI is used as the default provider.
- *
- * Environment variables required per provider:
- * - OpenAI: OPENAI_API_KEY (and optionally OPENAI_API_BASE, OPENAI_ORG_ID)
- * - Google Cloud Vertex AI: GOOGLE_APPLICATION_CREDENTIALS (path to service account JSON)
- * - Google GenAI (Gemini): GOOGLE_API_KEY
- * - AWS: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION (or BEDROCK_AWS_REGION)
- * - Microsoft: AZURE_OPENAI_API_KEY, AZURE_OPENAI_API_INSTANCE_NAME, AZURE_OPENAI_API_DEPLOYMENT_NAME, AZURE_OPENAI_API_VERSION
- *
- * The OpenAI client applies `embeddings.documentRequestParams` and
- * `embeddings.queryRequestParams` from `runtime.config`: the first is added to
- * the body of the requests that embed documents, the second to the requests
- * that embed queries. Other providers ignore these settings.
- *
- * @param providerAndModel - The provider and model name in the format "provider:model_name"
- *                          or just "model_name" for OpenAI models.
- * @returns The provider client wrapped in the rate limiter. `runtime.config` sets the limits;
- *          without it the defaults apply.
- * @throws {UnsupportedProviderError} Runtime backstop for a supported provider
- *          that has no construction branch. An unrecognized prefix is not an
- *          error — it is treated as an OpenAI-compatible model name.
- * @throws {ModelConfigurationError} If there's an issue with the model configuration.
+ * Builds one provider client. Document clients keep the provider defaults and
+ * retries; the query client gets no retries and is bounded by the query timeout.
  */
-export function createEmbeddingModel(
+function createProviderClient(
+  provider: EmbeddingProvider,
+  model: string,
   providerAndModel: string,
-  runtime?: {
-    requestTimeoutMs?: number;
-    vectorDimension?: number;
-    config?: AppConfig["embeddings"];
-  },
+  vectorDimension: number,
+  config: AppConfig["embeddings"] | undefined,
+  settings: ProviderClientSettings,
 ): Embeddings {
-  const config = runtime?.config;
-  const requestTimeoutMs = runtime?.requestTimeoutMs ?? config?.requestTimeoutMs;
-  const vectorDimension = runtime?.vectorDimension ?? config?.vectorDimension;
-  if (vectorDimension === undefined) {
-    throw new ModelConfigurationError(
-      "Embedding vector dimension is required; set DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION or embeddings.vectorDimension in config.",
-    );
-  }
-  // Parse provider and model name using the shared specification rules
-  const { provider, model } = splitModelSpec(providerAndModel);
-
-  // Default configuration for each provider
-  // The rate limiter owns rate-limit retries: the client rethrows a 429 at once.
-  const baseConfig = { stripNewLines: true, onFailedAttempt: rethrowRateLimitErrors };
-
+  // The limiter owns rate-limit retries for document calls: the client
+  // rethrows a 429 at once. The query client disables retries completely.
+  const baseConfig = {
+    stripNewLines: true,
+    onFailedAttempt: rethrowRateLimitErrors,
+    ...(settings.maxRetries === undefined ? {} : { maxRetries: settings.maxRetries }),
+  };
   const requestOptions = resolveEmbeddingRequestOptions(providerAndModel, config);
-  if (provider !== "openai" && config) {
-    const ignored = configuredRequestOptions(config);
-    if (ignored !== "") {
-      logger.warn(
-        `⚠ The ${provider} embedding provider ignores ${ignored}; only the openai provider applies them`,
-      );
-    }
-  }
-
-  let embeddings: Embeddings;
 
   switch (provider) {
     case "openai": {
@@ -174,7 +151,7 @@ export function createEmbeddingModel(
         apiKey,
         modelName: model,
         batchSize: 512, // OpenAI supports large batches
-        timeout: requestTimeoutMs,
+        timeout: settings.timeoutMs,
         // Request plain float arrays instead of letting the OpenAI SDK pick its
         // default. Without this the SDK sends `encoding_format: "base64"` and then
         // unconditionally base64-decodes the response. OpenAI-compatible providers
@@ -184,9 +161,19 @@ export function createEmbeddingModel(
         encodingFormat: "float",
         configuration: {
           ...(baseURL ? { baseURL } : {}),
-          timeout: requestTimeoutMs,
+          timeout: settings.timeoutMs,
         },
       };
+
+      if (settings.forQuery) {
+        return Object.keys(requestOptions.queryRequestParams).length === 0
+          ? new OpenAIEmbeddings(openaiConfig)
+          : new RequestParamsOpenAIEmbeddings(
+              openaiConfig,
+              requestOptions.queryRequestParams,
+            );
+      }
+
       // Both clients of PerModeOpenAIEmbeddings are built from openaiConfig, so
       // the rate limit rethrow in baseConfig reaches the document and the query
       // client. When both param sets are empty the client is a plain
@@ -195,26 +182,26 @@ export function createEmbeddingModel(
         Object.keys(requestOptions.documentRequestParams).length === 0 &&
         Object.keys(requestOptions.queryRequestParams).length === 0
       ) {
-        embeddings = new OpenAIEmbeddings(openaiConfig);
-      } else {
-        embeddings = new PerModeOpenAIEmbeddings(
-          openaiConfig,
-          requestOptions.documentRequestParams,
-          requestOptions.queryRequestParams,
-        );
+        return new OpenAIEmbeddings(openaiConfig);
       }
-      break;
+      return new PerModeOpenAIEmbeddings(
+        openaiConfig,
+        requestOptions.documentRequestParams,
+        requestOptions.queryRequestParams,
+      );
     }
 
     case "vertex": {
       if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
         throw new MissingCredentialsError("vertex", ["GOOGLE_APPLICATION_CREDENTIALS"]);
       }
-      embeddings = new VertexAIEmbeddings({
+      const fields = {
         ...baseConfig,
         model: model, // e.g., "text-embedding-004"
-      });
-      break;
+      };
+      return settings.forQuery
+        ? new AbortableVertexAIEmbeddings(fields)
+        : new VertexAIEmbeddings(fields);
     }
 
     case "gemini": {
@@ -223,18 +210,20 @@ export function createEmbeddingModel(
       }
       // Create base embeddings and wrap with FixedDimensionEmbeddings since Gemini
       // supports MRL (Matryoshka Representation Learning) for safe truncation
-      const baseEmbeddings = new GoogleGenerativeAIEmbeddings({
+      const fields = {
         ...baseConfig,
         apiKey: process.env.GOOGLE_API_KEY,
         model: model, // e.g., "gemini-embedding-exp-03-07"
-      });
-      embeddings = new FixedDimensionEmbeddings(
+      };
+      const baseEmbeddings = settings.forQuery
+        ? new AbortableGoogleGenerativeAIEmbeddings(fields)
+        : new GoogleGenerativeAIEmbeddings(fields);
+      return new FixedDimensionEmbeddings(
         baseEmbeddings,
         vectorDimension,
         providerAndModel,
         true,
       );
-      break;
     }
 
     case "aws": {
@@ -271,13 +260,27 @@ export function createEmbeddingModel(
             }
           : undefined;
 
-      embeddings = new BedrockEmbeddings({
+      return new BedrockEmbeddings({
         ...baseConfig,
         model: model, // e.g., "amazon.titan-embed-text-v1"
         region,
         ...(credentials ? { credentials } : {}),
+        // The AWS SDK retries on its own unless the query client caps it at one
+        // attempt, and its Node handler aborts an unanswered request at the query timeout.
+        ...(settings.forQuery
+          ? {
+              clientOptions: {
+                maxAttempts: 1,
+                requestHandler: new NodeHttpHandler({
+                  connectionTimeout: settings.timeoutMs,
+                  requestTimeout: settings.timeoutMs,
+                  socketTimeout: settings.timeoutMs,
+                  throwOnRequestTimeout: true,
+                }),
+              },
+            }
+          : {}),
       });
-      break;
     }
 
     case "microsoft": {
@@ -301,15 +304,15 @@ export function createEmbeddingModel(
         throw new MissingCredentialsError("microsoft", missingCredentials);
       }
 
-      embeddings = new AzureOpenAIEmbeddings({
+      return new AzureOpenAIEmbeddings({
         ...baseConfig,
         azureOpenAIApiKey: process.env.AZURE_OPENAI_API_KEY,
         azureOpenAIApiInstanceName: process.env.AZURE_OPENAI_API_INSTANCE_NAME,
         azureOpenAIApiDeploymentName: process.env.AZURE_OPENAI_API_DEPLOYMENT_NAME,
         azureOpenAIApiVersion: process.env.AZURE_OPENAI_API_VERSION,
         deploymentName: model,
+        ...(settings.timeoutMs === undefined ? {} : { timeout: settings.timeoutMs }),
       });
-      break;
     }
 
     // Every supported provider has a branch above, so this is unreachable through
@@ -320,11 +323,101 @@ export function createEmbeddingModel(
       throw new UnsupportedProviderError(unhandled);
     }
   }
+}
+
+/**
+ * Creates an embedding model instance based on the specified provider and model name.
+ * The provider and model name should be specified in the format "provider:model_name"
+ * (e.g., "google:text-embedding-004"). If no provider is specified (i.e., just "model_name"),
+ * OpenAI is used as the default provider.
+ *
+ * Environment variables required per provider:
+ * - OpenAI: OPENAI_API_KEY (and optionally OPENAI_API_BASE, OPENAI_ORG_ID)
+ * - Google Cloud Vertex AI: GOOGLE_APPLICATION_CREDENTIALS (path to service account JSON)
+ * - Google GenAI (Gemini): GOOGLE_API_KEY
+ * - AWS: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION (or BEDROCK_AWS_REGION)
+ * - Microsoft: AZURE_OPENAI_API_KEY, AZURE_OPENAI_API_INSTANCE_NAME, AZURE_OPENAI_API_DEPLOYMENT_NAME, AZURE_OPENAI_API_VERSION
+ *
+ * The OpenAI client applies `embeddings.documentRequestParams` to document
+ * requests and `embeddings.queryRequestParams` to query requests. Other
+ * providers ignore these settings.
+ *
+ * Document calls keep the provider client's retries. A search query gets a
+ * separate client that makes one attempt within `embeddings.queryTimeoutMs`,
+ * so an unavailable provider cannot stall a search through client retries.
+ *
+ * @param providerAndModel - The provider and model name in the format "provider:model_name"
+ *                          or just "model_name" for OpenAI models.
+ * @param runtime - Optional runtime settings; `config` supplies the limits and timeouts.
+ * @returns The provider clients wrapped in the rate limiter and query timeout.
+ * @throws {UnsupportedProviderError} Runtime backstop for a supported provider
+ *          that has no construction branch. An unrecognized prefix is not an
+ *          error — it is treated as an OpenAI-compatible model name.
+ * @throws {ModelConfigurationError} If there's an issue with the model configuration.
+ */
+export function createEmbeddingModel(
+  providerAndModel: string,
+  runtime?: {
+    requestTimeoutMs?: number;
+    vectorDimension?: number;
+    config?: AppConfig["embeddings"];
+  },
+): Embeddings {
+  const config = runtime?.config;
+  const requestTimeoutMs = runtime?.requestTimeoutMs ?? config?.requestTimeoutMs;
+  const queryTimeoutMs =
+    config?.queryTimeoutMs ?? DEFAULT_CONFIG.embeddings.queryTimeoutMs;
+  const vectorDimension = runtime?.vectorDimension ?? config?.vectorDimension;
+  if (vectorDimension === undefined) {
+    throw new ModelConfigurationError(
+      "Embedding vector dimension is required; set DOCS_MCP_EMBEDDINGS_VECTOR_DIMENSION or embeddings.vectorDimension in config.",
+    );
+  }
+  // Parse provider and model name using the shared specification rules
+  const { provider, model } = splitModelSpec(providerAndModel);
+
+  if (provider !== "openai" && config) {
+    const ignored = configuredRequestOptions(config);
+    if (ignored !== "") {
+      logger.warn(
+        `⚠ The ${provider} embedding provider ignores ${ignored}; only the openai provider applies them`,
+      );
+    }
+  }
+
+  const documentEmbeddings = createProviderClient(
+    provider,
+    model,
+    providerAndModel,
+    vectorDimension,
+    config,
+    {
+      timeoutMs: provider === "openai" ? requestTimeoutMs : undefined,
+      forQuery: false,
+    },
+  );
+  const queryEmbeddings = createProviderClient(
+    provider,
+    model,
+    providerAndModel,
+    vectorDimension,
+    config,
+    {
+      timeoutMs: queryTimeoutMs,
+      maxRetries: 0,
+      forQuery: true,
+    },
+  );
 
   // Every provider goes through the rate limiter, with the defaults when no config is given.
   const limits = config ?? DEFAULT_CONFIG.embeddings;
-  return new RateLimitedEmbeddings(embeddings, {
-    maxTokensPerMinute: limits.maxTokensPerMinute,
-    rateLimitRetryBudgetMs: limits.rateLimitRetryBudgetMs,
-  });
+  return new RateLimitedEmbeddings(
+    documentEmbeddings,
+    {
+      maxTokensPerMinute: limits.maxTokensPerMinute,
+      rateLimitRetryBudgetMs: limits.rateLimitRetryBudgetMs,
+      queryTimeoutMs,
+    },
+    queryEmbeddings,
+  );
 }

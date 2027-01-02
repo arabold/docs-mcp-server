@@ -1,5 +1,7 @@
 import { Embeddings } from "@langchain/core/embeddings";
 import { logger } from "../../utils/logger";
+import { isAbortableQueryEmbeddings } from "./AbortableQueryEmbeddings";
+import { DEFAULT_QUERY_TIMEOUT_MS, EmbeddingQueryTimeoutError } from "./queryFailure";
 import { isRateLimitError, retryAfterMs } from "./rateLimitErrors";
 
 /** Length of the sliding token window, in milliseconds. */
@@ -24,6 +26,12 @@ export interface RateLimitConfig {
    * before rejecting it with the original error. The application default is 5 minutes.
    */
   rateLimitRetryBudgetMs: number;
+
+  /**
+   * Maximum time in milliseconds for one query embedding attempt. Defaults to
+   * 10 seconds.
+   */
+  queryTimeoutMs?: number;
 }
 
 interface QueuedCall {
@@ -47,8 +55,9 @@ interface TokenWindowEntry {
  * - Retry with exponential backoff on rate limits, one probe call after each pause
  * - Optional token-per-minute budget with a sliding window
  *
- * Both apply to document calls. A query goes straight to the client: it never waits
- * for a pause or the budget, and a rate limit rejects it at once with the original error.
+ * Both apply to document calls. A query goes straight to the query client: it never
+ * waits for a pause or the budget, it makes one attempt within `queryTimeoutMs`,
+ * and a rate limit rejects it at once with the original error.
  *
  * Applied by EmbeddingFactory to all providers.
  */
@@ -64,6 +73,7 @@ export class RateLimitedEmbeddings extends Embeddings {
   constructor(
     private readonly embeddings: Embeddings,
     private readonly config: RateLimitConfig,
+    private readonly queryEmbeddings: Embeddings = embeddings,
   ) {
     super({});
   }
@@ -285,16 +295,37 @@ export class RateLimitedEmbeddings extends Embeddings {
   }
 
   /**
-   * Embeds one query text. The call goes straight to the client: it does not wait for a
-   * pause or the token budget, and a rate limit error reaches the caller unchanged.
-   * The query counts in the token window.
+   * Embeds one query text. The call goes straight to the query client: it does not
+   * wait for a pause or the token budget, it runs within `queryTimeoutMs`, and a rate
+   * limit error reaches the caller unchanged. On timeout the provider request is
+   * aborted when the client supports an AbortSignal. The query counts in the token
+   * window.
    *
    * @param text - The text to embed
    * @returns The embedding vector
    */
   async embedQuery(text: string): Promise<number[]> {
     this.recordTokens([text], "query");
-    return this.embeddings.embedQuery(text);
+    const timeoutMs = this.config.queryTimeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new EmbeddingQueryTimeoutError(timeoutMs);
+        reject(error);
+        controller.abort(error);
+      }, timeoutMs);
+    });
+    try {
+      const pending = isAbortableQueryEmbeddings(this.queryEmbeddings)
+        ? this.queryEmbeddings.embedQueryWithSignal(text, controller.signal)
+        : this.queryEmbeddings.embedQuery(text);
+      return await Promise.race([pending, timeout]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   /**

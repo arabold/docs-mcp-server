@@ -19,8 +19,8 @@ import type {
   ListVersionChunksResult,
   PageContentOptions,
   PageContentResult,
+  SearchOutcome,
   StoredScraperOptions,
-  StoreSearchResult,
   VersionChunkStats,
   VersionComposition,
   VersionRef,
@@ -65,7 +65,7 @@ export class DocumentManagementClient implements IDocumentManagement {
     version: string | null | undefined,
     query: string,
     limit?: number,
-  ): Promise<StoreSearchResult[]> {
+  ): Promise<SearchOutcome> {
     return this.client.search.query({ library, version: version ?? null, query, limit });
   }
 

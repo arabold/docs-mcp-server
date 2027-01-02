@@ -57,3 +57,29 @@ describe("DocumentManagementClient.getEmbeddingConfigInfo", () => {
     await expect(client.getEmbeddingConfigInfo()).rejects.toThrow("down");
   });
 });
+
+describe("DocumentManagementClient.searchStore", () => {
+  it("returns the worker's keyword-only warning with its results", async () => {
+    const outcome = {
+      results: [{ url: "https://example.com/hooks", content: "# Hooks", score: 0.8 }],
+      warning: {
+        message: "Keyword-only results: the embedding provider rejected the request.",
+        reason: "the embedding provider rejected the request",
+      },
+    };
+    const query = vi.fn().mockResolvedValue(outcome);
+    const client = new DocumentManagementClient({
+      search: { query },
+    } as unknown as ApiClient);
+
+    await expect(client.searchStore("react", "1.0.0", "hooks", 5)).resolves.toEqual(
+      outcome,
+    );
+    expect(query).toHaveBeenCalledWith({
+      library: "react",
+      version: "1.0.0",
+      query: "hooks",
+      limit: 5,
+    });
+  });
+});

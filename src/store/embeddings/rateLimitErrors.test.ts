@@ -288,6 +288,19 @@ describe("retryAfterMs", () => {
     expect(retryAfterMs(error)).toBe(7000);
   });
 
+  test("reads a numeric retryAfterMs property", () => {
+    const error = createErrorWithFields("Error", { retryAfterMs: 2500 });
+    expect(retryAfterMs(error)).toBe(2500);
+  });
+
+  test("reads headers from the cause of a wrapper error", () => {
+    const cause = createErrorWithFields("Error", {
+      headers: { "retry-after": "4" },
+    });
+    const error = createErrorWithFields("Wrapper", { cause });
+    expect(retryAfterMs(error)).toBe(4000);
+  });
+
   test("returns 0 for Retry-After 0", () => {
     const error = createErrorWithFields("Error", { headers: { "retry-after": "0" } });
     expect(retryAfterMs(error)).toBe(0);

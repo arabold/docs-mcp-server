@@ -1,5 +1,6 @@
 import { Embeddings } from "@langchain/core/embeddings";
 import { DimensionError } from "../errors";
+import { isAbortableQueryEmbeddings } from "./AbortableQueryEmbeddings";
 
 /**
  * Wrapper around an Embeddings implementation that ensures vectors have a fixed dimension.
@@ -47,6 +48,21 @@ export class FixedDimensionEmbeddings extends Embeddings {
 
   async embedQuery(text: string): Promise<number[]> {
     const vector = await this.embeddings.embedQuery(text);
+    return this.normalizeVector(vector);
+  }
+
+  /**
+   * Embeds one query with an abort signal forwarded to the wrapped client when
+   * it supports one, then normalizes the vector to the target dimension.
+   *
+   * @param text - Query text to embed.
+   * @param signal - Signal that cancels the provider request.
+   * @returns The normalized embedding vector.
+   */
+  async embedQueryWithSignal(text: string, signal: AbortSignal): Promise<number[]> {
+    const vector = isAbortableQueryEmbeddings(this.embeddings)
+      ? await this.embeddings.embedQueryWithSignal(text, signal)
+      : await this.embeddings.embedQuery(text);
     return this.normalizeVector(vector);
   }
 

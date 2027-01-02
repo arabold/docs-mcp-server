@@ -269,9 +269,11 @@ describe("CLI E2E", () => {
       const result = await scrape("Fetched", ScrapeMode.Auto);
 
       expect(result.code, result.stderr).toBe(0);
-      const hits = await withStore(storePath, (store) => store.searchStore("Fetched", "", "Melville"), {
-        configPath,
-      });
+      const { results: hits } = await withStore(
+        storePath,
+        (store) => store.searchStore("Fetched", "", "Melville"),
+        { configPath },
+      );
       expect(hits.map((hit) => hit.content).join("\n")).toContain("Moby-Dick");
     }, 60_000);
   });

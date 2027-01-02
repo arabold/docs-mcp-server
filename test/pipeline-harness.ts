@@ -273,7 +273,8 @@ export function usePipelineHarness(options: PipelineHarnessOptions): PipelineHar
         .join("\n");
     },
     async search(query, limit = 10) {
-      return active().docService.searchStore(library, version, query, limit);
+      return (await active().docService.searchStore(library, version, query, limit))
+        .results;
     },
     outcomeOf(url) {
       return events()

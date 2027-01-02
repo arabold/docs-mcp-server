@@ -1050,6 +1050,27 @@ describe("loadConfig", () => {
   });
 });
 
+describe("embeddings query timeout", () => {
+  it("defaults to 10 seconds", () => {
+    expect(loadWithoutFile().embeddings.queryTimeoutMs).toBe(10_000);
+  });
+
+  it("reads DOCS_MCP_EMBEDDINGS_QUERY_TIMEOUT_MS", () => {
+    vi.stubEnv("DOCS_MCP_EMBEDDINGS_QUERY_TIMEOUT_MS", "2500");
+
+    expect(loadWithoutFile().embeddings.queryTimeoutMs).toBe(2500);
+  });
+
+  it("reads embeddings.queryTimeoutMs from a config file", () => {
+    const configPath = writeConfigFile(
+      "query-timeout.yaml",
+      yamlWithSetting("embeddings.queryTimeoutMs", 4000),
+    );
+
+    expect(loadConfig({}, { configPath }).embeddings.queryTimeoutMs).toBe(4000);
+  });
+});
+
 describe("embeddings rate-limit settings", () => {
   it("reads the settings from their environment variables", () => {
     vi.stubEnv("DOCS_MCP_EMBEDDINGS_MAX_TOKENS_PER_MINUTE", "45000");
