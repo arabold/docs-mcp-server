@@ -1,6 +1,10 @@
 import { Embeddings } from "@langchain/core/embeddings";
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  TestMeterProvider,
+  ThrowingMeterProvider,
+} from "../../observability/testMeterProvider";
 import { logger } from "../../utils/logger";
 import { type RateLimitConfig, RateLimitedEmbeddings } from "./RateLimitedEmbeddings";
 import { rethrowRateLimitErrors } from "./rateLimitErrors";
@@ -1059,5 +1063,187 @@ describe("RateLimitedEmbeddings timers", () => {
     await result;
 
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("RateLimitedEmbeddings metrics", () => {
+  let provider: TestMeterProvider;
+
+  beforeEach(() => {
+    provider = new TestMeterProvider();
+    provider.register();
+  });
+
+  afterEach(() => {
+    provider.unregister();
+  });
+
+  /** The limiter's metric attributes, labelled with a provider name. */
+  function limiterFor(fake: Embeddings, providerName: string): RateLimitedEmbeddings {
+    return new RateLimitedEmbeddings(
+      fake,
+      { rateLimitRetryBudgetMs: 600_000 },
+      providerName,
+    );
+  }
+
+  /** The requests counted so far, as `mode/outcome[/error type]=count`, sorted. */
+  function requests(): string[] {
+    return provider
+      .of("docs_mcp.embedding.requests")
+      .map((m) => {
+        const a = m.attributes;
+        const errorType = a["error.type"] ? `/${a["error.type"]}` : "";
+        return `${a["docs_mcp.embedding.mode"]}/${a["docs_mcp.outcome"]}${errorType}=${m.value}`;
+      })
+      .sort();
+  }
+
+  test("counts a rate-limited document call, its retry and the final call", async () => {
+    const fake = new FakeEmbeddings();
+    fake.behave = (_call, n) => {
+      if (n === 1) {
+        throw rateLimited();
+      }
+    };
+    const limiter = limiterFor(fake, "openai");
+
+    const result = limiter.embedDocuments(["a", "b", "c"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+
+    expect(requests()).toEqual(["document/error/rate_limit=1", "document/ok=1"]);
+    expect(
+      provider.sum("docs_mcp.embedding.retries", {
+        "docs_mcp.embedding.provider": "openai",
+      }),
+    ).toBe(1);
+    // Both attempts sent the three texts
+    expect(
+      provider.sum("docs_mcp.embedding.texts", { "docs_mcp.embedding.mode": "document" }),
+    ).toBe(6);
+    for (const m of provider.of("docs_mcp.embedding.requests")) {
+      expect(m.attributes["docs_mcp.embedding.provider"]).toBe("openai");
+    }
+    expect(provider.of("docs_mcp.embedding.duration")).toHaveLength(2);
+  });
+
+  test("counts a query by mode and a failed call by its error type", async () => {
+    const fake = new FakeEmbeddings();
+    const limiter = limiterFor(fake, "gemini");
+
+    await limiter.embedQuery("how do hooks work");
+    fake.behave = () => {
+      throw new Error("provider down");
+    };
+    await expect(limiter.embedQuery("again")).rejects.toThrow("provider down");
+    fake.behave = () => {
+      throw rateLimited();
+    };
+    await expect(limiter.embedQuery("again")).rejects.toThrow("429");
+
+    expect(requests()).toEqual([
+      "query/error/_OTHER=1",
+      "query/error/rate_limit=1",
+      "query/ok=1",
+    ]);
+    // A query is never retried
+    expect(provider.of("docs_mcp.embedding.retries")).toEqual([]);
+  });
+
+  test("counts a document call that failed for another reason as `_OTHER`, without a retry", async () => {
+    const fake = new FakeEmbeddings();
+    fake.behave = () => {
+      throw Object.assign(new Error("400 input too large"), { status: 400 });
+    };
+    const limiter = limiterFor(fake, "openai");
+    const outcome = settle(limiter.embedDocuments(["a"]));
+
+    await flush();
+
+    expect(outcome.done()).toBe(true);
+    expect(requests()).toEqual(["document/error/_OTHER=1"]);
+    expect(provider.of("docs_mcp.embedding.retries")).toEqual([]);
+  });
+
+  test("records nothing for a call that waits in the queue", async () => {
+    const fake = new FakeEmbeddings();
+    const hold = fake.hold();
+    const limiter = limiterFor(fake, "openai");
+
+    const result = limiter.embedDocuments(["a"]);
+    await flush();
+
+    expect(requests()).toEqual([]);
+    hold.release();
+    await result;
+    expect(requests()).toEqual(["document/ok=1"]);
+  });
+
+  test("labels calls with the unknown provider when none is given", async () => {
+    const limiter = createLimiter(new FakeEmbeddings());
+
+    await limiter.embedQuery("q");
+
+    expect(provider.of("docs_mcp.embedding.requests")[0].attributes).toMatchObject({
+      "docs_mcp.embedding.provider": "unknown",
+    });
+  });
+
+  test("never records the text it embeds", async () => {
+    const limiter = limiterFor(new FakeEmbeddings(), "openai");
+
+    await limiter.embedQuery("a secret query string");
+    await limiter.embedDocuments(["a secret document"]);
+
+    expect(JSON.stringify(provider.measurements)).not.toContain("secret");
+  });
+
+  test("returns the vectors of a document call although the meter throws", async () => {
+    new ThrowingMeterProvider().register();
+    const fake = new FakeEmbeddings();
+    const limiter = limiterFor(fake, "openai");
+
+    await expect(limiter.embedDocuments(["a", "b"])).resolves.toEqual([[1], [1]]);
+
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  test("returns the vector of a query although the meter throws", async () => {
+    new ThrowingMeterProvider().register();
+    const fake = new FakeEmbeddings();
+    const limiter = limiterFor(fake, "openai");
+
+    await expect(limiter.embedQuery("q")).resolves.toEqual([1]);
+
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  test("still retries a rate-limited call although the meter throws", async () => {
+    new ThrowingMeterProvider().register();
+    const fake = new FakeEmbeddings();
+    fake.behave = (_call, n) => {
+      if (n === 1) {
+        throw rateLimited();
+      }
+    };
+    const limiter = limiterFor(fake, "openai");
+
+    const result = limiter.embedDocuments(["a"]);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await expect(result).resolves.toEqual([[1]]);
+    expect(fake.calls).toHaveLength(2);
+  });
+
+  test("passes a failure of the provider on unchanged although the meter throws", async () => {
+    new ThrowingMeterProvider().register();
+    const fake = new FakeEmbeddings();
+    fake.behave = () => {
+      throw new Error("provider down");
+    };
+    const limiter = limiterFor(fake, "openai");
+
+    await expect(limiter.embedQuery("q")).rejects.toThrow("provider down");
   });
 });

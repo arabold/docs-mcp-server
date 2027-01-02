@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import {
+  TestMeterProvider,
+  ThrowingMeterProvider,
+} from "../observability/testMeterProvider";
 import {
   type DocumentManagementService,
   LibraryNotFoundInStoreError,
@@ -219,5 +223,169 @@ describe("SearchTool", () => {
 
       await expect.soft(searchTool.execute(baseOptions), method).rejects.toBe(error);
     }
+  });
+});
+
+describe("SearchTool metrics", () => {
+  let mockDocService: Partial<DocumentManagementService>;
+  let searchTool: SearchTool;
+  let provider: TestMeterProvider;
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockDocService = {
+      validateLibraryExists: vi.fn(),
+      findBestVersion: vi.fn(),
+      searchStore: vi.fn(),
+      listLibraries: vi.fn(),
+    };
+    searchTool = new SearchTool(mockDocService as DocumentManagementService);
+    provider = new TestMeterProvider();
+    provider.register();
+  });
+
+  afterEach(() => {
+    provider.unregister();
+  });
+
+  const result: StoreSearchResult = {
+    url: "http://example.com/a",
+    content: "a",
+    score: 1,
+  };
+
+  /** The attributes of the one search the counter saw. */
+  function countedSearch() {
+    const counted = provider.of("docs_mcp.search.requests");
+    expect(counted).toHaveLength(1);
+    return counted[0].attributes;
+  }
+
+  it("counts a search under the library and the version the store resolved", async () => {
+    (mockDocService.findBestVersion as Mock).mockResolvedValue({
+      bestMatch: "18.2.0",
+      hasUnversioned: false,
+    });
+    (mockDocService.searchStore as Mock).mockResolvedValue([result, result]);
+
+    // The caller's casing and padding, and a range instead of a version
+    await searchTool.execute({ library: " React ", version: "18.x", query: "hooks" });
+
+    expect(countedSearch()).toEqual({
+      "docs_mcp.library": "react",
+      "docs_mcp.version": "18.2.0",
+      "docs_mcp.outcome": "ok",
+    });
+    expect(provider.sum("docs_mcp.search.results")).toBe(2);
+    expect(provider.of("docs_mcp.search.duration")[0].attributes).toEqual({
+      "docs_mcp.outcome": "ok",
+    });
+  });
+
+  it("records an empty library for a library that does not exist, never the caller's text", async () => {
+    (mockDocService.validateLibraryExists as Mock).mockRejectedValue(
+      new LibraryNotFoundInStoreError("made-up-by-the-caller", []),
+    );
+
+    await expect(
+      searchTool.execute({ library: "made-up-by-the-caller", query: "q" }),
+    ).rejects.toThrow(LibraryNotFoundInStoreError);
+
+    expect(countedSearch()).toEqual({
+      "docs_mcp.library": "",
+      "docs_mcp.version": "",
+      "docs_mcp.outcome": "error",
+    });
+    expect(JSON.stringify(provider.measurements)).not.toContain("made-up-by-the-caller");
+  });
+
+  it("records an empty version for an exact search of an unknown version", async () => {
+    (mockDocService.searchStore as Mock).mockResolvedValue([]);
+
+    await searchTool.execute({
+      library: "react",
+      version: "no-such-version-typed-by-the-caller",
+      query: "q",
+      exactMatch: true,
+    });
+
+    expect(countedSearch()).toEqual({
+      "docs_mcp.library": "react",
+      "docs_mcp.version": "",
+      "docs_mcp.outcome": "ok",
+    });
+    expect(JSON.stringify(provider.measurements)).not.toContain(
+      "no-such-version-typed-by-the-caller",
+    );
+  });
+
+  it("records the version of an exact search that found results", async () => {
+    (mockDocService.searchStore as Mock).mockResolvedValue([result]);
+
+    await searchTool.execute({
+      library: "react",
+      version: " 18.0.0 ",
+      query: "q",
+      exactMatch: true,
+    });
+
+    expect(countedSearch()).toEqual({
+      "docs_mcp.library": "react",
+      "docs_mcp.version": "18.0.0",
+      "docs_mcp.outcome": "ok",
+    });
+  });
+
+  it("counts an invalid request as a failed search without library or version", async () => {
+    await expect(searchTool.execute({ library: "", query: "q" })).rejects.toThrow();
+
+    expect(countedSearch()).toEqual({
+      "docs_mcp.library": "",
+      "docs_mcp.version": "",
+      "docs_mcp.outcome": "error",
+    });
+  });
+
+  it("carries no query text on any measurement", async () => {
+    (mockDocService.findBestVersion as Mock).mockResolvedValue({
+      bestMatch: "1.0.0",
+      hasUnversioned: false,
+    });
+    (mockDocService.searchStore as Mock).mockResolvedValue([result]);
+
+    await searchTool.execute({ library: "react", query: "a secret query string" });
+
+    expect(JSON.stringify(provider.measurements)).not.toContain("secret");
+  });
+
+  it("returns the same results with a meter provider as without one", async () => {
+    (mockDocService.findBestVersion as Mock).mockResolvedValue({
+      bestMatch: "1.0.0",
+      hasUnversioned: false,
+    });
+    (mockDocService.searchStore as Mock).mockResolvedValue([result]);
+    const withProvider = await searchTool.execute({ library: "react", query: "q" });
+
+    provider.unregister();
+    const without = await searchTool.execute({ library: "react", query: "q" });
+
+    expect(withProvider).toEqual(without);
+  });
+
+  it("returns the results and rethrows the original error although the meter throws", async () => {
+    (mockDocService.findBestVersion as Mock).mockResolvedValue({
+      bestMatch: "1.0.0",
+      hasUnversioned: false,
+    });
+    (mockDocService.searchStore as Mock).mockResolvedValue([result]);
+    const expected = await searchTool.execute({ library: "react", query: "q" });
+    new ThrowingMeterProvider().register();
+
+    await expect(searchTool.execute({ library: "react", query: "q" })).resolves.toEqual(
+      expected,
+    );
+    await expect(searchTool.execute({ library: "", query: "q" })).rejects.toThrow(
+      "Library name is required",
+    );
   });
 });

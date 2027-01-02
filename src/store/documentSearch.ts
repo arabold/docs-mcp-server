@@ -1,4 +1,5 @@
 import type { Database as DatabaseType } from "better-sqlite3";
+import { recordStoreSearch, type SearchMode, safely } from "../observability/metrics";
 import { logger } from "../utils/logger";
 import type { DbChunk, DbChunkRank, DbPageChunk } from "./types";
 
@@ -284,6 +285,32 @@ export async function searchVersionContent(
   db: DatabaseType,
   params: SearchVersionParams,
 ): Promise<(DbPageChunk & DbChunkRank)[]> {
+  const startedAt = performance.now();
+  const run: { mode: SearchMode } = { mode: "fts" };
+  let outcome: "ok" | "error" = "error";
+  try {
+    const results = await rankVersionContent(db, params, run);
+    outcome = "ok";
+    return results;
+  } finally {
+    safely(() =>
+      recordStoreSearch(run.mode, outcome, (performance.now() - startedAt) / 1000),
+    );
+  }
+}
+
+/**
+ * Runs the search of {@link searchVersionContent}.
+ *
+ * @param db - Open better-sqlite3 database handle.
+ * @param params - Version identifiers, query text, limit, search weights, and optional embedder.
+ * @param run - Receives the mode the search ended up using.
+ */
+async function rankVersionContent(
+  db: DatabaseType,
+  params: SearchVersionParams,
+  run: { mode: SearchMode },
+): Promise<(DbPageChunk & DbChunkRank)[]> {
   const { libraryId, versionId, query, limit, searchConfig, embedQuery } = params;
   const ftsQuery = escapeFtsQuery(query);
 
@@ -299,6 +326,7 @@ export async function searchVersionContent(
   }
 
   if (embedding !== null) {
+    run.mode = "hybrid";
     const overfetchLimit = Math.max(1, limit * searchConfig.overfetchFactor);
     const vectorSearchK = overfetchLimit * searchConfig.vectorMultiplier;
 

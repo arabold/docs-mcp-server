@@ -10,6 +10,13 @@
 import { v4 as uuidv4 } from "uuid";
 import type { EventBusService } from "../events/EventBusService";
 import { EventType } from "../events/types";
+import {
+  type ActiveJobStatus,
+  type JobFinalStatus,
+  observeActiveJobs,
+  recordJobFinished,
+  safely,
+} from "../observability/metrics";
 import { ScraperRegistry, ScraperService } from "../scraper";
 import type { ScraperOptions, ScraperProgressEvent } from "../scraper/types";
 import { ScrapeMode } from "../scraper/types";
@@ -31,6 +38,13 @@ import { PipelineWorker } from "./PipelineWorker"; // Import the worker
 import type { EnqueueScrapeOptions, IPipeline } from "./trpc/interfaces";
 import type { InternalPipelineJob, InterruptedJobs, PipelineJob } from "./types";
 import { PipelineJobStatus } from "./types";
+
+/** The job state each status of the jobs gauge counts. */
+const GAUGE_JOB_STATUSES: Record<ActiveJobStatus, PipelineJobStatus> = {
+  queued: PipelineJobStatus.QUEUED,
+  running: PipelineJobStatus.RUNNING,
+  cancelling: PipelineJobStatus.CANCELLING,
+};
 
 /** The states of a job that has ended; in any other, it may still write. */
 const FINISHED_JOB_STATUSES: ReadonlySet<PipelineJobStatus> = new Set([
@@ -71,6 +85,8 @@ export class PipelineManager implements IPipeline {
   private jobQueue: string[] = [];
   private activeWorkers: Set<string> = new Set();
   private isRunning = false;
+  /** Stops the jobs gauge; set while the manager runs. */
+  private stopJobsGauge: (() => void) | undefined;
   private concurrency: number;
   private store: DocumentManagementService;
   private scraperService: ScraperService;
@@ -159,6 +175,7 @@ export class PipelineManager implements IPipeline {
       return;
     }
     this.isRunning = true;
+    this.stopJobsGauge = observeActiveJobs((status) => this.countJobs(status));
     logger.debug(
       `PipelineManager started with concurrency ${this.concurrency}, interrupted jobs: ${this.interruptedJobs}.`,
     );
@@ -177,6 +194,18 @@ export class PipelineManager implements IPipeline {
     this._processQueue().catch((error) => {
       logger.error(`❌ Error in processQueue during start: ${error}`);
     }); // Start processing any existing jobs
+  }
+
+  /** Counts the jobs of this manager in a state, for the jobs gauge. A cancelling job counts as `cancelling`. */
+  private countJobs(status: ActiveJobStatus): number {
+    const wanted = GAUGE_JOB_STATUSES[status];
+    let count = 0;
+    for (const job of this.jobMap.values()) {
+      if (job.status === wanted) {
+        count++;
+      }
+    }
+    return count;
   }
 
   /** The jobs that have not ended and may still write to their version. */
@@ -327,6 +356,8 @@ export class PipelineManager implements IPipeline {
       return;
     }
     this.isRunning = false;
+    this.stopJobsGauge?.();
+    this.stopJobsGauge = undefined;
     clearInterval(this.heartbeatTimer);
     clearTimeout(this.recheckTimer);
     logger.debug("PipelineManager stopping. No new jobs will be started.");
@@ -1003,11 +1034,16 @@ export class PipelineManager implements IPipeline {
     errorMessage?: string,
   ): Promise<void> {
     // Update in-memory status
+    const previousStatus = job.status;
     job.status = newStatus;
     if (errorMessage) {
       job.errorMessage = errorMessage;
     }
     job.updatedAt = new Date();
+
+    if (previousStatus !== newStatus) {
+      this.recordFinishedJob(job, newStatus);
+    }
 
     // Update database status
     try {
@@ -1048,6 +1084,34 @@ export class PipelineManager implements IPipeline {
 
     // Logging
     logger.debug(`Job ${job.id} status changed to: ${job.status}`);
+  }
+
+  /**
+   * Counts a job that reaches a final state, once, and times it from its start.
+   * A job that never started has no duration.
+   */
+  private recordFinishedJob(job: InternalPipelineJob, status: PipelineJobStatus): void {
+    let finalStatus: JobFinalStatus;
+    switch (status) {
+      case PipelineJobStatus.COMPLETED:
+        finalStatus = "completed";
+        break;
+      case PipelineJobStatus.FAILED:
+        finalStatus = "failed";
+        break;
+      case PipelineJobStatus.CANCELLED:
+        finalStatus = "cancelled";
+        break;
+      default:
+        return;
+    }
+    safely(() =>
+      recordJobFinished(
+        job.scraperOptions.isRefresh ? "refresh" : "scrape",
+        finalStatus,
+        job.startedAt ? (Date.now() - job.startedAt.getTime()) / 1000 : undefined,
+      ),
+    );
   }
 
   /**
