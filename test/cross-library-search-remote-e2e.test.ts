@@ -6,7 +6,7 @@
  */
 
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -51,7 +51,8 @@ describe("Cross-library search through a remote worker E2E", () => {
   }
 
   beforeAll(async () => {
-    storePath = mkdtempSync(path.join(tmpdir(), "cross-library-remote-e2e-"));
+    // The temporary folder is a symlink on macOS; the worker reports the resolved path.
+    storePath = realpathSync(mkdtempSync(path.join(tmpdir(), "cross-library-remote-e2e-")));
     const started = await startWorker(storePath, writeTestConfig(storePath));
     worker = started.process;
     client = createApiClient(started.url, { subscriptions: false });
